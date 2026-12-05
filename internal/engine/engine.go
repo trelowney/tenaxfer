@@ -1,0 +1,955 @@
+package engine
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"golang.org/x/time/rate"
+)
+
+type runState struct {
+	cancel    context.CancelFunc
+	prog      progress
+	active    atomic.Int32
+	pauseReq  bool
+	removeReq bool
+	done      chan struct{}
+	speed     float64
+	lastBytes int64
+	retryAt   int64 // unix nano posledního výpadku
+	nextTry   time.Time
+	segCancel context.CancelFunc
+	replanReq atomic.Bool
+}
+
+type Engine struct {
+	p        paths
+	mu       sync.Mutex
+	settings Settings
+	servers  []Server
+	items    []*Item
+	byID     map[string]*Item
+	running  map[string]*runState
+	secrets  Secrets
+	hk       *hostKeys
+	pool     *pool
+	dirty    bool
+	ctx      context.Context
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
+	loopDone chan struct{}
+	kickCh   chan struct{}
+	lastTick time.Time
+	noSave   bool // test: simulace pádu
+
+	browseMu sync.Mutex
+	browse   map[string]*Conn
+	unknown  map[string]*UnknownHostError
+
+	limDown, limUp *rate.Limiter
+
+	OnChange func([]ItemView)
+	OnDone   func(Item)
+}
+
+func newID() string {
+	b := make([]byte, 8)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// New načte stav z dir (vytvoří ho). Rozdělané přenosy se podle nastavení rovnou rozjedou.
+func New(dir string, sec Secrets) (*Engine, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	e := &Engine{p: paths{dir}, byID: map[string]*Item{}, running: map[string]*runState{},
+		secrets: sec, browse: map[string]*Conn{}, unknown: map[string]*UnknownHostError{}, loopDone: make(chan struct{}), kickCh: make(chan struct{}, 1)}
+	e.hk = &hostKeys{path: e.p.knownHosts()}
+	e.settings = DefaultSettings()
+	if err := readJSON(e.p.settings(), &e.settings); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("settings.json: %w", err)
+	}
+	e.settings.normalize()
+	if err := readJSON(e.p.servers(), &e.servers); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("servers.json: %w", err)
+	}
+	if err := readJSON(e.p.queue(), &e.items); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("queue.json: %w", err)
+	}
+	for _, it := range e.items {
+		e.byID[it.ID] = it
+		switch it.Status {
+		case StRunning, StRetrying, StVerifying, StQueued:
+			if e.settings.AutoResume {
+				it.Status = StQueued
+			} else {
+				it.Status = StPaused
+			}
+		}
+	}
+	e.pool = newPool(func() int { return e.Settings().MaxConnsPerServer })
+	e.limDown, e.limUp = rate.NewLimiter(rate.Inf, chunk), rate.NewLimiter(rate.Inf, chunk)
+	setLimit(e.limDown, e.settings.LimitDownKB)
+	setLimit(e.limUp, e.settings.LimitUpKB)
+	e.ctx, e.cancel = context.WithCancel(context.Background())
+	go e.loop()
+	return e, nil
+}
+
+// Close: zastaví přenosy (stav zůstane pro příští spuštění) a uloží.
+func (e *Engine) Close() {
+	e.cancel()
+	<-e.loopDone
+	e.wg.Wait()
+	e.browseMu.Lock()
+	for _, c := range e.browse {
+		c.Close()
+	}
+	e.browseMu.Unlock()
+	e.pool.closeAll()
+	e.mu.Lock()
+	if !e.noSave {
+		e.saveLocked()
+	}
+	e.mu.Unlock()
+}
+
+func (e *Engine) saveLocked() {
+	if e.noSave {
+		return
+	}
+	if err := writeJSON(e.p.queue(), e.items); err == nil {
+		e.dirty = false
+	}
+}
+
+func (e *Engine) Settings() Settings {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.settings
+}
+
+func (e *Engine) SetSettings(s Settings) (Settings, error) {
+	s.normalize()
+	e.mu.Lock()
+	old := e.settings
+	e.settings = s
+	err := writeJSON(e.p.settings(), s)
+	setLimit(e.limDown, s.LimitDownKB)
+	setLimit(e.limUp, s.LimitUpKB)
+	if old.Segments != s.Segments || old.MinSegmentMB != s.MinSegmentMB {
+		// rozjeté soubory: zbytek přerozdělit na nový počet segmentů hned
+		for _, rs := range e.running {
+			rs.replanReq.Store(true)
+			if rs.segCancel != nil {
+				rs.segCancel()
+			}
+		}
+	}
+	e.mu.Unlock()
+	if old.MaxConnsPerServer != s.MaxConnsPerServer || old.Interface != s.Interface || old.InterfaceDesc != s.InterfaceDesc {
+		if old.Interface != s.Interface || old.InterfaceDesc != s.InterfaceDesc {
+			e.browseMu.Lock()
+			for id, c := range e.browse {
+				c.Close()
+				delete(e.browse, id)
+			}
+			e.browseMu.Unlock()
+		}
+		e.mu.Lock()
+		ids := make([]string, 0, len(e.servers))
+		for _, sv := range e.servers {
+			ids = append(ids, sv.ID)
+		}
+		e.mu.Unlock()
+		for _, id := range ids {
+			e.pool.dropServer(id)
+		}
+	}
+	e.kick()
+	return s, err
+}
+
+// --- servery ---
+
+func (e *Engine) Servers() []Server {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]Server(nil), e.servers...)
+}
+
+func (e *Engine) server(id string) (Server, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, s := range e.servers {
+		if s.ID == id {
+			return s, true
+		}
+	}
+	return Server{}, false
+}
+
+// SaveServer uloží záložku; secret=nil → heslo beze změny.
+func (e *Engine) SaveServer(s Server, secret *string) (Server, error) {
+	s.Host = strings.TrimSpace(s.Host)
+	s.User = strings.TrimSpace(s.User)
+	if s.Host == "" || s.User == "" {
+		return s, errors.New("vyplň server a uživatele")
+	}
+	if s.Port == 0 {
+		s.Port = 22
+	}
+	if s.Auth != "key" {
+		s.Auth = "password"
+	}
+	if s.Name == "" {
+		s.Name = s.User + "@" + s.Host
+	}
+	e.mu.Lock()
+	if s.ID == "" {
+		s.ID = newID()
+		e.servers = append(e.servers, s)
+	} else {
+		found := false
+		for i := range e.servers {
+			if e.servers[i].ID == s.ID {
+				e.servers[i] = s
+				found = true
+			}
+		}
+		if !found {
+			e.servers = append(e.servers, s)
+		}
+	}
+	err := writeJSON(e.p.servers(), e.servers)
+	e.mu.Unlock()
+	if err != nil {
+		return s, err
+	}
+	if secret != nil {
+		if err := e.secrets.Set(s.ID, *secret); err != nil {
+			return s, fmt.Errorf("heslo se nepodařilo uložit do Správce pověření: %w", err)
+		}
+	}
+	e.dropBrowse(s.ID)
+	e.pool.dropServer(s.ID)
+	return s, nil
+}
+
+func (e *Engine) DeleteServer(id string) error {
+	e.mu.Lock()
+	for _, it := range e.items {
+		if it.ServerID == id && it.Status != StDone {
+			e.mu.Unlock()
+			return errors.New("server má nedokončené přenosy – nejdřív je zruš")
+		}
+	}
+	out := e.servers[:0]
+	for _, s := range e.servers {
+		if s.ID != id {
+			out = append(out, s)
+		}
+	}
+	e.servers = out
+	err := writeJSON(e.p.servers(), e.servers)
+	e.mu.Unlock()
+	e.secrets.Delete(id)
+	e.dropBrowse(id)
+	e.pool.dropServer(id)
+	return err
+}
+
+// --- fronta: stav ---
+
+func (e *Engine) segment(id string, idx int) Segment {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.byID[id].Segments[idx]
+}
+
+func (e *Engine) setStatus(id string, st Status, msg string) {
+	e.mu.Lock()
+	if it := e.byID[id]; it != nil {
+		it.Status = st
+		it.Error = msg
+		e.dirty = true
+	}
+	e.mu.Unlock()
+	e.emit()
+}
+
+type ctxKey struct{}
+
+func (e *Engine) noteRetry(ctx context.Context, attempt int, err error) {
+	id, _ := ctx.Value(ctxKey{}).(string)
+	e.mu.Lock()
+	if it := e.byID[id]; it != nil {
+		it.Status = StRetrying
+		it.Attempts++
+		it.Error = humanErr(err)
+		if rs := e.running[id]; rs != nil {
+			rs.retryAt = time.Now().UnixNano()
+			rs.nextTry = time.Now().Add(backoff(attempt-1, maxDelay(e.settings)))
+		}
+		e.dirty = true
+	}
+	e.mu.Unlock()
+	e.emit()
+}
+
+func humanErr(err error) string {
+	if err == nil {
+		return ""
+	}
+	s := err.Error()
+	low := strings.ToLower(s)
+	switch {
+	case strings.Contains(low, "no such host"):
+		return "server nenalezen (DNS) – chybí připojení k internetu?"
+	case strings.Contains(low, "network is unreachable"), strings.Contains(low, "no route to host"),
+		strings.Contains(low, "unreachable network"):
+		return "síť je nedostupná – čekám na připojení"
+	case strings.Contains(low, "connection refused"), strings.Contains(low, "actively refused"):
+		return "server odmítl spojení"
+	case strings.Contains(low, "i/o timeout"), strings.Contains(low, "timed out"):
+		return "vypršel časový limit – spojení vypadlo"
+	case strings.Contains(low, "spojení přerušeno"), strings.Contains(low, "connection lost"),
+		strings.Contains(low, "use of closed network connection"), strings.Contains(low, "eof"),
+		strings.Contains(low, "connection reset"), strings.Contains(low, "forcibly closed"):
+		return "spojení přerušeno – navazuji"
+	}
+	return s
+}
+
+// --- zařazení ---
+
+type Entry struct {
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+	Size   int64  `json:"size"`
+	Mtime  int64  `json:"mtime"`
+	IsDir  bool   `json:"isDir"`
+	IsLink bool   `json:"isLink"`
+	Mode   string `json:"mode"`
+	Perm   uint32 `json:"perm"`
+}
+
+func splitExt(name string) (string, string) {
+	ext := filepath.Ext(name)
+	if ext == name {
+		return name, ""
+	}
+	return strings.TrimSuffix(name, ext), ext
+}
+
+// uniqueName: "x.mkv" → "x (1).mkv" dokud exists() hlásí obsazeno.
+func uniqueName(dir, name string, exists func(string) bool, join func(...string) string) string {
+	base, ext := splitExt(name)
+	cand := join(dir, name)
+	for i := 1; exists(cand); i++ {
+		cand = join(dir, fmt.Sprintf("%s (%d)%s", base, i, ext))
+	}
+	return cand
+}
+
+// claimedLocked: cíle, které už drží nedokončené položky (aby dvě položky nepsaly do stejného souboru).
+func (e *Engine) claimedLocked(dir Direction) map[string]*Item {
+	m := map[string]*Item{}
+	for _, it := range e.items {
+		if it.Dir == dir && it.Status != StDone {
+			if dir == Download {
+				m[strings.ToLower(it.Local)] = it
+			} else {
+				m[it.ServerID+"\x00"+it.Remote] = it
+			}
+		}
+	}
+	return m
+}
+
+type EnqueueResult struct {
+	Added   int `json:"added"`
+	Skipped int `json:"skipped"`
+	Dupes   int `json:"dupes"`
+}
+
+// EnqueueDownload: soubory i složky (rekurzivně) z remotePaths do localDir.
+func (e *Engine) EnqueueDownload(serverID string, remotePaths []string, localDir string, openWhenDone bool) (EnqueueResult, error) {
+	var res EnqueueResult
+	type pair struct{ remote, local, group string }
+	var files []pair
+	var dirs []string
+	err := e.browseDo(serverID, 10*time.Minute, func(c *Conn) error {
+		files, dirs = files[:0], dirs[:0]
+		for _, rp := range remotePaths {
+			fi, err := c.SFTP.Stat(rp)
+			if err != nil {
+				return fmt.Errorf("%s: %w", rp, err)
+			}
+			if !fi.IsDir() {
+				files = append(files, pair{rp, filepath.Join(localDir, fi.Name()), ""})
+				continue
+			}
+			root := path.Clean(rp)
+			group := path.Base(root)
+			w := c.SFTP.Walk(root)
+			for w.Step() {
+				if w.Err() != nil {
+					continue
+				}
+				rel := strings.TrimPrefix(w.Path(), path.Dir(root))
+				rel = strings.TrimPrefix(rel, "/")
+				lp := filepath.Join(localDir, filepath.FromSlash(rel))
+				if w.Stat().IsDir() {
+					dirs = append(dirs, lp)
+				} else if w.Stat().Mode().IsRegular() {
+					files = append(files, pair{w.Path(), lp, group})
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return res, err
+	}
+	for _, d := range dirs {
+		os.MkdirAll(d, 0o755)
+	}
+	e.mu.Lock()
+	claimed := e.claimedLocked(Download)
+	conflict := e.settings.Conflict
+	for _, f := range files {
+		local := f.local
+		if old := claimed[strings.ToLower(local)]; old != nil {
+			if old.ServerID == serverID && old.Remote == f.remote {
+				res.Dupes++
+				continue
+			}
+		}
+		_, statErr := os.Stat(local)
+		exists := statErr == nil || claimed[strings.ToLower(local)] != nil
+		if exists {
+			switch conflict {
+			case "skip":
+				res.Skipped++
+				continue
+			case "rename":
+				local = uniqueName(filepath.Dir(local), filepath.Base(local), func(p string) bool {
+					_, err := os.Stat(p)
+					return err == nil || claimed[strings.ToLower(p)] != nil
+				}, filepath.Join)
+			}
+		}
+		it := &Item{ID: newID(), ServerID: serverID, Dir: Download, Remote: f.remote, Local: local,
+			Group: f.group, Status: StQueued, Created: time.Now(), OpenWhenDone: openWhenDone}
+		claimed[strings.ToLower(local)] = it
+		e.items = append(e.items, it)
+		e.byID[it.ID] = it
+		res.Added++
+	}
+	e.saveLocked()
+	e.mu.Unlock()
+	e.kick()
+	return res, nil
+}
+
+// EnqueueUpload: lokální soubory i složky do remoteDir.
+func (e *Engine) EnqueueUpload(serverID string, localPaths []string, remoteDir string) (EnqueueResult, error) {
+	var res EnqueueResult
+	type pair struct{ local, remote, group string }
+	var files []pair
+	var rdirs []string
+	for _, lp := range localPaths {
+		fi, err := os.Stat(lp)
+		if err != nil {
+			return res, err
+		}
+		if !fi.IsDir() {
+			files = append(files, pair{lp, path.Join(remoteDir, fi.Name()), ""})
+			continue
+		}
+		root := filepath.Clean(lp)
+		group := filepath.Base(root)
+		filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			rel, _ := filepath.Rel(filepath.Dir(root), p)
+			rp := path.Join(remoteDir, filepath.ToSlash(rel))
+			if d.IsDir() {
+				rdirs = append(rdirs, rp)
+			} else if d.Type().IsRegular() {
+				files = append(files, pair{p, rp, group})
+			}
+			return nil
+		})
+	}
+	// existující jména na serveru (po složkách)
+	existing := map[string]bool{}
+	err := e.browseDo(serverID, 10*time.Minute, func(c *Conn) error {
+		for _, d := range rdirs {
+			if err := c.SFTP.MkdirAll(d); err != nil {
+				return fmt.Errorf("%s: %w", d, err)
+			}
+		}
+		seen := map[string]bool{}
+		for _, f := range files {
+			d := path.Dir(f.remote)
+			if seen[d] {
+				continue
+			}
+			seen[d] = true
+			ents, err := c.SFTP.ReadDir(d)
+			if err != nil {
+				continue
+			}
+			for _, en := range ents {
+				existing[path.Join(d, en.Name())] = true
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return res, err
+	}
+	e.mu.Lock()
+	claimed := e.claimedLocked(Upload)
+	conflict := e.settings.Conflict
+	key := func(p string) string { return serverID + "\x00" + p }
+	for _, f := range files {
+		remote := f.remote
+		if old := claimed[key(remote)]; old != nil && old.Local == f.local {
+			res.Dupes++
+			continue
+		}
+		if existing[remote] || claimed[key(remote)] != nil {
+			switch conflict {
+			case "skip":
+				res.Skipped++
+				continue
+			case "rename":
+				remote = uniqueName(path.Dir(remote), path.Base(remote), func(p string) bool {
+					return existing[p] || claimed[key(p)] != nil
+				}, path.Join)
+			}
+		}
+		it := &Item{ID: newID(), ServerID: serverID, Dir: Upload, Remote: remote, Local: f.local,
+			Group: f.group, Status: StQueued, Created: time.Now()}
+		claimed[key(remote)] = it
+		e.items = append(e.items, it)
+		e.byID[it.ID] = it
+		res.Added++
+	}
+	e.saveLocked()
+	e.mu.Unlock()
+	e.kick()
+	return res, nil
+}
+
+// --- ovládání ---
+
+// Pause = tlačítko Stop: přeruší přenos A zavře jeho spojení; když na server už nic neběží,
+// zavřou se i nečinná spojení v poolu. Navázat = Resume (pokračuje od uloženého místa).
+func (e *Engine) Pause(ids []string) {
+	var waits []chan struct{}
+	servers := map[string]bool{}
+	e.mu.Lock()
+	for _, id := range ids {
+		it := e.byID[id]
+		if it == nil {
+			continue
+		}
+		servers[it.ServerID] = true
+		if rs := e.running[id]; rs != nil {
+			rs.pauseReq = true
+			rs.cancel()
+			waits = append(waits, rs.done)
+		} else if it.Status == StQueued || it.Status == StRetrying {
+			it.Status = StPaused
+		}
+	}
+	e.dirty = true
+	e.mu.Unlock()
+	for _, w := range waits {
+		<-w
+	}
+	e.mu.Lock()
+	busy := map[string]bool{}
+	for id := range e.running {
+		if it := e.byID[id]; it != nil {
+			busy[it.ServerID] = true
+		}
+	}
+	e.mu.Unlock()
+	for sid := range servers {
+		if !busy[sid] {
+			e.pool.dropServer(sid)
+		}
+	}
+	e.emit()
+}
+
+// StopAll = zastavit všechny přenosy a odpojit se úplně (i prohlížeč).
+func (e *Engine) StopAll() {
+	e.Pause(e.all(func(it *Item) bool { return it.Status != StDone && it.Status != StError && it.Status != StPaused }))
+	e.browseMu.Lock()
+	for id, c := range e.browse {
+		c.Close()
+		delete(e.browse, id)
+	}
+	e.browseMu.Unlock()
+	e.pool.closeAll()
+}
+
+func (e *Engine) Resume(ids []string) {
+	e.mu.Lock()
+	for _, id := range ids {
+		if it := e.byID[id]; it != nil && (it.Status == StPaused || it.Status == StError) && e.running[id] == nil {
+			if it.Status == StError {
+				it.Attempts = 0
+				it.Restarts = 0
+			}
+			it.Status = StQueued
+			it.Error = ""
+		}
+	}
+	e.saveLocked()
+	e.mu.Unlock()
+	e.kick()
+}
+
+func (e *Engine) all(match func(*Item) bool) []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var ids []string
+	for _, it := range e.items {
+		if match(it) {
+			ids = append(ids, it.ID)
+		}
+	}
+	return ids
+}
+
+func (e *Engine) ResumeAll() {
+	e.Resume(e.all(func(it *Item) bool { return it.Status == StPaused }))
+}
+
+// Remove: zruší a smaže rozdělané dočasné soubory (hotové soubory nechá být).
+func (e *Engine) Remove(ids []string) {
+	var cleanup []*Item
+	e.mu.Lock()
+	for _, id := range ids {
+		it := e.byID[id]
+		if it == nil {
+			continue
+		}
+		if rs := e.running[id]; rs != nil {
+			rs.removeReq = true
+			rs.cancel()
+			continue // úklid po doběhnutí v runItem
+		}
+		if it.Status != StDone {
+			cleanup = append(cleanup, it)
+		}
+		e.dropLocked(id)
+	}
+	e.saveLocked()
+	e.mu.Unlock()
+	for _, it := range cleanup {
+		e.cleanupTemp(it)
+	}
+	e.emit()
+}
+
+func (e *Engine) ClearDone() {
+	e.mu.Lock()
+	for _, it := range append([]*Item(nil), e.items...) {
+		if it.Status == StDone {
+			e.dropLocked(it.ID)
+		}
+	}
+	e.saveLocked()
+	e.mu.Unlock()
+	e.emit()
+}
+
+func (e *Engine) dropLocked(id string) {
+	delete(e.byID, id)
+	out := e.items[:0]
+	for _, it := range e.items {
+		if it.ID != id {
+			out = append(out, it)
+		}
+	}
+	for i := len(out); i < len(e.items); i++ {
+		e.items[i] = nil
+	}
+	e.items = out
+}
+
+func (e *Engine) cleanupTemp(it *Item) {
+	if it.Dir == Download {
+		os.Remove(it.TempLocal())
+		return
+	}
+	srv, ok := e.server(it.ServerID)
+	if !ok {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if c, rel, err := e.pool.get(ctx, srv, e.secrets, e.hk, e.dialOpts(srv)); err == nil {
+			err = callTimeout(c, 15*time.Second, func() error { return c.SFTP.Remove(it.TempRemote()) })
+			rel(err == nil)
+		}
+	}()
+}
+
+// --- plánovač ---
+
+func (e *Engine) kick() {
+	select {
+	case e.kickCh <- struct{}{}:
+	default:
+	}
+}
+
+func (e *Engine) loop() {
+	defer close(e.loopDone)
+	t := time.NewTicker(500 * time.Millisecond)
+	defer t.Stop()
+	lastSave := time.Now()
+	e.lastTick = time.Now()
+	for {
+		e.schedule()
+		select {
+		case <-e.ctx.Done():
+			return
+		case <-e.kickCh:
+			continue
+		case <-t.C:
+		}
+		e.tick()
+		e.mu.Lock()
+		if e.dirty && time.Since(lastSave) > 2*time.Second {
+			e.saveLocked()
+			lastSave = time.Now()
+		}
+		e.mu.Unlock()
+		e.emit()
+	}
+}
+
+func (e *Engine) tick() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := time.Now()
+	dt := now.Sub(e.lastTick).Seconds()
+	e.lastTick = now
+	if dt <= 0 {
+		return
+	}
+	for id, rs := range e.running {
+		b := rs.prog.bytes.Load()
+		inst := float64(b-rs.lastBytes) / dt
+		rs.lastBytes = b
+		rs.speed = rs.speed*0.6 + inst*0.4
+		if rs.speed < 1 {
+			rs.speed = 0
+		}
+		it := e.byID[id]
+		// znovu teče → zpět na "přenáší se"
+		if it != nil && it.Status == StRetrying && rs.prog.last.Load() > rs.retryAt {
+			it.Status = StRunning
+			it.Error = ""
+			e.dirty = true
+		}
+	}
+}
+
+func (e *Engine) schedule() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.ctx.Err() != nil {
+		return
+	}
+	n := len(e.running)
+	for _, it := range e.items {
+		if n >= e.settings.MaxFiles {
+			break
+		}
+		if it.Status != StQueued || e.running[it.ID] != nil {
+			continue
+		}
+		ctx, cancel := context.WithCancel(context.WithValue(e.ctx, ctxKey{}, it.ID))
+		rs := &runState{cancel: cancel, done: make(chan struct{})}
+		rs.prog.last.Store(time.Now().UnixNano())
+		e.running[it.ID] = rs
+		it.Status = StRunning
+		it.Error = ""
+		n++
+		e.wg.Add(1)
+		go e.runItem(ctx, it, rs)
+	}
+}
+
+func (e *Engine) runItem(ctx context.Context, it *Item, rs *runState) {
+	defer e.wg.Done()
+	defer close(rs.done)
+	var err error
+	for {
+		err = e.attempt(ctx, it, rs)
+		if !errors.Is(err, errRestart) {
+			break
+		}
+	}
+	e.mu.Lock()
+	delete(e.running, it.ID)
+	removed := rs.removeReq
+	switch {
+	case rs.removeReq:
+		e.dropLocked(it.ID)
+	case rs.pauseReq:
+		it.Status = StPaused
+	case ctx.Err() != nil: // zavírání aplikace: zůstane ve frontě pro příští spuštění
+		it.Status = StQueued
+	case err == nil:
+		it.Status = StDone
+		it.Error = ""
+		it.Finished = time.Now()
+	default:
+		it.Status = StError
+		it.Error = humanErr(err)
+	}
+	done := it.Status == StDone && !removed
+	snap := *it
+	e.saveLocked()
+	e.mu.Unlock()
+	if removed {
+		e.cleanupTemp(&snap)
+	}
+	if done && e.OnDone != nil {
+		e.OnDone(snap)
+	}
+	e.kick()
+	e.emit()
+}
+
+func (e *Engine) attempt(ctx context.Context, it *Item, rs *runState) error {
+	srv, ok := e.server(it.ServerID)
+	if !ok {
+		return fatal(errors.New("server byl smazán"))
+	}
+	if err := e.prepare(ctx, it, srv); err != nil {
+		return err
+	}
+	segCtx, segCancel := context.WithCancel(ctx)
+	defer segCancel()
+	e.mu.Lock()
+	it.Status = StRunning
+	n := e.settings.Segments
+	if unfinished(it.Segments) != n {
+		it.Segments = replan(it.Segments, n, int64(e.settings.MinSegmentMB)<<20)
+		e.dirty = true
+	}
+	segs := len(it.Segments)
+	rs.segCancel = segCancel
+	rs.replanReq.Store(false)
+	e.mu.Unlock()
+	sem := make(chan struct{}, n) // víc rozpracovaných kusů než n (nešly slít) → běží max n naráz
+	var wg sync.WaitGroup
+	var firstErr error
+	var errMu sync.Mutex
+	for i := 0; i < segs; i++ {
+		r := &segRun{e: e, it: it, srv: srv, idx: i, prog: &rs.prog, active: &rs.active,
+			commit: func(idx int, done int64) {
+				e.mu.Lock()
+				it.Segments[idx].Done = done
+				e.dirty = true
+				e.mu.Unlock()
+			},
+			retry: func(attempt int, err error) { e.noteRetry(ctx, attempt, err) },
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-segCtx.Done():
+				return
+			}
+			if err := r.run(segCtx); err != nil && segCtx.Err() == nil {
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				errMu.Unlock()
+				segCancel() // fatální chyba jednoho segmentu = stop celé položky
+			}
+		}()
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if rs.replanReq.Load() && firstErr == nil {
+		return errRestart // změna počtu segmentů za běhu → nový plán od uloženého místa
+	}
+	if firstErr != nil {
+		return firstErr
+	}
+	e.mu.Lock()
+	e.saveLocked()
+	e.mu.Unlock()
+	return e.finish(ctx, it, srv)
+}
+
+// --- UI snapshot ---
+
+func (e *Engine) Snapshot() []ItemView {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	names := map[string]string{}
+	for _, s := range e.servers {
+		names[s.ID] = s.Name
+	}
+	out := make([]ItemView, 0, len(e.items))
+	for _, it := range e.items {
+		v := ItemView{Item: *it, Done: it.DoneBytes(), ServerNm: names[it.ServerID]}
+		v.Segments = nil
+		if it.Dir == Download {
+			v.Name = filepath.Base(it.Local)
+		} else {
+			v.Name = path.Base(it.Remote)
+		}
+		if rs := e.running[it.ID]; rs != nil {
+			v.Speed = rs.speed
+			v.Active = int(rs.active.Load())
+			if it.Status == StRetrying && !rs.nextTry.IsZero() {
+				v.NextTry = rs.nextTry.UnixMilli()
+			}
+		}
+		v.Total = len(it.Segments)
+		out = append(out, v)
+	}
+	return out
+}
+
+func (e *Engine) emit() {
+	if e.OnChange != nil {
+		e.OnChange(e.Snapshot())
+	}
+}

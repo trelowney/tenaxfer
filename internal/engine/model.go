@@ -1,0 +1,147 @@
+package engine
+
+import "time"
+
+type Direction string
+
+const (
+	Download Direction = "down"
+	Upload   Direction = "up"
+)
+
+type Status string
+
+const (
+	StQueued    Status = "queued"    // čeká ve frontě
+	StRunning   Status = "running"   // přenáší se
+	StRetrying  Status = "retrying"  // spojení spadlo, navazuje se
+	StVerifying Status = "verifying" // kontrola hashe
+	StPaused    Status = "paused"
+	StDone      Status = "done"
+	StError     Status = "error" // trvalá chyba (práva, chybí soubor, hash nesedí 2x...)
+)
+
+// Server = uložená záložka. Heslo / passphrase NIKDY není tady, jen ve Správci pověření Windows.
+type Server struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Host      string `json:"host"`
+	Port      int    `json:"port"`
+	User      string `json:"user"`
+	Auth      string `json:"auth"`    // "password" | "key"
+	KeyPath   string `json:"keyPath"` // OpenSSH privátní klíč
+	RemoteDir string `json:"remoteDir"`
+	LocalDir  string `json:"localDir"`
+	Interface string `json:"interface"` // "" = podle nastavení, "-" = automaticky, jinak jméno rozhraní
+	IfaceDesc string `json:"ifaceDesc"` // popis adaptéru – záloha, kdyby Windows adaptér přejmenovalo
+}
+
+type Segment struct {
+	Start int64 `json:"start"`
+	End   int64 `json:"end"`  // exkluzivně
+	Done  int64 `json:"done"` // bajtů hotovo od Start (zapsáno a potvrzeno)
+}
+
+type Item struct {
+	ID           string    `json:"id"`
+	ServerID     string    `json:"serverId"`
+	Dir          Direction `json:"dir"`
+	Remote       string    `json:"remote"` // cílová/zdrojová cesta na serveru
+	Local        string    `json:"local"`  // cílová/zdrojová cesta lokálně
+	Group        string    `json:"group,omitempty"`
+	Size         int64     `json:"size"`
+	Mtime        int64     `json:"mtime"` // mtime zdroje (unix) – detekce změny zdroje mezi navázáními
+	Segments     []Segment `json:"segments"`
+	Status       Status    `json:"status"`
+	Error        string    `json:"error,omitempty"`
+	Note         string    `json:"note,omitempty"`
+	Attempts     int       `json:"attempts"`
+	Restarts     int       `json:"restarts"` // kolikrát se začalo od nuly (hash nesedí / zdroj se změnil)
+	Hash         string    `json:"hash,omitempty"`
+	Verified     string    `json:"verified,omitempty"` // "ok" | "skipped" | ""
+	OpenWhenDone bool      `json:"openWhenDone,omitempty"`
+	Created      time.Time `json:"created"`
+	Finished     time.Time `json:"finished,omitempty"`
+}
+
+func (it *Item) DoneBytes() int64 {
+	var n int64
+	for _, s := range it.Segments {
+		n += s.Done
+	}
+	return n
+}
+
+func (it *Item) TempLocal() string  { return it.Local + ".spojka-part" }
+func (it *Item) TempRemote() string { return it.Remote + ".spojka-part" }
+
+type Settings struct {
+	MaxFiles          int    `json:"maxFiles"`          // souborů naráz
+	Segments          int    `json:"segments"`          // segmentů (spojení) na soubor
+	MinSegmentMB      int    `json:"minSegmentMB"`      // menší soubory se nedělí
+	MaxConnsPerServer int    `json:"maxConnsPerServer"` // strop spojení na jeden server
+	StallTimeoutSec   int    `json:"stallTimeoutSec"`   // žádná data tak dlouho = spojení je mrtvé
+	KeepaliveSec      int    `json:"keepaliveSec"`      // jak často se ptát serveru "žiješ?"
+	KeepaliveWaitSec  int    `json:"keepaliveWaitSec"`  // bez odpovědi (a bez dat) tak dlouho = mrtvé
+	ConnectTimeoutSec int    `json:"connectTimeoutSec"` // připojení + přihlášení
+	RetryMaxDelaySec  int    `json:"retryMaxDelaySec"`  // strop prodlevy mezi pokusy (1,2,4,8… s)
+	Verify            bool   `json:"verify"`            // sha256 po dokončení
+	AutoResume        bool   `json:"autoResume"`        // po spuštění pokračovat v rozdělaných
+	Conflict          string `json:"conflict"`          // "rename" | "overwrite" | "skip"
+	MaxRetries        int    `json:"maxRetries"`        // 0 = nekonečně
+	DownloadDir       string `json:"downloadDir"`
+	LimitDownKB       int    `json:"limitDownKB"` // KB/s, 0 = neomezeno (celkem za všechny přenosy)
+	LimitUpKB         int    `json:"limitUpKB"`
+	Interface         string `json:"interface"` // "" = automaticky (podle Windows), jinak jméno rozhraní
+	InterfaceDesc     string `json:"interfaceDesc"`
+}
+
+func DefaultSettings() Settings {
+	return Settings{MaxFiles: 3, Segments: 4, MinSegmentMB: 16, MaxConnsPerServer: 12,
+		StallTimeoutSec: 30, KeepaliveSec: 5, KeepaliveWaitSec: 15, ConnectTimeoutSec: 15, RetryMaxDelaySec: 10,
+		Verify: true, AutoResume: true, Conflict: "rename"}
+}
+
+func (s *Settings) normalize() {
+	d := DefaultSettings()
+	clamp := func(v *int, lo, hi, def int) {
+		if *v < lo || *v > hi {
+			*v = def
+		}
+	}
+	clamp(&s.MaxFiles, 1, 32, d.MaxFiles)
+	clamp(&s.Segments, 1, 32, d.Segments)
+	clamp(&s.MinSegmentMB, 1, 4096, d.MinSegmentMB)
+	clamp(&s.MaxConnsPerServer, 1, 64, d.MaxConnsPerServer)
+	clamp(&s.StallTimeoutSec, 5, 600, d.StallTimeoutSec)
+	clamp(&s.KeepaliveSec, 1, 120, d.KeepaliveSec)
+	clamp(&s.KeepaliveWaitSec, 3, 600, d.KeepaliveWaitSec)
+	clamp(&s.ConnectTimeoutSec, 3, 120, d.ConnectTimeoutSec)
+	clamp(&s.RetryMaxDelaySec, 1, 600, d.RetryMaxDelaySec)
+	if s.LimitDownKB < 0 {
+		s.LimitDownKB = 0
+	}
+	if s.LimitUpKB < 0 {
+		s.LimitUpKB = 0
+	}
+	if s.MaxRetries < 0 {
+		s.MaxRetries = 0
+	}
+	switch s.Conflict {
+	case "rename", "overwrite", "skip":
+	default:
+		s.Conflict = d.Conflict
+	}
+}
+
+// ItemView = co dostane UI (snapshot + rychlost).
+type ItemView struct {
+	Item
+	Done     int64   `json:"done"`
+	Speed    float64 `json:"speed"` // B/s
+	Active   int     `json:"active"`
+	Total    int     `json:"total"`             // segmentů
+	NextTry  int64   `json:"nextTry,omitempty"` // unix ms
+	Name     string  `json:"name"`
+	ServerNm string  `json:"serverName"`
+}

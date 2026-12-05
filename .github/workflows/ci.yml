@@ -1,0 +1,70 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go vet ./internal/...
+      - run: go test -race -count=2 -timeout 30m ./internal/...
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Testy navazování (Windows)
+        run: go test -count=1 -timeout 30m -v ./internal/...
+      - name: Build
+        shell: pwsh
+        run: |
+          $v = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0,7))" }
+          go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
+          wails build -s -clean -trimpath -platform windows/amd64 -ldflags "-X main.version=$v"
+          Get-Item build/bin/Spojka.exe | Format-List Name,Length
+      - name: Smoke test (spustit, okno, snímek)
+        shell: pwsh
+        run: |
+          $p = Start-Process build/bin/Spojka.exe -PassThru
+          Start-Sleep 12
+          if ($p.HasExited) { throw "Spojka spadla, exit $($p.ExitCode)" }
+          Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("smoke.png")
+          $p.Refresh(); "okno: '$($p.MainWindowTitle)'"
+          if (-not (Test-Path build/bin/Spojka-data/settings.json) -and -not (Test-Path build/bin/Spojka-data)) { throw "portable data dir nevznikl" }
+          Stop-Process $p
+      - uses: actions/upload-artifact@v7
+        with:
+          name: smoke
+          path: smoke.png
+          retention-days: 1
+      - uses: actions/upload-artifact@v7
+        if: github.ref_type != 'tag'
+        with:
+          name: Spojka-exe
+          path: build/bin/Spojka.exe
+          retention-days: 3
+      - name: Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$env:GITHUB_REF_NAME" build/bin/Spojka.exe --title "Spojka $env:GITHUB_REF_NAME" --notes "Portable – stačí spustit Spojka.exe."

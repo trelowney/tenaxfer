@@ -1,0 +1,16 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "Spojka",
+  "outputfilename": "Spojka",
+  "frontend:install": "",
+  "frontend:build": "",
+  "frontend:dir": "frontend",
+  "wailsjsdir": "",
+  "author": { "name": "trelowney" },
+  "info": {
+    "companyName": "Spojka",
+    "productName": "Spojka",
+    "productVersion": "0.1.0",
+    "comments": "SFTP klient s navazováním přenosů"
+  }
+}

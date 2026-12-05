@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spojka</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <aside id="side">
+    <div class="side-head">
+      <span class="brand">Spojka</span>
+      <button class="icon" id="addServer" title="Přidat server">＋</button>
+    </div>
+    <ul id="servers"></ul>
+    <div class="side-foot">
+      <button class="ghost" id="openSettings">Nastavení</button>
+    </div>
+  </aside>
+
+  <main id="browser">
+    <div class="toolbar">
+      <button class="icon" id="goUp" title="O úroveň výš (Backspace)">↑</button>
+      <button class="icon" id="refresh" title="Obnovit (F5)">⟳</button>
+      <div id="crumbs" class="crumbs"></div>
+      <input id="filter" type="search" placeholder="Filtrovat" spellcheck="false">
+      <label class="chk" title="Zobrazit skryté soubory (začínající tečkou)"><input type="checkbox" id="hidden"> skryté</label>
+    </div>
+    <div class="actions">
+      <button id="btnDownload" disabled>Stáhnout</button>
+      <button id="btnDownloadTo" class="ghost" disabled>Stáhnout do…</button>
+      <span class="sep"></span>
+      <button id="btnUpload" class="ghost" disabled>Nahrát soubory</button>
+      <button id="btnUploadDir" class="ghost" disabled>Nahrát složku</button>
+      <button id="btnMkdir" class="ghost" disabled>Nová složka</button>
+      <span class="grow"></span>
+      <span id="selInfo" class="muted"></span>
+    </div>
+    <div id="listWrap">
+      <table id="list">
+        <thead><tr>
+          <th data-sort="name" class="c-name">Název</th>
+          <th data-sort="size" class="c-size">Velikost</th>
+          <th data-sort="mtime" class="c-date">Změněno</th>
+          <th data-sort="mode" class="c-mode">Práva</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+      <div id="empty" class="empty"></div>
+      <div id="dropHint" class="drop-hint">Pusť soubory sem – nahrají se do aktuální složky</div>
+    </div>
+  </main>
+
+  <section id="transfers">
+    <div class="tr-head">
+      <span class="tr-title">Přenosy</span>
+      <span id="trSummary" class="muted"></span>
+      <span class="grow"></span>
+      <div class="tr-ctl">
+        <label title="Kolik souborů se přenáší současně">Souborů naráz <input type="number" id="q-files" min="1" max="32"></label>
+        <label title="Na kolik spojení se dělí jeden soubor (projeví se hned i u rozjetých)">Segmentů <input type="number" id="q-segs" min="1" max="32"></label>
+        <label title="Limit stahování celkem; prázdné = neomezeno">↓ <input type="number" id="q-down" min="0" step="0.1" placeholder="∞"> MB/s</label>
+        <label title="Limit nahrávání celkem; prázdné = neomezeno">↑ <input type="number" id="q-up" min="0" step="0.1" placeholder="∞"> MB/s</label>
+      </div>
+      <button id="resumeAll" class="ghost" title="Navázat všechny zastavené">Navázat vše</button>
+      <button id="stopAll" class="ghost" title="Zastavit všechny přenosy a odpojit se">Stop vše</button>
+      <button id="clearDone" class="ghost">Vyčistit hotové</button>
+    </div>
+    <div id="trList"></div>
+  </section>
+</div>
+
+<div id="menu" class="menu" hidden></div>
+<div id="modalBack" class="modal-back" hidden><div id="modal" class="modal" role="dialog" aria-modal="true"></div></div>
+<div id="toast" class="toast" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>
