@@ -383,11 +383,8 @@ func TestCorruptionCaughtByHash(t *testing.T) {
 	waitDone(t, e, 60*time.Second)
 	checkFile(t, filepath.Join(ev.ldir, "e.bin"), data)
 	v := item(e, 0)
-	if v.Verified == "ok" && v.Restarts != 1 {
-		t.Fatalf("poškození nebylo odhaleno (restarts=%d)", v.Restarts)
-	}
-	if v.Verified == "skipped" {
-		t.Log("sha256sum na serveru není (Windows runner) – kontrola přeskočena")
+	if v.Verified != "ok" || v.Restarts != 1 {
+		t.Fatalf("poškození nebylo odhaleno (verified=%q restarts=%d)", v.Verified, v.Restarts)
 	}
 }
 

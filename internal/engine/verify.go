@@ -85,11 +85,14 @@ func (e *Engine) verify(ctx context.Context, it *Item, srv Server) (string, erro
 	it.Hash = l.h
 	e.mu.Unlock()
 	if unsupported {
+		logf("%s: kontrola SHA-256 přeskočena (server neumí sha256sum)", it.Remote)
 		return "skipped", nil
 	}
 	if remote == l.h {
+		logf("%s: SHA-256 sedí (%s…)", it.Remote, l.h[:16])
 		return "ok", nil
 	}
+	logf("%s: SHA-256 NESEDÍ – lokálně %s, server %s", it.Remote, l.h, remote)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if it.Restarts < 1 {

@@ -68,6 +68,7 @@ func watchStall(ctx context.Context, c *Conn, timeout time.Duration) func() {
 				}
 				hist = hist[i:]
 				if now.Sub(hist[0].at) >= timeout && cur-hist[0].n < StallMinBytes {
+					logf("spojení %s: data netečou (%d B za %v) – zavírám a navazuji", c.label, cur-hist[0].n, timeout)
 					c.Close()
 					return
 				}
@@ -248,6 +249,7 @@ func (r *segRun) run(ctx context.Context) error {
 			return fatal(fmt.Errorf("%v – připoj se k serveru v prohlížeči a potvrď otisk", err))
 		}
 		attempt++
+		logf("%s [seg %d]: výpadek, pokus %d: %v", r.it.Remote, r.idx, attempt, err)
 		if mr := r.e.Settings().MaxRetries; mr > 0 && attempt > mr {
 			return fatal(fmt.Errorf("vzdáno po %d pokusech: %w", mr, err))
 		}

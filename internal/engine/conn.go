@@ -23,6 +23,9 @@ import (
 type timeouts struct {
 	keepEvery, keepWait, dial time.Duration
 	iface, ifaceDesc          string // síťové rozhraní ("" = podle Windows) + popis adaptéru
+	primary                   bool   // jde o hlavní rozhraní z nastavení (sleduje se kvůli záloze)
+	usage                     func(iface string) *ifCounter
+	result                    func(err error) // výsledek připojení přes hlavní rozhraní
 }
 
 // Přepisy pro testy (0 = z nastavení).
@@ -50,6 +53,7 @@ func timeoutsFrom(s Settings) timeouts {
 // countConn počítá bajty na socketu (oba směry) – podle toho se pozná, jestli data opravdu tečou.
 type countConn struct {
 	net.Conn
+	sink   *ifCounter // počítadlo dat rozhraní (tarif)
 	rx, tx atomic.Int64
 	lastRx atomic.Int64 // unix nano posledního přijatého bajtu
 }
@@ -59,6 +63,9 @@ func (c *countConn) Read(b []byte) (int, error) {
 	if n > 0 {
 		c.rx.Add(int64(n))
 		c.lastRx.Store(time.Now().UnixNano())
+		if c.sink != nil {
+			c.sink.rx.Add(int64(n))
+		}
 	}
 	return n, err
 }
@@ -66,11 +73,15 @@ func (c *countConn) Read(b []byte) (int, error) {
 func (c *countConn) Write(b []byte) (int, error) {
 	n, err := c.Conn.Write(b)
 	c.tx.Add(int64(n))
+	if c.sink != nil && n > 0 {
+		c.sink.tx.Add(int64(n))
+	}
 	return n, err
 }
 
 type Conn struct {
 	ServerID string
+	label    string // user@host (přes rozhraní) – pro log
 	cc       *countConn
 	ssh      *ssh.Client
 	SFTP     *sftp.Client
@@ -127,6 +138,7 @@ func (c *Conn) keepalive() {
 				return
 			}
 		case <-time.After(c.tm.keepWait):
+			logf("spojení %s: keepalive bez odpovědi %v – čekám, jestli tečou data", c.label, c.tm.keepWait)
 			// odpověď nepřišla; mrtvé je to jen když zároveň nepřišel ŽÁDNÝ bajt
 			// (na ucpané pomalé lince může odpověď čekat za daty)
 			for time.Since(time.Unix(0, c.cc.lastRx.Load())) < c.tm.keepWait {
@@ -142,6 +154,7 @@ func (c *Conn) keepalive() {
 				case <-time.After(time.Second):
 				}
 			}
+			logf("spojení %s: mrtvé (keepalive ani data) – zavírám", c.label)
 			c.Close()
 			return
 		case <-c.done:
@@ -255,7 +268,10 @@ func addr(s Server) string {
 }
 
 func authMethods(s Server, sec Secrets) ([]ssh.AuthMethod, error) {
-	secret, _ := sec.Get(s.ID)
+	secret, err := sec.Get(s.ID)
+	if errors.Is(err, ErrLocked) {
+		return nil, err // ne fatální: přenos počká, až uživatel zadá hlavní heslo
+	}
 	switch s.Auth {
 	case "key":
 		b, err := os.ReadFile(s.KeyPath)
@@ -304,15 +320,29 @@ func dial(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeouts)
 		Timeout:         tm.dial,
 	}
 	d := net.Dialer{Timeout: tm.dial, KeepAlive: 10 * time.Second}
+	report := func(err error) {
+		if tm.primary && tm.result != nil {
+			tm.result(err)
+		}
+	}
 	network, err := ifaceDialer(tm.iface, tm.ifaceDesc, &d)
 	if err != nil {
+		logf("připojení k %s@%s: %v", s.User, addr(s), err)
+		report(err)
 		return nil, err // rozhraní je dole = výpadek, zkouší se dál (ne fatální)
 	}
 	nc, err := d.DialContext(ctx, network, addr(s))
 	if err != nil {
+		if ctx.Err() == nil {
+			logf("připojení k %s@%s selhalo: %v", s.User, addr(s), err)
+			report(err)
+		}
 		return nil, err
 	}
 	cc := &countConn{Conn: nc}
+	if tm.usage != nil {
+		cc.sink = tm.usage(ifaceOfLocal(nc.LocalAddr()))
+	}
 	cc.lastRx.Store(time.Now().UnixNano())
 	var raw net.Conn = cc
 	// handshake s tvrdým limitem (na mrtvé síti by jinak visel)
@@ -322,6 +352,12 @@ func dial(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeouts)
 	stop()
 	if err != nil {
 		raw.Close()
+		if ctx.Err() == nil && !strings.Contains(err.Error(), "unable to authenticate") {
+			report(err)
+		}
+		if ctx.Err() == nil {
+			logf("SSH k %s@%s selhalo: %v", s.User, addr(s), err)
+		}
 		var uh *UnknownHostError
 		if errors.As(err, &uh) {
 			return nil, uh
@@ -335,6 +371,7 @@ func dial(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeouts)
 		return nil, err
 	}
 	raw.SetDeadline(time.Time{})
+	report(nil)
 	cl := ssh.NewClient(sc, chans, reqs)
 	sf, err := sftp.NewClient(cl,
 		sftp.UseConcurrentReads(true),
@@ -345,7 +382,9 @@ func dial(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeouts)
 		cl.Close()
 		return nil, err
 	}
-	c := &Conn{ServerID: s.ID, tm: tm, cc: cc, ssh: cl, SFTP: sf, raw: raw, done: make(chan struct{}), lastUse: time.Now()}
+	ifn := ifaceOfLocal(nc.LocalAddr())
+	logf("připojeno %s@%s přes %s (%s)", s.User, addr(s), ifn, nc.LocalAddr())
+	c := &Conn{ServerID: s.ID, label: s.User + "@" + s.Host + " přes " + ifn, tm: tm, cc: cc, ssh: cl, SFTP: sf, raw: raw, done: make(chan struct{}), lastUse: time.Now()}
 	go c.keepalive()
 	return c, nil
 }

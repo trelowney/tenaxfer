@@ -49,6 +49,7 @@ type Item struct {
 	Remote       string    `json:"remote"` // cílová/zdrojová cesta na serveru
 	Local        string    `json:"local"`  // cílová/zdrojová cesta lokálně
 	Group        string    `json:"group,omitempty"`
+	GroupID      string    `json:"groupId,omitempty"` // jedna stažená/nahraná složka = jedna skupina
 	Size         int64     `json:"size"`
 	Mtime        int64     `json:"mtime"` // mtime zdroje (unix) – detekce změny zdroje mezi navázáními
 	Segments     []Segment `json:"segments"`
@@ -60,6 +61,7 @@ type Item struct {
 	Hash         string    `json:"hash,omitempty"`
 	Verified     string    `json:"verified,omitempty"` // "ok" | "skipped" | ""
 	OpenWhenDone bool      `json:"openWhenDone,omitempty"`
+	Edit         bool      `json:"edit,omitempty"` // otevřeno v editoru: po dokončení hlídat změny a nahrávat zpět
 	Created      time.Time `json:"created"`
 	Finished     time.Time `json:"finished,omitempty"`
 }
@@ -77,6 +79,7 @@ func (it *Item) TempRemote() string { return it.Remote + ".spojka-part" }
 
 type Settings struct {
 	MaxFiles          int    `json:"maxFiles"`          // souborů naráz
+	ParallelFolders   bool   `json:"parallelFolders"`   // false = složky se stahují jedna po druhé
 	Segments          int    `json:"segments"`          // segmentů (spojení) na soubor
 	MinSegmentMB      int    `json:"minSegmentMB"`      // menší soubory se nedělí
 	MaxConnsPerServer int    `json:"maxConnsPerServer"` // strop spojení na jeden server
@@ -92,12 +95,29 @@ type Settings struct {
 	DownloadDir       string `json:"downloadDir"`
 	LimitDownKB       int    `json:"limitDownKB"` // KB/s, 0 = neomezeno (celkem za všechny přenosy)
 	LimitUpKB         int    `json:"limitUpKB"`
+
+	DataLimitMB     int    `json:"dataLimitMB"`     // 0 = vypnuto
+	DataLimitPeriod string `json:"dataLimitPeriod"` // "day" | "month"
+	DataLimitIface  string `json:"dataLimitIface"`  // "" = všechna rozhraní
+	DataLimitAction string `json:"dataLimitAction"` // "warn" | "stop"
+
+	CloseToTray bool `json:"closeToTray"` // zavření okna = schovat do lišty, přenosy běží dál
+	Notify      bool `json:"notify"`      // notifikace Windows (hotovo / chyba / limit…)
+
+	ScheduleOn bool        `json:"scheduleOn"`
+	Schedule   []SchedRule `json:"schedule"`
+
+	FallbackIface     string `json:"fallbackIface"` // záložní rozhraní, když hlavní (Interface) nejde
+	FallbackIfaceDesc string `json:"fallbackIfaceDesc"`
+	FallbackAfterSec  int    `json:"fallbackAfterSec"`
 	Interface         string `json:"interface"` // "" = automaticky (podle Windows), jinak jméno rozhraní
 	InterfaceDesc     string `json:"interfaceDesc"`
 }
 
 func DefaultSettings() Settings {
 	return Settings{MaxFiles: 3, Segments: 4, MinSegmentMB: 16, MaxConnsPerServer: 12,
+		Notify: true, CloseToTray: true,
+		DataLimitPeriod: "month", DataLimitAction: "warn", FallbackAfterSec: 120,
 		StallTimeoutSec: 30, KeepaliveSec: 5, KeepaliveWaitSec: 15, ConnectTimeoutSec: 15, RetryMaxDelaySec: 10,
 		Verify: true, AutoResume: true, Conflict: "rename"}
 }
@@ -126,6 +146,16 @@ func (s *Settings) normalize() {
 	}
 	if s.MaxRetries < 0 {
 		s.MaxRetries = 0
+	}
+	clamp(&s.FallbackAfterSec, 10, 86400, d.FallbackAfterSec)
+	if s.DataLimitMB < 0 {
+		s.DataLimitMB = 0
+	}
+	if s.DataLimitPeriod != "day" {
+		s.DataLimitPeriod = "month"
+	}
+	if s.DataLimitAction != "stop" {
+		s.DataLimitAction = "warn"
 	}
 	switch s.Conflict {
 	case "rename", "overwrite", "skip":

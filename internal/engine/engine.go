@@ -29,6 +29,7 @@ type runState struct {
 	retryAt   int64 // unix nano posledního výpadku
 	nextTry   time.Time
 	segCancel context.CancelFunc
+	schedReq  bool
 	replanReq atomic.Bool
 }
 
@@ -57,6 +58,13 @@ type Engine struct {
 	unknown  map[string]*UnknownHostError
 
 	limDown, limUp *rate.Limiter
+	usage          *usageStore
+	limitHitPeriod string
+	limitOverride  string
+	schedPaused    bool
+	schedWhy       string
+	fb             fallbackState
+	OnEvent        func(kind, msg string)
 
 	OnChange func([]ItemView)
 	OnDone   func(Item)
@@ -98,6 +106,13 @@ func New(dir string, sec Secrets) (*Engine, error) {
 			}
 		}
 	}
+	e.usage = &usageStore{live: map[string]*ifCounter{}, Days: map[string]map[string][2]int64{}}
+	if err := readJSON(e.p.usage(), e.usage); err != nil && !errors.Is(err, os.ErrNotExist) {
+		e.usage.Days = map[string]map[string][2]int64{} // rozbité počítadlo nesmí zablokovat start
+	}
+	if e.usage.Days == nil {
+		e.usage.Days = map[string]map[string][2]int64{}
+	}
 	e.pool = newPool(func() int { return e.Settings().MaxConnsPerServer })
 	e.limDown, e.limUp = rate.NewLimiter(rate.Inf, chunk), rate.NewLimiter(rate.Inf, chunk)
 	setLimit(e.limDown, e.settings.LimitDownKB)
@@ -123,6 +138,16 @@ func (e *Engine) Close() {
 		e.saveLocked()
 	}
 	e.mu.Unlock()
+	e.saveUsage()
+}
+
+func (e *Engine) saveUsage() {
+	{
+		e.usage.flush(time.Now())
+		e.usage.mu.Lock()
+		writeJSON(e.p.usage(), e.usage)
+		e.usage.mu.Unlock()
+	}
 }
 
 func (e *Engine) saveLocked() {
@@ -146,8 +171,6 @@ func (e *Engine) SetSettings(s Settings) (Settings, error) {
 	old := e.settings
 	e.settings = s
 	err := writeJSON(e.p.settings(), s)
-	setLimit(e.limDown, s.LimitDownKB)
-	setLimit(e.limUp, s.LimitUpKB)
 	if old.Segments != s.Segments || old.MinSegmentMB != s.MinSegmentMB {
 		// rozjeté soubory: zbytek přerozdělit na nový počet segmentů hned
 		for _, rs := range e.running {
@@ -177,6 +200,7 @@ func (e *Engine) SetSettings(s Settings) (Settings, error) {
 			e.pool.dropServer(id)
 		}
 	}
+	e.applySchedule(time.Now())
 	e.kick()
 	return s, err
 }
@@ -387,7 +411,7 @@ type EnqueueResult struct {
 // EnqueueDownload: soubory i složky (rekurzivně) z remotePaths do localDir.
 func (e *Engine) EnqueueDownload(serverID string, remotePaths []string, localDir string, openWhenDone bool) (EnqueueResult, error) {
 	var res EnqueueResult
-	type pair struct{ remote, local, group string }
+	type pair struct{ remote, local, group, gid string }
 	var files []pair
 	var dirs []string
 	err := e.browseDo(serverID, 10*time.Minute, func(c *Conn) error {
@@ -398,23 +422,30 @@ func (e *Engine) EnqueueDownload(serverID string, remotePaths []string, localDir
 				return fmt.Errorf("%s: %w", rp, err)
 			}
 			if !fi.IsDir() {
-				files = append(files, pair{rp, filepath.Join(localDir, fi.Name()), ""})
+				lp, err := SafeJoin(localDir, fi.Name())
+				if err != nil {
+					return err
+				}
+				files = append(files, pair{rp, lp, "", ""})
 				continue
 			}
 			root := path.Clean(rp)
 			group := path.Base(root)
+			gid := newID()
 			w := c.SFTP.Walk(root)
 			for w.Step() {
 				if w.Err() != nil {
 					continue
 				}
 				rel := strings.TrimPrefix(w.Path(), path.Dir(root))
-				rel = strings.TrimPrefix(rel, "/")
-				lp := filepath.Join(localDir, filepath.FromSlash(rel))
+				lp, err := SafeJoin(localDir, rel)
+				if err != nil {
+					continue // jméno mířící mimo cíl se přeskočí
+				}
 				if w.Stat().IsDir() {
 					dirs = append(dirs, lp)
 				} else if w.Stat().Mode().IsRegular() {
-					files = append(files, pair{w.Path(), lp, group})
+					files = append(files, pair{w.Path(), lp, group, gid})
 				}
 			}
 		}
@@ -452,7 +483,7 @@ func (e *Engine) EnqueueDownload(serverID string, remotePaths []string, localDir
 			}
 		}
 		it := &Item{ID: newID(), ServerID: serverID, Dir: Download, Remote: f.remote, Local: local,
-			Group: f.group, Status: StQueued, Created: time.Now(), OpenWhenDone: openWhenDone}
+			Group: f.group, GroupID: f.gid, Status: StQueued, Created: time.Now(), OpenWhenDone: openWhenDone}
 		claimed[strings.ToLower(local)] = it
 		e.items = append(e.items, it)
 		e.byID[it.ID] = it
@@ -467,7 +498,7 @@ func (e *Engine) EnqueueDownload(serverID string, remotePaths []string, localDir
 // EnqueueUpload: lokální soubory i složky do remoteDir.
 func (e *Engine) EnqueueUpload(serverID string, localPaths []string, remoteDir string) (EnqueueResult, error) {
 	var res EnqueueResult
-	type pair struct{ local, remote, group string }
+	type pair struct{ local, remote, group, gid string }
 	var files []pair
 	var rdirs []string
 	for _, lp := range localPaths {
@@ -476,11 +507,12 @@ func (e *Engine) EnqueueUpload(serverID string, localPaths []string, remoteDir s
 			return res, err
 		}
 		if !fi.IsDir() {
-			files = append(files, pair{lp, path.Join(remoteDir, fi.Name()), ""})
+			files = append(files, pair{lp, path.Join(remoteDir, fi.Name()), "", ""})
 			continue
 		}
 		root := filepath.Clean(lp)
 		group := filepath.Base(root)
+		gid := newID()
 		filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 			if err != nil {
 				return nil
@@ -490,7 +522,7 @@ func (e *Engine) EnqueueUpload(serverID string, localPaths []string, remoteDir s
 			if d.IsDir() {
 				rdirs = append(rdirs, rp)
 			} else if d.Type().IsRegular() {
-				files = append(files, pair{p, rp, group})
+				files = append(files, pair{p, rp, group, gid})
 			}
 			return nil
 		})
@@ -545,7 +577,7 @@ func (e *Engine) EnqueueUpload(serverID string, localPaths []string, remoteDir s
 			}
 		}
 		it := &Item{ID: newID(), ServerID: serverID, Dir: Upload, Remote: remote, Local: f.local,
-			Group: f.group, Status: StQueued, Created: time.Now()}
+			Group: f.group, GroupID: f.gid, Status: StQueued, Created: time.Now()}
 		claimed[key(remote)] = it
 		e.items = append(e.items, it)
 		e.byID[it.ID] = it
@@ -731,7 +763,10 @@ func (e *Engine) loop() {
 	t := time.NewTicker(500 * time.Millisecond)
 	defer t.Stop()
 	lastSave := time.Now()
+	lastUsage := time.Now()
+	lastProbe := time.Now()
 	e.lastTick = time.Now()
+	e.applySchedule(time.Now())
 	for {
 		e.schedule()
 		select {
@@ -742,6 +777,20 @@ func (e *Engine) loop() {
 		case <-t.C:
 		}
 		e.tick()
+		now := time.Now()
+		e.applySchedule(now)
+		e.usage.flush(now)
+		e.checkDataLimit() // každý tik – na rychlé lince nesmí limit přestřelit o moc
+		if now.Sub(lastUsage) > 10*time.Second {
+			lastUsage = now
+			e.usage.mu.Lock()
+			writeJSON(e.p.usage(), e.usage)
+			e.usage.mu.Unlock()
+		}
+		if now.Sub(lastProbe) > 15*time.Second {
+			lastProbe = now
+			e.probeFallback()
+		}
 		e.mu.Lock()
 		if e.dirty && time.Since(lastSave) > 2*time.Second {
 			e.saveLocked()
@@ -782,15 +831,29 @@ func (e *Engine) tick() {
 func (e *Engine) schedule() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.ctx.Err() != nil {
+	if e.ctx.Err() != nil || e.schedPaused {
 		return
 	}
 	n := len(e.running)
+	// Složky jedna po druhé: soubor ze složky se spustí, jen když žádná dřívější složka
+	// (podle pořadí ve frontě) nemá nic čekajícího ani běžícího. Samostatné soubory se neblokují.
+	openGroup := ""
+	if !e.settings.ParallelFolders {
+		for _, it := range e.items {
+			if it.GroupID != "" && (it.Status == StQueued || e.running[it.ID] != nil) {
+				openGroup = it.GroupID
+				break
+			}
+		}
+	}
 	for _, it := range e.items {
 		if n >= e.settings.MaxFiles {
 			break
 		}
 		if it.Status != StQueued || e.running[it.ID] != nil {
+			continue
+		}
+		if openGroup != "" && it.GroupID != "" && it.GroupID != openGroup {
 			continue
 		}
 		ctx, cancel := context.WithCancel(context.WithValue(e.ctx, ctxKey{}, it.ID))
@@ -800,6 +863,7 @@ func (e *Engine) schedule() {
 		it.Status = StRunning
 		it.Error = ""
 		n++
+		logf("%s: start (%s, %s, hotovo %d/%d B)", it.Remote, it.Dir, it.Local, it.DoneBytes(), it.Size)
 		e.wg.Add(1)
 		go e.runItem(ctx, it, rs)
 	}
@@ -823,6 +887,8 @@ func (e *Engine) runItem(ctx context.Context, it *Item, rs *runState) {
 		e.dropLocked(it.ID)
 	case rs.pauseReq:
 		it.Status = StPaused
+	case rs.schedReq && e.ctx.Err() == nil: // časový plán: čeká ve frontě na konec okna
+		it.Status = StQueued
 	case ctx.Err() != nil: // zavírání aplikace: zůstane ve frontě pro příští spuštění
 		it.Status = StQueued
 	case err == nil:
@@ -834,6 +900,16 @@ func (e *Engine) runItem(ctx context.Context, it *Item, rs *runState) {
 		it.Error = humanErr(err)
 	}
 	done := it.Status == StDone && !removed
+	switch {
+	case removed:
+		logf("%s: zrušeno", it.Remote)
+	case it.Status == StDone:
+		logf("%s: HOTOVO (%d B, navazování %d×)", it.Remote, it.Size, it.Attempts)
+	case it.Status == StError:
+		logf("%s: CHYBA: %s", it.Remote, it.Error)
+	case it.Status == StPaused:
+		logf("%s: zastaveno (Stop) na %d/%d B", it.Remote, it.DoneBytes(), it.Size)
+	}
 	snap := *it
 	e.saveLocked()
 	e.mu.Unlock()

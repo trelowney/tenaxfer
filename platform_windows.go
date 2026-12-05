@@ -3,14 +3,41 @@
 package main
 
 import (
+	_ "embed"
+	"fmt"
+	"os"
 	"os/exec"
-	"runtime"
+	"path/filepath"
+	goruntime "runtime"
+	"sync"
+	"sync/atomic"
 	"syscall"
+	"time"
+	"unsafe"
 
+	toast "git.sr.ht/~jackmordaunt/go-toast/v2"
+	"github.com/energye/systray"
 	"golang.org/x/sys/windows"
+
+	"spojka/internal/engine"
 )
 
-var setThreadExecutionState = windows.NewLazySystemDLL("kernel32.dll").NewProc("SetThreadExecutionState")
+//go:embed assets/tray.ico
+var trayIco []byte
+
+//go:embed assets/icon.png
+var iconPng []byte
+
+var (
+	kernel32                = windows.NewLazySystemDLL("kernel32.dll")
+	powrprof                = windows.NewLazySystemDLL("powrprof.dll")
+	shell32                 = windows.NewLazySystemDLL("shell32.dll")
+	setThreadExecutionState = kernel32.NewProc("SetThreadExecutionState")
+	getLogicalDrives        = kernel32.NewProc("GetLogicalDrives")
+	setSuspendState         = powrprof.NewProc("SetSuspendState")
+	getPwrCapabilities      = powrprof.NewProc("GetPwrCapabilities")
+	shFileOperation         = shell32.NewProc("SHFileOperationW")
+)
 
 const (
 	esContinuous     = 0x80000000
@@ -22,7 +49,7 @@ const (
 func keepAwake() func(bool) {
 	ch := make(chan bool, 8)
 	go func() {
-		runtime.LockOSThread()
+		goruntime.LockOSThread()
 		cur := false
 		for on := range ch {
 			if on == cur {
@@ -36,8 +63,11 @@ func keepAwake() func(bool) {
 			}
 		}
 	}()
+	var mu sync.Mutex
 	last := false
 	return func(on bool) {
+		mu.Lock()
+		defer mu.Unlock()
 		if on != last {
 			last = on
 			select {
@@ -48,8 +78,203 @@ func keepAwake() func(bool) {
 	}
 }
 
-func openFile(p string) {
-	c := exec.Command("rundll32", "url.dll,FileProtocolHandler", p)
+func hidden(c *exec.Cmd) *exec.Cmd {
 	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	c.Start()
+	return c
+}
+
+func openFile(p string) { hidden(exec.Command("rundll32", "url.dll,FileProtocolHandler", p)).Start() }
+
+func showInFolder(p string) {
+	if _, err := os.Stat(p); err != nil {
+		exec.Command("explorer", filepath.Dir(p)).Start()
+		return
+	}
+	exec.Command("explorer", "/select,", p).Start()
+}
+
+func drives() []string {
+	m, _, _ := getLogicalDrives.Call()
+	var out []string
+	for i := 0; i < 26; i++ {
+		if m&(1<<i) != 0 {
+			out = append(out, string(rune('A'+i))+`:\`)
+		}
+	}
+	return out
+}
+
+func hiddenLocal(p string, fi os.FileInfo) bool {
+	if a, ok := fi.Sys().(*syscall.Win32FileAttributeData); ok {
+		return a.FileAttributes&(windows.FILE_ATTRIBUTE_HIDDEN|windows.FILE_ATTRIBUTE_SYSTEM) != 0
+	}
+	return false
+}
+
+// toRecycleBin: smazání do Koše (SHFileOperation + FOF_ALLOWUNDO).
+type shFileOpStruct struct {
+	hwnd                  uintptr
+	wFunc                 uint32
+	pFrom                 *uint16
+	pTo                   *uint16
+	fFlags                uint16
+	fAnyOperationsAborted int32
+	hNameMappings         uintptr
+	lpszProgressTitle     *uint16
+}
+
+func toRecycleBin(paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	var buf []uint16
+	for _, p := range paths {
+		u, err := windows.UTF16FromString(filepath.Clean(p))
+		if err != nil {
+			return err
+		}
+		buf = append(buf, u...) // včetně nuly
+	}
+	buf = append(buf, 0) // dvojitá nula na konci seznamu
+	const foDelete = 3
+	const flags = 0x0040 | 0x0010 | 0x0004 | 0x0400 // ALLOWUNDO | NOCONFIRMATION | SILENT | NOERRORUI
+	op := shFileOpStruct{wFunc: foDelete, pFrom: &buf[0], fFlags: flags}
+	r, _, _ := shFileOperation.Call(uintptr(unsafe.Pointer(&op)))
+	if r != 0 {
+		return fmt.Errorf("mazání do Koše selhalo (kód %d)", r)
+	}
+	if op.fAnyOperationsAborted != 0 {
+		return fmt.Errorf("mazání bylo přerušeno")
+	}
+	return nil
+}
+
+// ---- napájení ----
+
+func powerCaps() PowerCaps {
+	var caps [128]byte // SYSTEM_POWER_CAPABILITIES – BOOLEANy na začátku
+	r, _, _ := getPwrCapabilities.Call(uintptr(unsafe.Pointer(&caps[0])))
+	if r == 0 {
+		return PowerCaps{Sleep: true, Why: "stav napájení nejde zjistit"}
+	}
+	// [6] SystemS4 (hibernace podporovaná), [8] HiberFilePresent (zapnutá)
+	pc := PowerCaps{Sleep: true, Hibernate: caps[6] != 0 && caps[8] != 0}
+	if !pc.Hibernate {
+		pc.Why = "Hibernace je ve Windows vypnutá – zapneš ji příkazem „powercfg /hibernate on“ (jako správce)."
+	}
+	return pc
+}
+
+func powerAction(mode string) error {
+	switch mode {
+	case "shutdown":
+		return hidden(exec.Command("shutdown", "/s", "/t", "0", "/d", "p:0:0")).Run()
+	case "sleep", "hibernate":
+		h := uintptr(0)
+		if mode == "hibernate" {
+			if !powerCaps().Hibernate {
+				return fmt.Errorf("hibernace není ve Windows zapnutá")
+			}
+			h = 1
+		}
+		r, _, err := setSuspendState.Call(h, 0, 0)
+		if r == 0 {
+			return fmt.Errorf("uspání selhalo: %v", err)
+		}
+	}
+	return nil
+}
+
+// ---- notifikace ----
+
+var toastOnce sync.Once
+
+func notifyOS(dataDir, title, body string) {
+	toastOnce.Do(func() {
+		icon := filepath.Join(dataDir, "spojka.png")
+		if _, err := os.Stat(icon); err != nil {
+			os.WriteFile(icon, iconPng, 0o644)
+		}
+		exe, _ := os.Executable()
+		toast.SetAppData(toast.AppData{AppID: "Spojka", GUID: "{6E2B5C1A-3F4D-4B8E-9A7C-5D1E2F3A4B6C}", IconPath: icon, ActivationExe: exe})
+	})
+	n := toast.Notification{AppID: "Spojka", Title: title, Body: body}
+	if err := n.Push(); err != nil {
+		engine.Log.Printf("notifikace selhala: %v", err)
+	}
+}
+
+// ---- ikona v liště ----
+
+type platform struct {
+	a       *App
+	ready   atomic.Bool
+	lastTip time.Time
+	mu      sync.Mutex
+}
+
+func newPlatform(a *App) *platform {
+	p := &platform{a: a}
+	go func() {
+		goruntime.LockOSThread()
+		systray.Run(p.onReady, nil)
+	}()
+	return p
+}
+
+func (p *platform) onReady() {
+	systray.SetIcon(trayIco)
+	systray.SetTitle("Spojka")
+	systray.SetTooltip("Spojka")
+	systray.SetOnClick(func(systray.IMenu) { p.a.showWindow() })
+	systray.SetOnDClick(func(systray.IMenu) { p.a.showWindow() })
+	systray.SetOnRClick(func(m systray.IMenu) { m.ShowMenu() })
+	show := systray.AddMenuItem("Zobrazit Spojku", "")
+	show.Click(p.a.showWindow)
+	systray.AddSeparator()
+	stop := systray.AddMenuItem("Stop vše", "Zastavit přenosy a odpojit se")
+	stop.Click(func() { go p.a.eng.StopAll() })
+	res := systray.AddMenuItem("Navázat vše", "")
+	res.Click(func() { p.a.eng.ResumeAll() })
+	systray.AddSeparator()
+	quit := systray.AddMenuItem("Ukončit", "Ukončit Spojku (přenosy naváží po dalším spuštění)")
+	quit.Click(p.a.Quit)
+	p.ready.Store(true)
+}
+
+func (p *platform) hasTray() bool { return p.ready.Load() }
+
+func (p *platform) tooltip(v []engine.ItemView) {
+	if !p.ready.Load() {
+		return
+	}
+	p.mu.Lock()
+	if time.Since(p.lastTip) < time.Second {
+		p.mu.Unlock()
+		return
+	}
+	p.lastTip = time.Now()
+	p.mu.Unlock()
+	run, wait := 0, 0
+	var speed float64
+	for _, it := range v {
+		switch it.Status {
+		case engine.StRunning, engine.StRetrying, engine.StVerifying:
+			run++
+			speed += it.Speed
+		case engine.StQueued:
+			wait++
+		}
+	}
+	tip := "Spojka – nic se nepřenáší"
+	if run+wait > 0 {
+		tip = fmt.Sprintf("Spojka – běží %d, čeká %d, %.1f MB/s", run, wait, speed/(1<<20))
+	}
+	systray.SetTooltip(tip)
+}
+
+func (p *platform) close() {
+	if p.ready.Load() {
+		systray.Quit()
+	}
 }

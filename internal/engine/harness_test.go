@@ -3,11 +3,13 @@ package engine
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
-	"os/exec"
-	"runtime"
+	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -98,13 +100,14 @@ func (s *testServer) handle(nc net.Conn, cfg *ssh.ServerConfig) {
 					r.Reply(true, nil)
 					n := binary.BigEndian.Uint32(r.Payload)
 					cmd := string(r.Payload[4 : 4+n])
-					code := uint32(0)
-					if runtime.GOOS == "windows" {
-						code = 127 // na Windows runneru sha256sum není → "skipped"
-					} else {
-						c := exec.Command("sh", "-c", cmd)
-						c.Stdout = ch
-						if err := c.Run(); err != nil {
+					// jen `sha256sum -- '<cesta>'` (to klient posílá); hash spočítá test sám → funguje i na Windows
+					code := uint32(127)
+					if q, ok := strings.CutPrefix(cmd, "sha256sum -- "); ok && len(q) >= 2 {
+						p := strings.ReplaceAll(q[1:len(q)-1], `'\''`, "'")
+						if b, err := os.ReadFile(p); err == nil {
+							fmt.Fprintf(ch, "%x  %s\n", sha256.Sum256(b), p)
+							code = 0
+						} else {
 							code = 1
 						}
 					}

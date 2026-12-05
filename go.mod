@@ -3,7 +3,8 @@ module spojka
 go 1.27
 
 require (
-	github.com/danieljoos/wincred v1.2.3
+	git.sr.ht/~jackmordaunt/go-toast/v2 v2.0.3
+	github.com/energye/systray v1.0.3
 	github.com/pkg/sftp v1.13.13
 	github.com/wailsapp/wails/v2 v2.17.1
 	golang.org/x/crypto v0.60.0
@@ -12,7 +13,6 @@ require (
 )
 
 require (
-	git.sr.ht/~jackmordaunt/go-toast/v2 v2.0.3 // indirect
 	github.com/bep/debounce v1.2.1 // indirect
 	github.com/gabriel-vasile/mimetype v1.4.16 // indirect
 	github.com/go-ole/go-ole v1.3.0 // indirect

@@ -8,66 +8,110 @@
 </head>
 <body>
 <div id="app">
-  <aside id="side">
-    <div class="side-head">
-      <span class="brand">Spojka</span>
-      <button class="icon" id="addServer" title="Přidat server">＋</button>
-    </div>
-    <ul id="servers"></ul>
-    <div class="side-foot">
-      <button class="ghost" id="openSettings">Nastavení</button>
-    </div>
-  </aside>
+  <header id="bar">
+    <span class="brand">Spojka</span>
+    <label class="srv">
+      <span class="muted">Server</span>
+      <select id="srvSel" title="Uložené servery"></select>
+    </label>
+    <button class="icon" id="srvEdit" title="Upravit server">✎</button>
+    <button class="icon" id="srvAdd" title="Přidat server">＋</button>
+    <button id="srvConnect">Připojit</button>
+    <span id="connState" class="conn"><span class="dot"></span><span class="txt">nepřipojeno</span></span>
+    <span class="grow"></span>
+    <span id="badges"></span>
+    <button class="chip" id="usageChip" title="Přenesená data (mobilní tarif)"></button>
+    <button class="ghost" id="openSettings">Nastavení</button>
+  </header>
 
-  <main id="browser">
-    <div class="toolbar">
-      <button class="icon" id="goUp" title="O úroveň výš (Backspace)">↑</button>
-      <button class="icon" id="refresh" title="Obnovit (F5)">⟳</button>
-      <div id="crumbs" class="crumbs"></div>
-      <input id="filter" type="search" placeholder="Filtrovat" spellcheck="false">
-      <label class="chk" title="Zobrazit skryté soubory (začínající tečkou)"><input type="checkbox" id="hidden"> skryté</label>
-    </div>
-    <div class="actions">
-      <button id="btnDownload" disabled>Stáhnout</button>
-      <button id="btnDownloadTo" class="ghost" disabled>Stáhnout do…</button>
-      <span class="sep"></span>
-      <button id="btnUpload" class="ghost" disabled>Nahrát soubory</button>
-      <button id="btnUploadDir" class="ghost" disabled>Nahrát složku</button>
-      <button id="btnMkdir" class="ghost" disabled>Nová složka</button>
-      <span class="grow"></span>
-      <span id="selInfo" class="muted"></span>
-    </div>
-    <div id="listWrap">
-      <table id="list">
-        <thead><tr>
-          <th data-sort="name" class="c-name">Název</th>
-          <th data-sort="size" class="c-size">Velikost</th>
-          <th data-sort="mtime" class="c-date">Změněno</th>
-          <th data-sort="mode" class="c-mode">Práva</th>
-        </tr></thead>
-        <tbody></tbody>
-      </table>
-      <div id="empty" class="empty"></div>
-      <div id="dropHint" class="drop-hint">Pusť soubory sem – nahrají se do aktuální složky</div>
-    </div>
-  </main>
+  <div id="panes">
+    <section class="pane" id="pL" data-side="L">
+      <div class="pane-head">
+        <span class="pane-title">Tento počítač</span>
+        <select class="places" title="Rychlý přechod"></select>
+        <button class="icon up" title="O úroveň výš (Backspace)">↑</button>
+        <button class="icon refresh" title="Obnovit (F5)">⟳</button>
+        <input class="path" type="text" spellcheck="false" title="Cesta – napiš a Enter">
+      </div>
+      <div class="pane-actions">
+        <button class="act-main" data-act="upload" title="Nahrát vybrané na server do otevřené složky">Nahrát →</button>
+        <button class="ghost" data-act="mkdir">Nová složka</button>
+        <span class="grow"></span>
+        <input class="filter" type="search" placeholder="Filtrovat" spellcheck="false">
+      </div>
+      <div class="listwrap">
+        <table class="list">
+          <thead><tr><th data-sort="name" class="c-name">Název</th><th data-sort="size" class="c-size">Velikost</th><th data-sort="mtime" class="c-date">Změněno</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <div class="empty"></div>
+        <div class="drop-hint">Pustit sem = stáhnout do této složky</div>
+      </div>
+      <div class="pane-foot muted"></div>
+    </section>
+
+    <div class="splitter" id="split" title="Táhni pro změnu šířky"></div>
+
+    <section class="pane" id="pR" data-side="R">
+      <div class="pane-head">
+        <span class="pane-title">Server</span>
+        <button class="icon up" title="O úroveň výš (Backspace)">↑</button>
+        <button class="icon refresh" title="Obnovit (F5)">⟳</button>
+        <input class="path" type="text" spellcheck="false" title="Cesta – napiš a Enter">
+        <label class="chk" title="Zobrazit skryté soubory (začínající tečkou)"><input type="checkbox" class="hidden-t"> skryté</label>
+      </div>
+      <div class="pane-actions">
+        <button class="act-main" data-act="download" title="Stáhnout vybrané do složky otevřené vlevo">← Stáhnout</button>
+        <button class="ghost" data-act="downloadTo">Stáhnout do…</button>
+        <button class="ghost" data-act="mkdir">Nová složka</button>
+        <button class="ghost" data-act="sync" title="Porovnat složky a přenést jen nové a změněné">Synchronizovat…</button>
+        <span class="grow"></span>
+        <input class="filter" type="search" placeholder="Filtrovat" spellcheck="false">
+      </div>
+      <div class="listwrap">
+        <table class="list">
+          <thead><tr><th data-sort="name" class="c-name">Název</th><th data-sort="size" class="c-size">Velikost</th><th data-sort="mtime" class="c-date">Změněno</th><th data-sort="mode" class="c-mode">Práva</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <div class="empty"></div>
+        <div class="drop-hint">Pustit sem = nahrát na server do této složky</div>
+      </div>
+      <div class="pane-foot muted"></div>
+    </section>
+  </div>
+
+  <div class="hsplit" id="hsplit" title="Táhni pro změnu výšky"></div>
 
   <section id="transfers">
     <div class="tr-head">
-      <span class="tr-title">Přenosy</span>
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="queue" role="tab">Fronta <span class="n"></span></button>
+        <button class="tab" data-tab="done" role="tab">Hotové <span class="n"></span></button>
+        <button class="tab" data-tab="error" role="tab">Chyby <span class="n"></span></button>
+        <button class="tab" data-tab="edits" role="tab">Úpravy <span class="n"></span></button>
+      </div>
       <span id="trSummary" class="muted"></span>
       <span class="grow"></span>
       <div class="tr-ctl">
-        <label title="Kolik souborů se přenáší současně">Souborů naráz <input type="number" id="q-files" min="1" max="32"></label>
-        <label title="Na kolik spojení se dělí jeden soubor (projeví se hned i u rozjetých)">Segmentů <input type="number" id="q-segs" min="1" max="32"></label>
+        <label title="Kolik souborů se přenáší současně">Naráz <input type="number" id="q-files" min="1" max="32"></label>
+        <label title="Na kolik spojení se dělí jeden soubor (projeví se hned i u rozjetých)">Segmenty <input type="number" id="q-segs" min="1" max="32"></label>
         <label title="Limit stahování celkem; prázdné = neomezeno">↓ <input type="number" id="q-down" min="0" step="0.1" placeholder="∞"> MB/s</label>
         <label title="Limit nahrávání celkem; prázdné = neomezeno">↑ <input type="number" id="q-up" min="0" step="0.1" placeholder="∞"> MB/s</label>
+        <label title="Co udělat, až doběhne celá fronta">Po dokončení
+          <select id="afterDone">
+            <option value="">nic</option>
+            <option value="quit">ukončit Spojku</option>
+            <option value="sleep">uspat PC</option>
+            <option value="hibernate">hibernovat PC</option>
+            <option value="shutdown">vypnout PC</option>
+          </select>
+        </label>
       </div>
       <button id="resumeAll" class="ghost" title="Navázat všechny zastavené">Navázat vše</button>
       <button id="stopAll" class="ghost" title="Zastavit všechny přenosy a odpojit se">Stop vše</button>
       <button id="clearDone" class="ghost">Vyčistit hotové</button>
     </div>
-    <div id="trList"></div>
+    <div id="trList" tabindex="0"></div>
   </section>
 </div>
 

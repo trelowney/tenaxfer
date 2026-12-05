@@ -51,4 +51,5 @@ type paths struct{ dir string }
 func (p paths) queue() string      { return filepath.Join(p.dir, "queue.json") }
 func (p paths) servers() string    { return filepath.Join(p.dir, "servers.json") }
 func (p paths) settings() string   { return filepath.Join(p.dir, "settings.json") }
+func (p paths) usage() string      { return filepath.Join(p.dir, "usage.json") }
 func (p paths) knownHosts() string { return filepath.Join(p.dir, "known_hosts") }

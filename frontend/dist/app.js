@@ -1,19 +1,15 @@
 "use strict";
-/* Spojka – UI. Backend: window.go.main.App (Wails), události: "queue", "drop". */
+/* Spojka – UI okna (dva panely: počítač | server, dole fronta). Backend: window.go.main.App (Wails). */
 
 const A = () => window.go.main.App;
 const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-
-const st = {
-  servers: [], cur: null, connected: new Set(), dir: "", entries: [], sel: new Set(), anchor: null,
-  sort: { key: "name", rev: false }, filter: "", hidden: false, queue: [],
-};
 
 /* ---------- formátování ---------- */
 const nf1 = new Intl.NumberFormat("cs-CZ", { maximumFractionDigits: 1 });
 function bytes(n) {
-  if (n == null) return "";
+  if (n == null || isNaN(n)) return "";
   const u = ["B", "kB", "MB", "GB", "TB"];
   let i = 0;
   while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
@@ -28,8 +24,11 @@ function dur(s) {
 }
 const dtf = new Intl.DateTimeFormat("cs-CZ", { day: "numeric", month: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" });
 const date = (u) => (u ? dtf.format(new Date(u * 1000)) : "");
-const joinPath = (d, n) => (d.endsWith("/") ? d : d + "/") + n;
-const parent = (p) => { if (p === "/" || !p.includes("/")) return p; const x = p.replace(/\/+$/, "").split("/"); x.pop(); return x.join("/") || "/"; };
+const coll = new Intl.Collator("cs", { numeric: true, sensitivity: "base" });
+const rjoin = (d, n) => (d.endsWith("/") ? d : d + "/") + n;
+const rparent = (p) => { if (p === "/" || !p.includes("/")) return p; const x = p.replace(/\/+$/, "").split("/"); x.pop(); return x.join("/") || "/"; };
+const mbToKB = (v) => { const f = parseFloat(String(v).replace(",", ".")); return f > 0 ? Math.max(10, Math.round(f * 1024)) : 0; };
+const kbToMB = (kb) => (kb > 0 ? Math.round((kb / 1024) * 10) / 10 : "");
 
 /* ---------- toast, modal, menu ---------- */
 let toastT;
@@ -44,14 +43,18 @@ function toast(msg, err = false) {
 const fail = (e) => toast(String(e?.message ?? e), true);
 
 let modalResolve = null;
-function modal(html, onReady) {
+function modal(html, onReady, wide = false) {
+  if (modalResolve) closeModal(null);
   return new Promise((res) => {
     modalResolve = res;
-    $("#modal").innerHTML = html;
+    const m = $("#modal");
+    m.className = "modal" + (wide ? " wide" : "");
+    delete m.dataset.sticky;
+    m.innerHTML = html;
     $("#modalBack").hidden = false;
-    const first = $("#modal [autofocus]") || $("#modal input, #modal select, #modal button");
+    onReady && onReady(m, closeModal);
+    const first = $("[autofocus]", m) || $("input, select, button", m);
     first && first.focus();
-    onReady && onReady($("#modal"), closeModal);
   });
 }
 function closeModal(v) {
@@ -61,368 +64,413 @@ function closeModal(v) {
   modalResolve = null;
   r && r(v);
 }
-$("#modalBack").addEventListener("mousedown", (e) => { if (e.target.id === "modalBack") closeModal(null); });
+const modalOpen = () => !$("#modalBack").hidden;
+$("#modalBack").addEventListener("mousedown", (e) => { if (e.target.id === "modalBack" && !$("#modal").dataset.sticky) closeModal(null); });
 
-async function confirmBox(title, text, okLabel = "OK", danger = false) {
+function confirmBox(title, text, okLabel = "OK", danger = false) {
   return modal(`<h2>${esc(title)}</h2><p>${text}</p><div class="foot">
     <button class="ghost" data-x="0">Zrušit</button><button class="${danger ? "danger" : ""}" data-x="1" autofocus>${esc(okLabel)}</button></div>`,
-    (m, close) => m.querySelectorAll("[data-x]").forEach((b) => (b.onclick = () => close(b.dataset.x === "1"))));
+    (m, close) => $$("[data-x]", m).forEach((b) => (b.onclick = () => close(b.dataset.x === "1"))));
 }
-async function promptBox(title, label, value = "") {
+function promptBox(title, label, value = "") {
   return modal(`<h2>${esc(title)}</h2><div class="row"><label>${esc(label)}</label><input type="text" id="pv" value="${esc(value)}" autofocus spellcheck="false"></div>
     <div class="foot"><button class="ghost" data-x="0">Zrušit</button><button data-x="1">OK</button></div>`,
     (m, close) => {
       const i = $("#pv", m);
       const dot = value.lastIndexOf(".");
-      i.setSelectionRange(0, dot > 0 ? dot : value.length);
-      const ok = () => close(i.value.trim() || null);
+      setTimeout(() => i.setSelectionRange(0, dot > 0 ? dot : value.length));
+      const ok = () => close(i.value.trim() === "" ? null : i.value.trim());
       i.onkeydown = (e) => { if (e.key === "Enter") ok(); };
-      m.querySelector('[data-x="1"]').onclick = ok;
-      m.querySelector('[data-x="0"]').onclick = () => close(null);
+      $('[data-x="1"]', m).onclick = ok;
+      $('[data-x="0"]', m).onclick = () => close(null);
     });
 }
 
 function showMenu(x, y, items) {
   const m = $("#menu");
   m.innerHTML = "";
+  let lastSep = true;
   for (const it of items) {
-    if (it === "-") { m.appendChild(document.createElement("hr")); continue; }
+    if (!it) continue;
+    if (it === "-") { if (!lastSep) m.appendChild(document.createElement("hr")); lastSep = true; continue; }
+    lastSep = false;
     const d = document.createElement("div");
     d.innerHTML = `<span>${esc(it.label)}</span>${it.key ? `<kbd>${esc(it.key)}</kbd>` : ""}`;
-    if (it.danger) d.className = "danger";
+    if (it.danger) d.classList.add("danger");
+    if (it.disabled) d.classList.add("dis");
     d.onclick = () => { hideMenu(); it.run(); };
     m.appendChild(d);
   }
+  if (m.lastChild?.tagName === "HR") m.lastChild.remove();
   m.hidden = false;
   const r = m.getBoundingClientRect();
-  m.style.left = Math.min(x, innerWidth - r.width - 6) + "px";
-  m.style.top = Math.min(y, innerHeight - r.height - 6) + "px";
+  m.style.left = Math.max(4, Math.min(x, innerWidth - r.width - 6)) + "px";
+  m.style.top = Math.max(4, Math.min(y, innerHeight - r.height - 6)) + "px";
 }
 const hideMenu = () => ($("#menu").hidden = true);
 document.addEventListener("mousedown", (e) => { if (!e.target.closest("#menu")) hideMenu(); });
 
-/* ---------- síťová rozhraní ---------- */
-// value = jméno rozhraní; popis adaptéru se ukládá zvlášť (záloha, kdyby ho Windows přejmenovalo)
-async function ifaceOptions(cur, curDesc, extra) {
-  const list = (await A().Interfaces()) || [];
-  let html = extra.map(([v, l]) => `<option value="${esc(v)}" data-desc="" ${cur === v ? "selected" : ""}>${esc(l)}</option>`).join("");
-  let found = extra.some(([v]) => v === cur);
-  for (const n of list) {
-    const sel = !found && (n.name === cur || (curDesc && n.desc === curDesc));
-    if (sel) found = true;
-    const lbl = `${n.name}${n.desc ? " – " + n.desc : ""}${n.addrs?.length ? " (" + n.addrs.join(", ") + ")" : " (bez IP)"}`;
-    html += `<option value="${esc(n.name)}" data-desc="${esc(n.desc || "")}" ${sel ? "selected" : ""}>${esc(lbl)}</option>`;
-  }
-  if (!found && cur) html += `<option value="${esc(cur)}" data-desc="${esc(curDesc || "")}" selected>${esc(cur)}${curDesc ? " – " + esc(curDesc) : ""} (teď odpojené)</option>`;
-  return html;
-}
-const ifaceVal = (sel) => [sel.value, sel.selectedOptions[0]?.dataset.desc || ""];
+/* ---------- stav ---------- */
+const st = {
+  servers: [], cur: "", connected: false, settings: null, queue: [], edits: [],
+  focus: "R", // "L" | "R" | "Q"
+  tab: "queue", qsel: new Set(), qanchor: null, expanded: new Set(),
+};
 
-/* ---------- servery ---------- */
-async function loadServers() {
-  st.servers = (await A().Servers()) || [];
-  renderServers();
-}
-function renderServers() {
-  const ul = $("#servers");
-  if (!st.servers.length) {
-    ul.innerHTML = `<li class="side-empty">Zatím žádný server. Přidej ho tlačítkem ＋.</li>`;
-    return;
+/* =========================================================
+   Panel (společný pro počítač i server)
+   ========================================================= */
+class Pane {
+  constructor(el, side) {
+    this.el = el; this.side = side; this.local = side === "L";
+    this.dir = ""; this.entries = []; this.sel = new Set(); this.anchor = null;
+    this.sort = { key: "name", rev: false }; this.filter = ""; this.hidden = false;
+    this.tb = $("tbody", el); this.wrap = $(".listwrap", el);
+    this.bind();
   }
-  ul.innerHTML = st.servers.map((s) => `
-    <li data-id="${esc(s.id)}" class="${st.cur === s.id ? "active" : ""} ${st.connected.has(s.id) ? "on" : ""}" title="${esc(s.user)}@${esc(s.host)}:${s.port}">
-      <span class="dot"></span>
-      <span class="s-name">${esc(s.name)}<span class="s-host">${esc(s.user)}@${esc(s.host)}</span></span>
-      <button class="icon edit" title="Upravit">✎</button>
-    </li>`).join("");
-  ul.querySelectorAll("li[data-id]").forEach((li) => {
-    li.onclick = (e) => {
-      if (e.target.closest(".edit")) return editServer(st.servers.find((s) => s.id === li.dataset.id));
-      connect(li.dataset.id);
-    };
-    li.oncontextmenu = (e) => {
-      e.preventDefault();
-      const s = st.servers.find((x) => x.id === li.dataset.id);
-      showMenu(e.clientX, e.clientY, [
-        { label: "Připojit", run: () => connect(s.id) },
-        { label: "Odpojit", run: () => { A().Disconnect(s.id); st.connected.delete(s.id); renderServers(); } },
-        { label: "Upravit…", run: () => editServer(s) },
-        "-",
-        { label: "Smazat server", danger: true, run: () => deleteServer(s) },
-      ]);
-    };
-  });
-}
+  get ready() { return this.local || (st.cur && st.connected); }
 
-async function editServer(s) {
-  const isNew = !s;
-  s = s || { name: "", host: "", port: 22, user: "", auth: "password", keyPath: "", remoteDir: "", localDir: "", interface: "", ifaceDesc: "" };
-  const ifOpts = await ifaceOptions(s.interface || "", s.ifaceDesc, [["", "Podle nastavení"], ["-", "Automaticky (podle Windows)"]]);
-  const res = await modal(`
-    <h2>${isNew ? "Nový server" : "Upravit server"}</h2>
-    <div class="row"><label>Název</label><input type="text" id="f-name" value="${esc(s.name)}" placeholder="nepovinné"></div>
-    <div class="row"><label>Server</label><input type="text" id="f-host" value="${esc(s.host)}" placeholder="example.com nebo IP" spellcheck="false" autofocus></div>
-    <div class="row"><label>Port</label><input type="number" id="f-port" value="${s.port || 22}" min="1" max="65535"></div>
-    <div class="row"><label>Uživatel</label><input type="text" id="f-user" value="${esc(s.user)}" spellcheck="false"></div>
-    <div class="row"><label>Přihlášení</label><select id="f-auth">
-      <option value="password" ${s.auth !== "key" ? "selected" : ""}>Heslo</option>
-      <option value="key" ${s.auth === "key" ? "selected" : ""}>SSH klíč</option></select></div>
-    <div class="row" id="r-key"><label>Soubor s klíčem</label><div class="inline"><input type="text" id="f-key" value="${esc(s.keyPath)}" spellcheck="false"><button class="ghost" id="pickKey">…</button></div>
-      <div class="hint">OpenSSH formát (id_ed25519, id_rsa). PuTTY .ppk převeď v PuTTYgenu.</div></div>
-    <div class="row"><label id="l-secret">Heslo</label><input type="password" id="f-secret" placeholder="${isNew ? "" : "beze změny"}"></div>
-    <div class="row"><label></label><div class="hint" style="margin:0">Uloží se do Správce pověření Windows, ne do souboru.</div></div>
-    <div class="section">Výchozí složky</div>
-    <div class="row"><label>Na serveru</label><input type="text" id="f-rdir" value="${esc(s.remoteDir)}" placeholder="domovská složka" spellcheck="false"></div>
-    <div class="row"><label>Stahovat do</label><div class="inline"><input type="text" id="f-ldir" value="${esc(s.localDir)}" placeholder="podle nastavení" spellcheck="false"><button class="ghost" id="pickL">…</button></div></div>
-    <div class="row"><label>Síťové rozhraní</label><select id="f-if">${ifOpts}</select></div>
-    <div class="foot"><button class="ghost" data-x="0">Zrušit</button><button data-x="1">${isNew ? "Přidat a připojit" : "Uložit"}</button></div>`,
-    (m, close) => {
-      const auth = $("#f-auth", m);
-      const upd = () => {
-        $("#r-key", m).style.display = auth.value === "key" ? "" : "none";
-        $("#l-secret", m).textContent = auth.value === "key" ? "Heslo ke klíči" : "Heslo";
-      };
-      auth.onchange = upd; upd();
-      $("#pickKey", m).onclick = async () => { const f = await A().PickKeyFile(); if (f) $("#f-key", m).value = f; };
-      $("#pickL", m).onclick = async () => { const d = await A().PickFolder("Stahovat do"); if (d) $("#f-ldir", m).value = d; };
-      m.querySelector('[data-x="0"]').onclick = () => close(null);
-      m.querySelector('[data-x="1"]').onclick = () => {
-        const secret = $("#f-secret", m).value;
-        const [ifn, ifd] = ifaceVal($("#f-if", m));
-        close({
-          srv: { ...s, name: $("#f-name", m).value.trim(), host: $("#f-host", m).value.trim(), port: +$("#f-port", m).value || 22,
-            user: $("#f-user", m).value.trim(), auth: auth.value, keyPath: $("#f-key", m).value.trim(),
-            remoteDir: $("#f-rdir", m).value.trim(), localDir: $("#f-ldir", m).value.trim(), interface: ifn, ifaceDesc: ifd },
-          secret, setSecret: isNew || secret !== "",
-        });
-      };
+  bind() {
+    const el = this.el;
+    el.addEventListener("mousedown", () => { if (st.focus !== this.side) setFocus(this.side); }, true);
+    $(".up", el).onclick = () => this.up();
+    $(".refresh", el).onclick = () => this.load(this.dir, true);
+    const path = $(".path", el);
+    path.onkeydown = (e) => { if (e.key === "Enter") { this.load(path.value.trim()); path.blur(); } if (e.key === "Escape") { path.value = this.dir; path.blur(); } };
+    $(".filter", el).oninput = (e) => { this.filter = e.target.value; this.render(); };
+    const ht = $(".hidden-t", el);
+    if (ht) ht.onchange = (e) => { this.hidden = e.target.checked; this.render(); };
+    $$(".pane-actions [data-act]", el).forEach((b) => (b.onclick = () => this.action(b.dataset.act)));
+    $$("th", el).forEach((th) => (th.onclick = () => {
+      const k = th.dataset.sort;
+      this.sort = { key: k, rev: this.sort.key === k ? !this.sort.rev : false };
+      this.render();
+    }));
+    this.tb.addEventListener("mousedown", (e) => this.onRowDown(e));
+    this.tb.addEventListener("click", (e) => this.onRowClick(e));
+    this.tb.addEventListener("dblclick", (e) => { const tr = e.target.closest("tr"); if (tr) this.activate(this.entry(tr.dataset.p)); });
+    this.tb.addEventListener("contextmenu", (e) => { e.preventDefault(); if (e.target.closest("tr")) this.rowMenu(e); });
+    this.wrap.addEventListener("contextmenu", (e) => { if (e.target.closest("tr")) return; e.preventDefault(); this.bgMenu(e); });
+    this.wrap.addEventListener("mousedown", (e) => { if (!e.target.closest("tr") && e.target.closest(".listwrap") && !e.target.closest("thead")) { this.sel.clear(); this.render(); } });
+    // přetažení mezi panely
+    this.tb.addEventListener("dragstart", (e) => {
+      const tr = e.target.closest("tr");
+      if (!tr || !this.sel.has(tr.dataset.p)) { e.preventDefault(); return; }
+      e.dataTransfer.setData("application/x-spojka", JSON.stringify({ side: this.side, paths: [...this.sel] }));
+      e.dataTransfer.effectAllowed = "copy";
     });
-  if (!res) return;
-  try {
-    const saved = await A().SaveServer(res.srv, res.secret, res.setSecret);
-    st.connected.delete(saved.id);
-    await loadServers();
-    if (isNew || st.cur === saved.id) connect(saved.id);
-  } catch (e) { fail(e); }
-}
+    el.addEventListener("dragover", (e) => {
+      if (!e.dataTransfer.types.includes("application/x-spojka")) return;
+      e.preventDefault();
+      el.classList.add("dropping");
+    });
+    el.addEventListener("dragleave", (e) => { if (!el.contains(e.relatedTarget)) el.classList.remove("dropping"); });
+    el.addEventListener("drop", (e) => {
+      el.classList.remove("dropping");
+      const raw = e.dataTransfer.getData("application/x-spojka");
+      if (!raw) return;
+      e.preventDefault();
+      const d = JSON.parse(raw);
+      if (d.side === this.side) return;
+      if (this.local) download(d.paths, this.dir); else upload(d.paths, this.dir);
+    });
+  }
 
-async function deleteServer(s) {
-  if (!(await confirmBox("Smazat server", `Smazat záložku <b>${esc(s.name)}</b> i uložené heslo?`, "Smazat", true))) return;
-  try {
-    await A().DeleteServer(s.id);
-    if (st.cur === s.id) { st.cur = null; st.entries = []; renderList(); }
-    await loadServers();
-  } catch (e) { fail(e); }
-}
-
-async function connect(id) {
-  st.cur = id;
-  st.sel.clear();
-  renderServers();
-  setBusy("Připojuji…");
-  try {
-    let r = await A().Connect(id);
-    if (r.hostKey) {
-      const ok = await confirmBox("Neznámý server",
-        `Připojuješ se k <b>${esc(r.hostKey.host)}</b> poprvé. Otisk klíče serveru:<br><br><code>${esc(r.hostKey.fingerprint)}</code><br><br>Důvěřovat a uložit?`, "Důvěřovat");
-      if (!ok) { setBusy(""); st.cur = null; renderServers(); return; }
-      await A().AcceptHost(id, r.hostKey.fingerprint);
-      r = await A().Connect(id);
+  async load(dir, keepSel = false) {
+    if (!this.ready) return this.render();
+    try {
+      const list = this.local ? await A().ListLocal(dir) : await A().ListDir(st.cur, dir);
+      const same = dir === this.dir;
+      this.dir = dir;
+      this.entries = list || [];
+      if (!same || !keepSel) { this.sel.clear(); this.anchor = null; }
+      const names = new Set(this.entries.map((x) => x.path));
+      this.sel = new Set([...this.sel].filter((p) => names.has(p)));
+      if (!same) { this.filter = ""; $(".filter", this.el).value = ""; this.wrap.scrollTop = 0; }
+      $(".path", this.el).value = dir;
+      this.render();
+      if (this.local) rememberLocal(dir);
+    } catch (e) {
+      fail(e);
+      $(".path", this.el).value = this.dir;
     }
-    st.connected.add(id);
-    renderServers();
-    const s = st.servers.find((x) => x.id === id);
-    await openDir(s?.remoteDir || r.home || "/");
-  } catch (e) {
-    setBusy("");
-    st.connected.delete(id);
-    renderServers();
-    fail(e);
   }
-  updateActions();
-}
-
-/* ---------- prohlížeč ---------- */
-function setBusy(t) {
-  const e = $("#empty");
-  e.textContent = t;
-  e.classList.toggle("show", !!t);
-}
-
-async function openDir(dir) {
-  if (!st.cur) return;
-  const id = st.cur;
-  try {
-    const list = await A().ListDir(id, dir);
-    if (st.cur !== id) return;
-    const sameDir = st.dir === dir;
-    st.dir = dir;
-    st.entries = list || [];
-    if (!sameDir) { st.sel.clear(); st.anchor = null; $("#filter").value = ""; st.filter = ""; }
-    else { const names = new Set(st.entries.map((e) => e.path)); st.sel = new Set([...st.sel].filter((p) => names.has(p))); }
-    renderCrumbs();
-    renderList();
-    $("#listWrap").scrollTop = sameDir ? $("#listWrap").scrollTop : 0;
-  } catch (e) {
-    fail(e);
-    if (!st.entries.length) setBusy("Složku nejde otevřít.");
+  async up() {
+    if (!this.ready) return;
+    if (this.local) { const p = await A().LocalParent(this.dir); if (p && p !== this.dir) this.load(p); }
+    else this.load(rparent(this.dir));
   }
-  updateActions();
-}
 
-function renderCrumbs() {
-  const c = $("#crumbs");
-  const parts = st.dir.split("/").filter(Boolean);
-  let acc = "";
-  let html = `<span class="c" data-p="/">/</span>`;
-  parts.forEach((p, i) => {
-    acc += "/" + p;
-    html += (i ? `<i>›</i>` : "") + `<span class="c" data-p="${esc(acc)}">${esc(p)}</span>`;
-  });
-  c.innerHTML = html;
-  c.querySelectorAll("[data-p]").forEach((s) => (s.onclick = () => openDir(s.dataset.p)));
-  c.title = st.dir;
-  c.scrollLeft = c.scrollWidth;
-}
-
-function visible() {
-  let l = st.entries;
-  if (!st.hidden) l = l.filter((e) => !e.name.startsWith("."));
-  if (st.filter) { const f = st.filter.toLowerCase(); l = l.filter((e) => e.name.toLowerCase().includes(f)); }
-  const { key, rev } = st.sort;
-  const coll = new Intl.Collator("cs", { numeric: true, sensitivity: "base" });
-  l = [...l].sort((a, b) => {
-    if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
-    let r = key === "name" ? coll.compare(a.name, b.name) : key === "mode" ? coll.compare(a.mode, b.mode) : (a[key] - b[key]);
-    if (r === 0) r = coll.compare(a.name, b.name);
-    return rev ? -r : r;
-  });
-  return l;
-}
-
-function renderList() {
-  const rows = visible();
-  const tb = $("#list tbody");
-  tb.innerHTML = rows.map((e) => `
-    <tr data-p="${esc(e.path)}" class="${st.sel.has(e.path) ? "sel" : ""}">
-      <td class="c-name"><span class="ico ${e.isDir ? "dir" : ""}">${e.isDir ? "▸" : "·"}</span>${esc(e.name)}${e.isLink ? ` <span class="muted">↪</span>` : ""}</td>
-      <td class="c-size">${e.isDir ? "" : bytes(e.size)}</td>
-      <td class="c-date">${date(e.mtime)}</td>
-      <td class="c-mode">${esc(e.mode)}</td>
-    </tr>`).join("");
-  document.querySelectorAll("#list th").forEach((th) => {
-    th.classList.toggle("sorted", th.dataset.sort === st.sort.key);
-    th.classList.toggle("rev", th.dataset.sort === st.sort.key && st.sort.rev);
-  });
-  if (!st.cur) setBusy("Vyber server vlevo, nebo přidej nový.");
-  else if (!rows.length) setBusy(st.filter ? "Nic neodpovídá filtru." : "Prázdná složka. Soubory sem můžeš přetáhnout.");
-  else setBusy("");
-  updateActions();
-}
-
-const entryOf = (p) => st.entries.find((e) => e.path === p);
-const selected = () => [...st.sel].map(entryOf).filter(Boolean);
-
-$("#list tbody").addEventListener("mousedown", (e) => {
-  const tr = e.target.closest("tr");
-  if (!tr) return;
-  const p = tr.dataset.p;
-  if (e.button === 2 && st.sel.has(p)) return;
-  const rows = visible().map((x) => x.path);
-  if (e.shiftKey && st.anchor) {
-    const a = rows.indexOf(st.anchor), b = rows.indexOf(p);
-    if (!e.ctrlKey) st.sel.clear();
-    rows.slice(Math.min(a, b), Math.max(a, b) + 1).forEach((x) => st.sel.add(x));
-  } else if (e.ctrlKey) {
-    st.sel.has(p) ? st.sel.delete(p) : st.sel.add(p);
-    st.anchor = p;
-  } else {
-    st.sel = new Set([p]);
-    st.anchor = p;
+  visible() {
+    let l = this.entries;
+    if (!this.local && !this.hidden) l = l.filter((e) => !e.name.startsWith("."));
+    if (this.filter) { const f = this.filter.toLowerCase(); l = l.filter((e) => e.name.toLowerCase().includes(f)); }
+    const { key, rev } = this.sort;
+    return [...l].sort((a, b) => {
+      if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+      let r = key === "name" ? coll.compare(a.name, b.name) : key === "mode" ? coll.compare(a.mode, b.mode) : a[key] - b[key];
+      if (r === 0) r = coll.compare(a.name, b.name);
+      return rev ? -r : r;
+    });
   }
-  renderList();
-});
-$("#list tbody").addEventListener("dblclick", (e) => {
-  const tr = e.target.closest("tr");
-  if (!tr) return;
-  const en = entryOf(tr.dataset.p);
-  if (en?.isDir) openDir(en.path);
-  else if (en) openRemote(en);
-});
-$("#list tbody").addEventListener("contextmenu", (e) => {
-  e.preventDefault();
-  const tr = e.target.closest("tr");
-  if (!tr) return;
-  const sel = selected();
-  const one = sel.length === 1 ? sel[0] : null;
-  const items = [];
-  if (one?.isDir) items.push({ label: "Otevřít", key: "Enter", run: () => openDir(one.path) });
-  if (one && !one.isDir) items.push({ label: "Otevřít", key: "Enter", run: () => openRemote(one) });
-  items.push({ label: "Stáhnout", run: download }, { label: "Stáhnout do…", run: downloadTo }, "-");
-  if (one) items.push({ label: "Přejmenovat…", key: "F2", run: () => rename(one) });
-  items.push({ label: "Práva…", run: () => chmod(sel) });
-  items.push({ label: one ? "Kopírovat cestu" : "Kopírovat cesty", run: () => { A().CopyText(sel.map((x) => x.path).join("\n")); toast("Zkopírováno"); } });
-  if (one) items.push({ label: "Informace", run: () => info(one) });
-  items.push("-", { label: "Smazat…", key: "Del", danger: true, run: () => del(sel) });
-  showMenu(e.clientX, e.clientY, items);
-});
-$("#listWrap").addEventListener("contextmenu", (e) => {
-  if (e.target.closest("tr") || !st.cur) return;
-  e.preventDefault();
-  showMenu(e.clientX, e.clientY, [
-    { label: "Nahrát soubory…", run: upFiles }, { label: "Nahrát složku…", run: upDir },
-    { label: "Nová složka…", run: mkdir }, "-", { label: "Obnovit", key: "F5", run: () => openDir(st.dir) },
-    { label: "Kopírovat cestu složky", run: () => { A().CopyText(st.dir); toast("Zkopírováno"); } },
-  ]);
-});
-document.querySelectorAll("#list th").forEach((th) => (th.onclick = () => {
-  const k = th.dataset.sort;
-  st.sort = { key: k, rev: st.sort.key === k ? !st.sort.rev : false };
-  renderList();
-}));
+  entry(p) { return this.entries.find((e) => e.path === p); }
+  selected() { return [...this.sel].map((p) => this.entry(p)).filter(Boolean); }
 
-function updateActions() {
-  const on = !!st.cur && st.connected.has(st.cur);
-  const sel = st.sel.size;
-  $("#btnDownload").disabled = !on || !sel;
-  $("#btnDownloadTo").disabled = !on || !sel;
-  ["#btnUpload", "#btnUploadDir", "#btnMkdir"].forEach((s) => ($(s).disabled = !on));
-  const tot = selected().reduce((a, e) => a + (e.isDir ? 0 : e.size), 0);
-  $("#selInfo").textContent = sel ? `vybráno ${sel}${tot ? " · " + bytes(tot) : ""}` : "";
+  render() {
+    const empty = $(".empty", this.el);
+    if (!this.ready) {
+      this.tb.innerHTML = "";
+      empty.textContent = st.servers.length ? "Vyber server nahoře a dej Připojit." : "Přidej server tlačítkem ＋ nahoře.";
+      empty.classList.add("show");
+      $(".path", this.el).value = "";
+      this.foot();
+      this.updateActions();
+      return;
+    }
+    const rows = this.visible();
+    this.tb.innerHTML = rows.map((e) => `
+      <tr data-p="${esc(e.path)}" class="${this.sel.has(e.path) ? "sel" : ""} ${this.anchor === e.path ? "cur" : ""}" draggable="true">
+        <td class="c-name"><span class="ico ${e.isDir ? "dir" : ""}">${e.isDir ? "▸" : "·"}</span>${esc(e.name)}${e.isLink ? ` <span class="muted">↪</span>` : ""}</td>
+        <td class="c-size">${e.isDir ? "" : bytes(e.size)}</td>
+        <td class="c-date">${date(e.mtime)}</td>
+        ${this.local ? "" : `<td class="c-mode">${esc(e.mode)}</td>`}
+      </tr>`).join("");
+    $$("th", this.el).forEach((th) => {
+      th.classList.toggle("sorted", th.dataset.sort === this.sort.key);
+      th.classList.toggle("rev", th.dataset.sort === this.sort.key && this.sort.rev);
+    });
+    empty.textContent = rows.length ? "" : this.filter ? "Nic neodpovídá filtru." : "Prázdná složka.";
+    empty.classList.toggle("show", !rows.length);
+    this.foot();
+    this.updateActions();
+  }
+  foot() {
+    const f = $(".pane-foot", this.el);
+    if (!this.ready) { f.textContent = ""; return; }
+    const files = this.entries.filter((e) => !e.isDir);
+    const sel = this.selected();
+    const sb = sel.reduce((a, e) => a + (e.isDir ? 0 : e.size), 0);
+    f.textContent = sel.length
+      ? `vybráno ${sel.length}${sb ? " · " + bytes(sb) : ""}`
+      : `${this.entries.length - files.length} složek, ${files.length} souborů · ${bytes(files.reduce((a, e) => a + e.size, 0))}`;
+  }
+  updateActions() {
+    const can = this.ready && other(this).ready;
+    $$(".pane-actions [data-act]", this.el).forEach((b) => {
+      const a = b.dataset.act;
+      if (a === "upload" || a === "download") b.disabled = !can || !this.sel.size;
+      else if (a === "downloadTo") b.disabled = !this.ready || !this.sel.size;
+      else if (a === "sync") b.disabled = !can;
+      else b.disabled = !this.ready;
+    });
+  }
+
+  onRowDown(e) {
+    const tr = e.target.closest("tr");
+    if (!tr) return;
+    const p = tr.dataset.p;
+    if (e.button === 2 && this.sel.has(p)) return;
+    // klik na už vybraný řádek bez modifikátorů: výběr se upraví až na "click" (aby šlo táhnout víc souborů)
+    if (e.button === 0 && this.sel.has(p) && !e.ctrlKey && !e.shiftKey) { this.pendingSingle = p; return; }
+    this.pendingSingle = null;
+    const rows = this.visible().map((x) => x.path);
+    if (e.shiftKey && this.anchor) {
+      const a = rows.indexOf(this.anchor), b = rows.indexOf(p);
+      if (!e.ctrlKey) this.sel.clear();
+      rows.slice(Math.min(a, b), Math.max(a, b) + 1).forEach((x) => this.sel.add(x));
+    } else if (e.ctrlKey) {
+      this.sel.has(p) ? this.sel.delete(p) : this.sel.add(p);
+      this.anchor = p;
+    } else {
+      this.sel = new Set([p]);
+      this.anchor = p;
+    }
+    this.render();
+  }
+  onRowClick(e) {
+    const tr = e.target.closest("tr");
+    if (tr && this.pendingSingle === tr.dataset.p) {
+      this.sel = new Set([tr.dataset.p]);
+      this.anchor = tr.dataset.p;
+      this.render();
+    }
+    this.pendingSingle = null;
+  }
+
+  activate(en) {
+    if (!en) return;
+    if (en.isDir) return this.load(en.path);
+    if (this.local) A().OpenLocal(en.path);
+    else openRemote(en);
+  }
+
+  action(a) {
+    const paths = [...this.sel];
+    switch (a) {
+      case "upload": return upload(paths, panes.R.dir);
+      case "download": return download(paths, panes.L.dir);
+      case "downloadTo": return downloadTo(paths);
+      case "mkdir": return this.mkdir();
+      case "sync": return syncDialog();
+    }
+  }
+
+  async mkdir() {
+    const n = await promptBox("Nová složka", "Název");
+    if (!n) return;
+    try {
+      if (this.local) await A().LocalMkdir(this.dir, n); else await A().Mkdir(st.cur, this.dir, n);
+      await this.load(this.dir);
+      const p = this.entries.find((e) => e.name === n)?.path;
+      if (p) { this.sel = new Set([p]); this.anchor = p; this.render(); }
+    } catch (e) { fail(e); }
+  }
+  async rename(en) {
+    const n = await promptBox("Přejmenovat", "Nový název", en.name);
+    if (!n || n === en.name) return;
+    try {
+      if (this.local) await A().LocalRename(en.path, n); else await A().Rename(st.cur, en.path, n);
+      await this.load(this.dir, true);
+    } catch (e) { fail(e); }
+  }
+  async del(sel) {
+    if (!sel.length) return;
+    const dirs = sel.filter((x) => x.isDir).length;
+    const what = sel.length === 1 ? `<b>${esc(sel[0].name)}</b>` : `${sel.length} položek`;
+    const ok = this.local
+      ? await confirmBox("Smazat", `Přesunout ${what} do Koše?`, "Do Koše", true)
+      : await confirmBox("Smazat ze serveru", `Opravdu smazat ${what} na serveru?${dirs ? " Složky se smažou i s obsahem." : ""} <b>Nejde to vrátit.</b>`, "Smazat", true);
+    if (!ok) return;
+    try {
+      if (this.local) await A().LocalDelete(sel.map((x) => x.path)); else await A().Delete(st.cur, sel.map((x) => x.path));
+      await this.load(this.dir, true);
+    } catch (e) { fail(e); }
+  }
+
+  rowMenu(e) {
+    const sel = this.selected();
+    if (!sel.length) return;
+    const one = sel.length === 1 ? sel[0] : null;
+    const can = other(this).ready;
+    const copy = () => { A().CopyText(sel.map((x) => x.path).join("\n")); toast("Zkopírováno"); };
+    const items = this.local ? [
+      one && { label: "Otevřít", key: "Enter", run: () => this.activate(one) },
+      { label: "Nahrát na server →", disabled: !can, run: () => upload(sel.map((x) => x.path), panes.R.dir) },
+      "-",
+      one && { label: "Přejmenovat…", key: "F2", run: () => this.rename(one) },
+      { label: "Ukázat v Průzkumníku", run: () => A().ShowInFolder(sel[0].path) },
+      { label: sel.length > 1 ? "Kopírovat cesty" : "Kopírovat cestu", key: "Ctrl+C", run: copy },
+      "-",
+      { label: "Smazat (do Koše)…", key: "Delete", danger: true, run: () => this.del(sel) },
+    ] : [
+      one && { label: "Otevřít", key: "Enter", run: () => this.activate(one) },
+      one && !one.isDir && { label: "Upravit v editoru", run: () => editRemote(one) },
+      { label: "← Stáhnout", disabled: !can, run: () => download(sel.map((x) => x.path), panes.L.dir) },
+      { label: "Stáhnout do…", run: () => downloadTo(sel.map((x) => x.path)) },
+      one && one.isDir && { label: "Synchronizovat složku…", disabled: !can, run: () => syncDialog(one.path) },
+      "-",
+      one && { label: "Přejmenovat…", key: "F2", run: () => this.rename(one) },
+      { label: "Práva…", run: () => chmod(sel) },
+      { label: sel.length > 1 ? "Kopírovat cesty" : "Kopírovat cestu", key: "Ctrl+C", run: copy },
+      one && { label: "Informace", run: () => info(one) },
+      "-",
+      { label: "Smazat…", key: "Delete", danger: true, run: () => this.del(sel) },
+    ];
+    showMenu(e.clientX, e.clientY, items);
+  }
+  bgMenu(e) {
+    if (!this.ready) return;
+    showMenu(e.clientX, e.clientY, [
+      { label: "Nová složka…", key: "F7", run: () => this.mkdir() },
+      !this.local && { label: "Nahrát soubory…", run: async () => { try { enqMsg(await A().UploadFiles(st.cur, this.dir), "k nahrání"); } catch (err) { fail(err); } } },
+      !this.local && { label: "Synchronizovat…", disabled: !other(this).ready, run: () => syncDialog() },
+      "-",
+      { label: "Obnovit", key: "F5", run: () => this.load(this.dir, true) },
+      { label: "Kopírovat cestu složky", run: () => { A().CopyText(this.dir); toast("Zkopírováno"); } },
+      this.local && { label: "Otevřít v Průzkumníku", run: () => A().OpenLocal(this.dir) },
+    ]);
+  }
+
+  key(e) {
+    if (!this.ready) return;
+    const sel = this.selected();
+    const rows = this.visible().map((x) => x.path);
+    const move = (i, extend) => {
+      if (!rows.length) return;
+      i = Math.max(0, Math.min(rows.length - 1, i));
+      if (extend) this.sel.add(rows[i]); else this.sel = new Set([rows[i]]);
+      this.anchor = rows[i];
+      this.render();
+      $(`tr[data-p="${CSS.escape(rows[i])}"]`, this.tb)?.scrollIntoView({ block: "nearest" });
+    };
+    const cur = rows.indexOf(this.anchor);
+    switch (e.key) {
+      case "F5": e.preventDefault(); return this.load(this.dir, true);
+      case "Backspace": e.preventDefault(); return this.up();
+      case "Delete": e.preventDefault(); return sel.length && this.del(sel);
+      case "F2": e.preventDefault(); return sel.length === 1 && this.rename(sel[0]);
+      case "F7": e.preventDefault(); return this.mkdir();
+      case "Enter": return sel.length === 1 && this.activate(sel[0]);
+      case "ArrowDown": e.preventDefault(); return move(cur + 1, e.shiftKey);
+      case "ArrowUp": e.preventDefault(); return move(cur < 0 ? 0 : cur - 1, e.shiftKey);
+      case "Home": e.preventDefault(); return move(0, false);
+      case "End": e.preventDefault(); return move(rows.length - 1, false);
+      case "PageDown": e.preventDefault(); return move(cur + 15, false);
+      case "PageUp": e.preventDefault(); return move(cur - 15, false);
+      case "Escape": this.sel.clear(); return this.render();
+      case "Tab": e.preventDefault(); return setFocus(e.shiftKey ? (this.local ? "Q" : "L") : (this.local ? "R" : "Q"));
+    }
+    if (e.ctrlKey && (e.key === "a" || e.key === "A")) { e.preventDefault(); this.sel = new Set(rows); this.render(); }
+    else if (e.ctrlKey && (e.key === "c" || e.key === "C") && sel.length) { A().CopyText(sel.map((x) => x.path).join("\n")); toast("Cesta zkopírována"); }
+    else if (e.key.length === 1 && !e.ctrlKey && !e.altKey && e.key !== " ") { // skok na položku začínající písmenem
+      const ch = e.key.toLowerCase();
+      const list = this.visible();
+      const start = cur + 1;
+      const hit = [...list.slice(start), ...list.slice(0, start)].find((x) => x.name.toLowerCase().startsWith(ch));
+      if (hit) move(rows.indexOf(hit.path), false);
+    }
+  }
 }
 
-function enqMsg(r, verb) {
+const panes = { L: new Pane($("#pL"), "L"), R: new Pane($("#pR"), "R") };
+const other = (p) => (p.side === "L" ? panes.R : panes.L);
+
+function setFocus(f) {
+  st.focus = f;
+  $("#pL").classList.toggle("focus", f === "L");
+  $("#pR").classList.toggle("focus", f === "R");
+  $("#transfers").classList.toggle("focus", f === "Q");
+  if (f === "Q") $("#trList").focus({ preventScroll: true });
+  else if (document.activeElement === $("#trList")) document.activeElement.blur();
+}
+
+let saveLocalT;
+function rememberLocal(dir) { clearTimeout(saveLocalT); saveLocalT = setTimeout(() => localStorage.setItem("spojka.localDir", dir), 300); }
+
+/* ---------- akce přenosů ---------- */
+function enqMsg(r, what) {
   if (!r) return;
   const parts = [];
-  if (r.added) parts.push(`${verb} ${r.added}`);
+  if (r.added) parts.push(`${r.added} ${what}`);
   if (r.skipped) parts.push(`přeskočeno ${r.skipped} (už existují)`);
   if (r.dupes) parts.push(`${r.dupes} už ve frontě`);
-  if (parts.length) toast(parts.join(", "));
+  if (parts.length) toast("Ve frontě: " + parts.join(", "));
 }
-
-async function download() { try { enqMsg(await A().Download(st.cur, [...st.sel]), "Ve frontě ke stažení:"); } catch (e) { fail(e); } }
-async function downloadTo() { try { enqMsg(await A().DownloadTo(st.cur, [...st.sel]), "Ve frontě ke stažení:"); } catch (e) { fail(e); } }
+async function download(paths, localDir) {
+  if (!paths.length || !st.connected) return;
+  try { enqMsg(await A().Download(st.cur, paths, localDir), "ke stažení"); } catch (e) { fail(e); }
+}
+async function downloadTo(paths) { try { enqMsg(await A().DownloadTo(st.cur, paths), "ke stažení"); } catch (e) { fail(e); } }
+async function upload(paths, remoteDir) {
+  if (!paths.length) return;
+  if (!st.connected) return toast("Nejdřív se připoj k serveru", true);
+  try { enqMsg(await A().UploadPaths(st.cur, remoteDir, paths), "k nahrání"); } catch (e) { fail(e); }
+}
 async function openRemote(en) { try { await A().OpenRemote(st.cur, en.path); toast(`Stahuji ${en.name} – po dokončení se otevře`); } catch (e) { fail(e); } }
-async function upFiles() { try { enqMsg(await A().UploadFiles(st.cur, st.dir), "Ve frontě k nahrání:"); } catch (e) { fail(e); } }
-async function upDir() { try { enqMsg(await A().UploadFolder(st.cur, st.dir), "Ve frontě k nahrání:"); } catch (e) { fail(e); } }
+async function editRemote(en) {
+  try { await A().EditRemote(st.cur, en.path); toast(`${en.name}: po stažení se otevře; každé uložení se nahraje zpět`); } catch (e) { fail(e); }
+}
 
-async function mkdir() {
-  const n = await promptBox("Nová složka", "Název");
-  if (!n) return;
-  try { await A().Mkdir(st.cur, st.dir, n); await openDir(st.dir); st.sel = new Set([joinPath(st.dir, n)]); renderList(); } catch (e) { fail(e); }
-}
-async function rename(en) {
-  const n = await promptBox("Přejmenovat", "Nový název", en.name);
-  if (!n || n === en.name) return;
-  try { await A().Rename(st.cur, en.path, n); await openDir(st.dir); } catch (e) { fail(e); }
-}
-async function del(sel) {
-  if (!sel.length) return;
-  const dirs = sel.filter((x) => x.isDir).length;
-  const what = sel.length === 1 ? `<b>${esc(sel[0].name)}</b>` : `${sel.length} položek`;
-  if (!(await confirmBox("Smazat ze serveru", `Opravdu smazat ${what}?${dirs ? " Složky se smažou i s obsahem." : ""} Nejde to vrátit.`, "Smazat", true))) return;
-  try { await A().Delete(st.cur, sel.map((x) => x.path)); await openDir(st.dir); } catch (e) { fail(e); }
-}
 async function chmod(sel) {
   if (!sel.length) return;
   const p0 = sel[0].perm & 0o777;
@@ -433,15 +481,15 @@ async function chmod(sel) {
     </div><div class="row"><label>Číselně</label><input type="text" id="oct" value="${p0.toString(8).padStart(3, "0")}"></div>
     <div class="foot"><button class="ghost" data-x="0">Zrušit</button><button data-x="1">Nastavit</button></div>`,
     (m, close) => {
-      const boxes = m.querySelectorAll("[data-b]");
-      const calc = () => [...boxes].reduce((a, b) => a | (b.checked ? +b.dataset.b : 0), 0);
+      const boxes = $$("[data-b]", m);
+      const calc = () => boxes.reduce((a, b) => a | (b.checked ? +b.dataset.b : 0), 0);
       boxes.forEach((b) => (b.onchange = () => ($("#oct", m).value = calc().toString(8).padStart(3, "0"))));
       $("#oct", m).oninput = () => { const v = parseInt($("#oct", m).value, 8); if (!isNaN(v)) boxes.forEach((b) => (b.checked = !!(v & +b.dataset.b))); };
-      m.querySelector('[data-x="0"]').onclick = () => close(null);
-      m.querySelector('[data-x="1"]').onclick = () => close(parseInt($("#oct", m).value, 8));
+      $('[data-x="0"]', m).onclick = () => close(null);
+      $('[data-x="1"]', m).onclick = () => close(parseInt($("#oct", m).value, 8));
     });
   if (res == null || isNaN(res)) return;
-  try { await A().Chmod(st.cur, sel.map((x) => x.path), res); await openDir(st.dir); } catch (e) { fail(e); }
+  try { await A().Chmod(st.cur, sel.map((x) => x.path), res); await panes.R.load(panes.R.dir, true); } catch (e) { fail(e); }
 }
 function info(en) {
   modal(`<h2>${esc(en.name)}</h2>
@@ -451,150 +499,519 @@ function info(en) {
     <div class="row"><label>Změněno</label><span>${date(en.mtime)}</span></div>
     <div class="row"><label>Práva</label><code>${esc(en.mode)} (${(en.perm & 0o7777).toString(8)})</code></div>
     <div class="foot"><button data-x="1" autofocus>Zavřít</button></div>`,
-    (m, close) => (m.querySelector("[data-x]").onclick = () => close()));
+    (m, close) => ($("[data-x]", m).onclick = () => close()));
 }
 
-/* toolbar */
-$("#goUp").onclick = () => st.cur && openDir(parent(st.dir));
-$("#refresh").onclick = () => st.cur && openDir(st.dir);
-$("#filter").oninput = (e) => { st.filter = e.target.value; renderList(); };
-$("#hidden").onchange = (e) => { st.hidden = e.target.checked; renderList(); };
-$("#btnDownload").onclick = download;
-$("#btnDownloadTo").onclick = downloadTo;
-$("#btnUpload").onclick = upFiles;
-$("#btnUploadDir").onclick = upDir;
-$("#btnMkdir").onclick = mkdir;
-$("#addServer").onclick = () => editServer(null);
+/* ---------- synchronizace ---------- */
+function syncDialog(remoteDir) {
+  remoteDir = remoteDir || panes.R.dir;
+  const localDir = panes.L.dir;
+  return modal(`<h2>Synchronizovat složky</h2>
+    <div class="row"><label>Na serveru</label><code>${esc(remoteDir)}</code></div>
+    <div class="row"><label>V počítači</label><code>${esc(localDir)}</code></div>
+    <div class="row"><label>Směr</label><select id="sy-dir">
+      <option value="down">ze serveru do počítače</option><option value="up">z počítače na server</option></select></div>
+    <p class="muted">Přenese jen soubory, které na druhé straně chybí nebo se liší (velikost, novější čas). Nic se nemaže.</p>
+    <div id="sy-out"></div>
+    <div class="foot"><button class="ghost" data-x="0">Zavřít</button><button class="ghost" id="sy-plan">Porovnat znovu</button><button id="sy-run" disabled>Přenést</button></div>`,
+    (m, close) => {
+      let plan = null;
+      const out = $("#sy-out", m);
+      const doPlan = async () => {
+        out.innerHTML = `<p class="muted">Porovnávám…</p>`;
+        $("#sy-run", m).disabled = true;
+        try {
+          plan = await A().PlanSync(st.cur, remoteDir, localDir, $("#sy-dir", m).value === "up");
+          const f = plan.files || [];
+          out.innerHTML = `<p><b>${f.length}</b> souborů k přenosu (${bytes(plan.bytes)}), ${plan.same} beze změny.</p>` +
+            (f.length ? `<div class="sync-list">${f.slice(0, 300).map((x) => `<div><span>${esc(plan.dir === "down" ? x.remote : x.local)}</span><span>${esc(x.why)}</span><span>${bytes(x.size)}</span></div>`).join("")}${f.length > 300 ? `<div><span class="muted">… a dalších ${f.length - 300}</span></div>` : ""}</div>` : "");
+          $("#sy-run", m).disabled = !f.length;
+        } catch (e) { out.innerHTML = ""; fail(e); }
+      };
+      $("#sy-plan", m).onclick = doPlan;
+      $("#sy-dir", m).onchange = doPlan;
+      $("#sy-run", m).onclick = async () => { if (plan) { enqMsg(await A().RunSync(plan), "k synchronizaci"); close(true); } };
+      $('[data-x="0"]', m).onclick = () => close(null);
+      doPlan();
+    }, true);
+}
 
-document.addEventListener("keydown", (e) => {
-  if (!$("#modalBack").hidden) { if (e.key === "Escape") closeModal(null); return; }
-  if (e.key === "Escape") { hideMenu(); return; }
-  if (e.target.matches("input, select, textarea")) return;
-  if (!st.cur) return;
-  const sel = selected();
-  if (e.key === "F5") { e.preventDefault(); openDir(st.dir); }
-  else if (e.key === "Backspace") { e.preventDefault(); openDir(parent(st.dir)); }
-  else if (e.key === "Delete" && sel.length) del(sel);
-  else if (e.key === "F2" && sel.length === 1) rename(sel[0]);
-  else if (e.key === "Enter" && sel.length === 1) sel[0].isDir ? openDir(sel[0].path) : openRemote(sel[0]);
-  else if (e.key === "a" && e.ctrlKey) { e.preventDefault(); st.sel = new Set(visible().map((x) => x.path)); renderList(); }
-  else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !e.ctrlKey) {
-    e.preventDefault();
-    const rows = visible().map((x) => x.path);
-    let i = rows.indexOf(st.anchor);
-    i = e.key === "ArrowDown" ? Math.min(rows.length - 1, i + 1) : Math.max(0, i - 1);
-    if (rows[i]) {
-      if (e.shiftKey) st.sel.add(rows[i]); else st.sel = new Set([rows[i]]);
-      st.anchor = rows[i];
-      renderList();
-      document.querySelector(`#list tr[data-p="${CSS.escape(rows[i])}"]`)?.scrollIntoView({ block: "nearest" });
-    }
+/* =========================================================
+   Servery
+   ========================================================= */
+async function loadServers() {
+  st.servers = (await A().Servers()) || [];
+  if (st.cur && !st.servers.some((s) => s.id === st.cur)) st.cur = "";
+  if (!st.cur && st.servers.length) {
+    const last = localStorage.getItem("spojka.server");
+    st.cur = st.servers.some((s) => s.id === last) ? last : st.servers[0].id;
   }
-});
+  $("#srvSel").innerHTML = st.servers.length
+    ? st.servers.map((s) => `<option value="${esc(s.id)}" ${s.id === st.cur ? "selected" : ""}>${esc(s.name)} (${esc(s.user)}@${esc(s.host)})</option>`).join("")
+    : `<option value="">— žádný server —</option>`;
+  updateConn();
+}
+function updateConn(state) {
+  const c = $("#connState");
+  c.className = "conn" + (st.connected ? " on" : state === "busy" ? " busy" : "");
+  $(".txt", c).textContent = state === "busy" ? "připojuji…" : st.connected ? "připojeno" : "nepřipojeno";
+  $("#srvConnect").textContent = st.connected ? "Odpojit" : "Připojit";
+  $("#srvConnect").disabled = !st.cur || state === "busy";
+  $("#srvEdit").disabled = !st.cur;
+  $("#pR .pane-title").textContent = st.connected ? st.servers.find((s) => s.id === st.cur)?.name || "Server" : "Server";
+  panes.L.updateActions(); panes.R.updateActions();
+}
+function disconnect() {
+  if (st.cur) A().Disconnect(st.cur);
+  st.connected = false;
+  panes.R.entries = []; panes.R.dir = ""; panes.R.sel.clear();
+  panes.R.render();
+  updateConn();
+}
+$("#srvSel").onchange = (e) => {
+  if (st.connected) disconnect();
+  st.cur = e.target.value;
+  localStorage.setItem("spojka.server", st.cur);
+  connect();
+};
+$("#srvConnect").onclick = () => (st.connected ? disconnect() : connect());
+$("#srvAdd").onclick = () => editServer(null);
+$("#srvEdit").onclick = () => editServer(st.servers.find((s) => s.id === st.cur));
 
-/* drag & drop z Průzkumníka (Wails OnFileDrop) */
-let dragDepth = 0;
-const hint = $("#dropHint");
-window.addEventListener("dragenter", (e) => { if (st.cur && st.connected.has(st.cur)) { dragDepth++; hint.classList.add("show"); } e.preventDefault(); });
-window.addEventListener("dragleave", () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) hint.classList.remove("show"); });
-window.addEventListener("dragover", (e) => e.preventDefault());
-window.addEventListener("drop", (e) => { e.preventDefault(); dragDepth = 0; hint.classList.remove("show"); });
+async function connect() {
+  if (!st.cur) return;
+  updateConn("busy");
+  const id = st.cur;
+  try {
+    let r = await A().Connect(id);
+    if (r.hostKey) {
+      const ok = await confirmBox("Neznámý server",
+        `Připojuješ se k <b>${esc(r.hostKey.host)}</b> poprvé. Otisk klíče serveru:<br><br><code>${esc(r.hostKey.fingerprint)}</code><br><br>Důvěřovat a uložit? (Když se klíč serveru později změní, Spojka se nepřipojí a upozorní tě.)`, "Důvěřovat");
+      if (!ok) { updateConn(); return; }
+      await A().AcceptHost(id, r.hostKey.fingerprint);
+      r = await A().Connect(id);
+    }
+    if (st.cur !== id) return;
+    st.connected = true;
+    updateConn();
+    const s = st.servers.find((x) => x.id === id);
+    panes.R.dir = "";
+    await panes.R.load(s?.remoteDir || r.home || "/");
+    if (s?.localDir) panes.L.load(s.localDir);
+  } catch (e) {
+    st.connected = false;
+    updateConn();
+    panes.R.render();
+    fail(e);
+  }
+}
 
-/* ---------- přenosy ---------- */
-const statusLabel = { queued: "čeká", running: "", retrying: "navazuji", verifying: "kontroluji", paused: "zastaveno", done: "hotovo", error: "chyba" };
+async function ifaceOptions(cur, curDesc, extra) {
+  const list = (await A().Interfaces()) || [];
+  let html = extra.map(([v, l]) => `<option value="${esc(v)}" data-desc="" ${cur === v ? "selected" : ""}>${esc(l)}</option>`).join("");
+  let found = extra.some(([v]) => v === cur);
+  for (const n of list) {
+    const sel = !found && (n.name === cur || (curDesc && n.desc === curDesc));
+    if (sel) found = true;
+    const lbl = `${n.name}${n.desc && n.desc !== n.name ? " – " + n.desc : ""}${n.addrs?.length ? " (" + n.addrs.join(", ") + ")" : " (bez IP)"}`;
+    html += `<option value="${esc(n.name)}" data-desc="${esc(n.desc || "")}" ${sel ? "selected" : ""}>${esc(lbl)}</option>`;
+  }
+  if (!found && cur) html += `<option value="${esc(cur)}" data-desc="${esc(curDesc || "")}" selected>${esc(cur)}${curDesc ? " – " + esc(curDesc) : ""} (teď nepřipojené)</option>`;
+  return html;
+}
+const ifaceVal = (sel) => [sel.value, sel.selectedOptions[0]?.dataset.desc || ""];
 
-function renderQueue() {
-  const q = st.queue;
-  const box = $("#trList");
-  if (!q.length) {
-    box.innerHTML = `<div class="tr-empty">Žádné přenosy. Vyber soubory a dej Stáhnout, nebo je přetáhni z Průzkumníka.</div>`;
-    $("#trSummary").textContent = "";
+async function editServer(s) {
+  const isNew = !s;
+  s = s || { name: "", host: "", port: 22, user: "", auth: "password", keyPath: "", remoteDir: "", localDir: "", interface: "", ifaceDesc: "" };
+  const ifOpts = await ifaceOptions(s.interface || "", s.ifaceDesc, [["", "Podle nastavení"], ["-", "Automaticky (podle Windows)"]]);
+  const res = await modal(`
+    <h2>${isNew ? "Nový server" : "Upravit server"}</h2>
+    <div class="row"><label>Název</label><input type="text" id="f-name" value="${esc(s.name)}" placeholder="např. Seedbox (nepovinné)"></div>
+    <div class="row"><label>Server</label><input type="text" id="f-host" value="${esc(s.host)}" placeholder="example.com nebo IP" spellcheck="false" autofocus></div>
+    <div class="row"><label>Port</label><input type="number" id="f-port" value="${s.port || 22}" min="1" max="65535"></div>
+    <div class="row"><label>Uživatel</label><input type="text" id="f-user" value="${esc(s.user)}" spellcheck="false"></div>
+    <div class="row"><label>Přihlášení</label><select id="f-auth">
+      <option value="password" ${s.auth !== "key" ? "selected" : ""}>Heslo</option>
+      <option value="key" ${s.auth === "key" ? "selected" : ""}>SSH klíč</option></select></div>
+    <div class="row" id="r-key"><label>Soubor s klíčem</label><div class="inline"><input type="text" id="f-key" value="${esc(s.keyPath)}" spellcheck="false"><button class="ghost" id="pickKey">Vybrat…</button></div>
+      <div class="hint">OpenSSH formát (id_ed25519, id_rsa). PuTTY .ppk převeď v PuTTYgenu (Conversions → Export OpenSSH key).</div></div>
+    <div class="row"><label id="l-secret">Heslo</label><input type="password" id="f-secret" placeholder="${isNew ? "" : "beze změny"}"></div>
+    <div class="row"><label></label><div class="hint" style="margin:0">Uloží se zašifrovaně do složky Spojka-data vedle programu (ne do Windows).</div></div>
+    <div class="section">Výchozí složky a síť</div>
+    <div class="row"><label>Na serveru</label><input type="text" id="f-rdir" value="${esc(s.remoteDir)}" placeholder="domovská složka" spellcheck="false"></div>
+    <div class="row"><label>V počítači</label><div class="inline"><input type="text" id="f-ldir" value="${esc(s.localDir)}" placeholder="beze změny" spellcheck="false"><button class="ghost" id="pickL">Vybrat…</button></div></div>
+    <div class="row"><label>Síťové rozhraní</label><select id="f-if">${ifOpts}</select></div>
+    <div class="foot">${isNew ? "" : `<button class="ghost left" data-x="del" style="color:var(--err)">Smazat server</button>`}
+      <button class="ghost" data-x="0">Zrušit</button><button data-x="1">${isNew ? "Přidat a připojit" : "Uložit"}</button></div>`,
+    (m, close) => {
+      const auth = $("#f-auth", m);
+      const upd = () => {
+        $("#r-key", m).style.display = auth.value === "key" ? "" : "none";
+        $("#l-secret", m).textContent = auth.value === "key" ? "Heslo ke klíči" : "Heslo";
+      };
+      auth.onchange = upd; upd();
+      $("#pickKey", m).onclick = async () => { const f = await A().PickKeyFile(); if (f) $("#f-key", m).value = f; };
+      $("#pickL", m).onclick = async () => { const d = await A().PickFolder("Výchozí složka v počítači"); if (d) $("#f-ldir", m).value = d; };
+      $('[data-x="0"]', m).onclick = () => close(null);
+      const del = $('[data-x="del"]', m);
+      if (del) del.onclick = () => close({ del: true });
+      $('[data-x="1"]', m).onclick = () => {
+        const host = $("#f-host", m).value.trim(), user = $("#f-user", m).value.trim();
+        if (!host || !user) return toast("Vyplň server a uživatele", true);
+        const secret = $("#f-secret", m).value;
+        const [ifn, ifd] = ifaceVal($("#f-if", m));
+        close({
+          srv: { ...s, name: $("#f-name", m).value.trim(), host, port: +$("#f-port", m).value || 22, user, auth: auth.value,
+            keyPath: $("#f-key", m).value.trim(), remoteDir: $("#f-rdir", m).value.trim(), localDir: $("#f-ldir", m).value.trim(),
+            interface: ifn, ifaceDesc: ifd },
+          secret, setSecret: isNew || secret !== "",
+        });
+      };
+    });
+  if (!res) return;
+  if (res.del) {
+    if (!(await confirmBox("Smazat server", `Smazat server <b>${esc(s.name)}</b> i jeho uložené heslo? Přenosy ve frontě zůstanou.`, "Smazat", true))) return;
+    try {
+      if (st.cur === s.id) disconnect();
+      await A().DeleteServer(s.id);
+      st.cur = "";
+      await loadServers(); panes.R.render();
+    } catch (e) { fail(e); }
     return;
   }
+  try {
+    const saved = await A().SaveServer(res.srv, res.secret, res.setSecret);
+    if (st.connected) disconnect();
+    st.cur = saved.id;
+    localStorage.setItem("spojka.server", st.cur);
+    await loadServers();
+    connect();
+  } catch (e) { fail(e); }
+}
+
+/* =========================================================
+   Přenosy: záložky, skupiny (složky), výběr, klávesy
+   ========================================================= */
+const statusLabel = { queued: "čeká", running: "", retrying: "navazuji", verifying: "kontroluji", paused: "zastaveno", done: "hotovo", error: "chyba" };
+const ACTIVE = ["running", "retrying", "verifying"];
+const STOPPABLE = ["running", "retrying", "verifying", "queued"];
+const inTab = (it, tab) => (tab === "done" ? it.status === "done" : tab === "error" ? it.status === "error" : !["done", "error"].includes(it.status));
+
+$$(".tab").forEach((t) => (t.onclick = () => {
+  st.tab = t.dataset.tab;
+  $$(".tab").forEach((x) => x.classList.toggle("active", x === t));
+  st.qsel.clear();
+  $("#trList").innerHTML = "";
+  renderQueue();
+}));
+$("#transfers").addEventListener("mousedown", (e) => { if (!e.target.closest("input, select")) setFocus("Q"); }, true);
+
+// řádky: skupina (stahovaná složka) nebo jednotlivý soubor; soubory skupiny jen když je rozbalená
+function buildRows() {
+  const items = st.queue.filter((it) => inTab(it, st.tab));
+  const rows = [];
+  const groups = new Map();
+  for (const it of items) {
+    if (it.groupId) {
+      let g = groups.get(it.groupId);
+      if (!g) { g = { group: true, id: "g:" + it.groupId, gid: it.groupId, name: it.group, dir: it.dir, serverName: it.serverName, items: [] }; groups.set(it.groupId, g); rows.push(g); }
+      g.items.push(it);
+    } else rows.push(it);
+  }
+  const out = [];
+  for (const r of rows) {
+    if (r.group && r.items.length === 1) { out.push(r.items[0]); continue; }
+    out.push(r);
+    if (r.group && st.expanded.has(r.gid)) {
+      const MAX = 400;
+      r.items.slice(0, MAX).forEach((it) => out.push({ ...it, child: true, id: it.id }));
+      if (r.items.length > MAX) out.push({ more: true, id: "m:" + r.gid, n: r.items.length - MAX });
+    }
+  }
+  return out;
+}
+
+function groupAgg(g) {
+  let size = 0, done = 0, speed = 0, nDone = 0, nErr = 0, nRetry = 0, nRun = 0, nPause = 0, nQueue = 0;
+  for (const it of g.items) {
+    size += it.size; done += it.done; speed += it.speed || 0;
+    if (it.status === "done") nDone++; else if (it.status === "error") nErr++; else if (it.status === "retrying") nRetry++;
+    else if (ACTIVE.includes(it.status)) nRun++; else if (it.status === "paused") nPause++; else nQueue++;
+  }
+  const status = nRetry ? "retrying" : nRun ? "running" : nQueue ? "queued" : nPause ? "paused" : nErr ? "error" : "done";
+  return { size, done, speed, status, nDone, nErr, nRun, nRetry, n: g.items.length };
+}
+
+const qIds = (row) => (row.group ? row.items.map((x) => x.id) : [row.id]);
+
+function renderQueue() {
+  const box = $("#trList");
+  const counts = { queue: 0, done: 0, error: 0 };
+  for (const it of st.queue) counts[it.status === "done" ? "done" : it.status === "error" ? "error" : "queue"]++;
+  $$(".tab").forEach((t) => {
+    const k = t.dataset.tab;
+    const n = k === "edits" ? st.edits.length : counts[k];
+    const s = $(".n", t);
+    s.textContent = n ? `(${n})` : "";
+    s.classList.toggle("has", k === "error" && n > 0);
+  });
+  summary();
+  if (st.tab === "edits") return renderEdits();
+  const out = buildRows();
+  if (!out.length) {
+    box.innerHTML = `<div class="tr-empty">${st.tab === "queue" ? "Fronta je prázdná. Vyber soubory nebo složky a dej Stáhnout / Nahrát, nebo je přetáhni z jednoho panelu do druhého." : st.tab === "done" ? "Zatím nic hotového." : "Žádné chyby."}</div>`;
+    return;
+  }
+  $(".tr-empty", box)?.remove();
+  $$(".tr[data-l]", box).forEach((x) => x.remove());
   const now = Date.now();
-  let speed = 0, active = 0, left = 0;
-  // stabilní DOM: aktualizovat existující řádky (hladký progress, nepřeskakují tlačítka)
   const seen = new Set();
-  for (const it of q) {
-    seen.add(it.id);
-    let row = box.querySelector(`[data-id="${it.id}"]`);
-    if (!row) {
-      row = document.createElement("div");
-      row.dataset.id = it.id;
-      row.innerHTML = `<span class="dir"></span><div class="name"></div><div class="btns"></div>
-        <div class="line2"><div class="bar"><div></div></div><span class="badge"></span><span class="stat"></span></div><div class="msg"></div>`;
-      row.querySelector(".btns").addEventListener("click", onRowBtn);
-      row.addEventListener("dblclick", () => it.dir === "down" && st.queue.find((x) => x.id === it.id)?.status === "done" && A().OpenLocal(it.local));
-      box.appendChild(row);
+  out.forEach((row, idx) => {
+    const key = (row.child ? "c:" : "") + row.id;
+    seen.add(key);
+    let el = box.querySelector(`[data-id="${CSS.escape(key)}"]`);
+    if (row.more) {
+      if (!el) { el = document.createElement("div"); el.className = "more"; el.dataset.id = key; }
+      el.textContent = `… a dalších ${row.n} souborů`;
+    } else {
+      if (!el) {
+        el = document.createElement("div");
+        el.dataset.id = key;
+        el.innerHTML = `<span class="tw"></span><span class="dir"></span>
+          <div class="mid"><div class="l1"><span class="name"></span><span class="badge"></span><span class="stat"></span></div>
+          <div class="l2"><div class="bar"><div></div></div></div><div class="msg"></div></div><div class="btns"></div>`;
+      }
+      fillRow(el, row, now);
     }
-    const pct = it.size > 0 ? (it.done / it.size) * 100 : it.status === "done" ? 100 : 0;
-    row.className = "tr " + it.status;
-    row.querySelector(".dir").textContent = it.dir === "down" ? "↓" : "↑";
-    row.querySelector(".dir").title = it.dir === "down" ? "stahování" : "nahrávání";
-    const nm = row.querySelector(".name");
-    const nmHtml = `${esc(it.name)}<small>${esc(it.serverName || "")}${it.group ? " · " + esc(it.group) : ""}</small>`;
-    if (nm.innerHTML !== nmHtml) nm.innerHTML = nmHtml;
-    nm.title = it.dir === "down" ? `${it.remote}\n→ ${it.local}` : `${it.local}\n→ ${it.remote}`;
-    row.querySelector(".bar > div").style.width = pct.toFixed(1) + "%";
-    const b = row.querySelector(".badge");
-    b.className = "badge " + it.status;
-    let lbl = statusLabel[it.status] ?? it.status;
-    if (it.status === "retrying" && it.nextTry > now) lbl += ` za ${Math.ceil((it.nextTry - now) / 1000)} s`;
-    if (it.status === "done" && it.verified === "ok") lbl = "hotovo · ověřeno";
-    b.textContent = lbl;
-    let s = `${bytes(it.done)} z ${bytes(it.size)}`;
-    if (it.size > 0 && it.status !== "done") s += ` · ${Math.floor(pct)} %`;
-    if (it.status === "running" && it.speed > 0) {
-      s += ` · ${bytes(it.speed)}/s · zbývá ${dur((it.size - it.done) / it.speed)}`;
-      if (it.total > 1) s += ` · ${it.active}/${it.total} spojení`;
-    }
-    row.querySelector(".stat").textContent = s;
-    const msg = it.status === "retrying" || it.status === "error" ? it.error : it.note || "";
-    row.querySelector(".msg").textContent = msg ? (it.status === "retrying" ? `${msg} (pokus ${it.attempts})` : msg) : "";
-    const btnKey = it.status;
-    const btns = row.querySelector(".btns");
-    if (btns.dataset.k !== btnKey) {
-      btns.dataset.k = btnKey;
-      const bs = [];
-      if (["running", "retrying", "verifying", "queued"].includes(it.status)) bs.push(`<button class="ghost" data-a="stop" title="Zastavit a odpojit">Stop</button>`);
-      if (["paused", "error"].includes(it.status)) bs.push(`<button data-a="resume" title="Pokračovat tam, kde přestal">Navázat</button>`);
-      if (it.status === "done" && it.dir === "down") bs.push(`<button class="ghost" data-a="show" title="Ukázat ve složce">Složka</button>`);
-      bs.push(`<button class="icon" data-a="remove" title="${it.status === "done" ? "Odebrat ze seznamu" : "Zrušit přenos"}">✕</button>`);
-      btns.innerHTML = bs.join("");
-    }
-    if (["running", "retrying", "verifying"].includes(it.status)) { active++; speed += it.speed || 0; }
-    if (it.status !== "done") left += Math.max(0, it.size - it.done);
-  }
-  box.querySelectorAll("[data-id]").forEach((r) => { if (!seen.has(r.dataset.id)) r.remove(); });
-  // pořadí jako ve frontě
-  q.forEach((it, i) => { const r = box.querySelector(`[data-id="${it.id}"]`); if (box.children[i] !== r) box.insertBefore(r, box.children[i]); });
-  const waiting = q.filter((x) => x.status === "queued").length;
-  $("#trSummary").textContent = active || waiting
-    ? `běží ${active}${waiting ? `, čeká ${waiting}` : ""} · ${bytes(speed)}/s${speed > 0 ? " · zbývá " + dur(left / speed) : ""}`
-    : q.every((x) => x.status === "done") ? "vše hotovo" : "";
+    if (box.children[idx] !== el) box.insertBefore(el, box.children[idx] || null);
+  });
+  $$("[data-id]", box).forEach((r) => { if (!seen.has(r.dataset.id)) r.remove(); });
 }
 
-async function onRowBtn(e) {
-  const b = e.target.closest("button");
-  if (!b) return;
-  const id = b.closest("[data-id]").dataset.id;
-  const it = st.queue.find((x) => x.id === id);
-  if (!it) return;
-  switch (b.dataset.a) {
-    case "stop": A().Stop([id]); break;
-    case "resume": A().Resume([id]); break;
-    case "show": A().ShowInFolder(it.local); break;
-    case "remove":
-      if (it.status !== "done" && it.done > 0 &&
-        !(await confirmBox("Zrušit přenos", `Zrušit <b>${esc(it.name)}</b>? Rozpracovaná data (${bytes(it.done)}) se smažou. Pokud chceš jen přestat a později navázat, dej Stop.`, "Zrušit přenos", true))) return;
-      A().Remove([id]);
-      break;
+function fillRow(el, row, now) {
+  const g = row.group ? groupAgg(row) : null;
+  const status = g ? g.status : row.status;
+  const size = g ? g.size : row.size, done = g ? g.done : row.done, speed = g ? g.speed : row.speed || 0;
+  const ids = qIds(row);
+  const selected = ids.length > 0 && ids.every((id) => st.qsel.has(id));
+  el.className = `tr ${status}${row.child ? " child" : ""}${selected ? " sel" : ""}`;
+  $(".tw", el).textContent = row.group ? (st.expanded.has(row.gid) ? "▾" : "▸") : "";
+  $(".tw", el).title = row.group ? "Rozbalit / sbalit (Enter, šipky ← →)" : "";
+  $(".dir", el).textContent = row.dir === "down" ? "↓" : "↑";
+  $(".dir", el).title = row.dir === "down" ? "stahování" : "nahrávání";
+  const nm = $(".name", el);
+  const nmHtml = row.group
+    ? `${esc(row.name)}<small>složka · ${g.nDone}/${g.n} souborů${g.nErr ? ` · ${g.nErr} s chybou` : ""} · ${esc(row.serverName || "")}</small>`
+    : `${esc(row.name)}${row.child ? "" : `<small>${esc(row.serverName || "")}</small>`}`;
+  if (nm.innerHTML !== nmHtml) nm.innerHTML = nmHtml;
+  nm.title = row.group ? row.name : row.dir === "down" ? `${row.remote}\n→ ${row.local}` : `${row.local}\n→ ${row.remote}`;
+  const pct = size > 0 ? (done / size) * 100 : status === "done" ? 100 : 0;
+  $(".bar > div", el).style.width = pct.toFixed(1) + "%";
+  const b = $(".badge", el);
+  b.className = "badge " + status;
+  let lbl = statusLabel[status] ?? status;
+  if (!g && status === "retrying" && row.nextTry > now) lbl += ` za ${Math.ceil((row.nextTry - now) / 1000)} s`;
+  if (!g && status === "done" && row.verified === "ok") lbl = "hotovo · ověřeno";
+  if (g && status === "retrying") lbl = `navazuji (${g.nRetry})`;
+  b.textContent = lbl;
+  let s = `${bytes(done)} z ${bytes(size)}`;
+  if (size > 0 && status !== "done") s += ` · ${Math.floor(pct)} %`;
+  if (ACTIVE.includes(status) && speed > 0) {
+    s += ` · ${bytes(speed)}/s · zbývá ${dur((size - done) / speed)}`;
+    if (!g && row.total > 1) s += ` · ${row.active}/${row.total} spojení`;
+  }
+  $(".stat", el).textContent = s;
+  const msgEl = $(".msg", el);
+  let msg = "", note = false;
+  if (!g) {
+    if (status === "retrying") msg = row.error ? `${row.error} (pokus ${row.attempts})` : "";
+    else if (status === "error") msg = row.error || "";
+    else if (row.note) { msg = row.note; note = true; }
+  } else if (g.nErr && st.tab !== "done") msg = `${g.nErr} soubor(ů) s chybou – detail v záložce Chyby`;
+  msgEl.textContent = msg;
+  msgEl.classList.toggle("note", note);
+  const key = `${status}|${row.group ? "g" : ""}|${row.dir}`;
+  const btns = $(".btns", el);
+  if (btns.dataset.k !== key) {
+    btns.dataset.k = key;
+    const bs = [];
+    if (STOPPABLE.includes(status)) bs.push(`<button class="ghost" data-a="stop" title="Zastavit a odpojit (mezerník)">Stop</button>`);
+    if (["paused", "error"].includes(status)) bs.push(`<button data-a="resume" title="Pokračovat tam, kde přestal (mezerník)">Navázat</button>`);
+    if (status === "done" && row.dir === "down" && !row.group) bs.push(`<button class="ghost" data-a="show" title="Ukázat ve složce">Složka</button>`);
+    bs.push(`<button class="icon" data-a="remove" title="${status === "done" ? "Odebrat ze seznamu" : "Vyřadit z fronty"} (Delete)">✕</button>`);
+    btns.innerHTML = bs.join("");
+  }
+  el._row = row;
+}
+
+function summary() {
+  let speed = 0, act = 0, left = 0, waiting = 0;
+  for (const it of st.queue) {
+    if (ACTIVE.includes(it.status)) { act++; speed += it.speed || 0; }
+    if (it.status === "queued") waiting++;
+    if (!["done", "error", "paused"].includes(it.status)) left += Math.max(0, it.size - it.done);
+  }
+  $("#trSummary").textContent = act || waiting
+    ? `běží ${act}${waiting ? `, čeká ${waiting}` : ""} · ${bytes(speed)}/s${speed > 0 ? " · zbývá " + dur(left / speed) : ""}`
+    : "";
+}
+
+const toggleGroup = (row) => { st.expanded.has(row.gid) ? st.expanded.delete(row.gid) : st.expanded.add(row.gid); renderQueue(); };
+const visibleRows = () => $$("#trList .tr").map((x) => x._row).filter(Boolean);
+
+$("#trList").addEventListener("click", (e) => {
+  const el = e.target.closest(".tr");
+  if (!el || !el._row) return;
+  const row = el._row;
+  const btn = e.target.closest("button");
+  if (btn) { if (btn.dataset.a) rowAction(btn.dataset.a, row); return; }
+  if (e.target.closest(".tw") && row.group) return toggleGroup(row);
+  const rows = visibleRows();
+  const ids = qIds(row);
+  if (e.shiftKey && st.qanchor) {
+    const a = rows.findIndex((r) => r.id === st.qanchor), b = rows.findIndex((r) => r.id === row.id);
+    if (!e.ctrlKey) st.qsel.clear();
+    rows.slice(Math.min(a, b), Math.max(a, b) + 1).forEach((r) => qIds(r).forEach((id) => st.qsel.add(id)));
+  } else if (e.ctrlKey) {
+    const all = ids.every((id) => st.qsel.has(id));
+    ids.forEach((id) => (all ? st.qsel.delete(id) : st.qsel.add(id)));
+    st.qanchor = row.id;
+  } else {
+    st.qsel = new Set(ids);
+    st.qanchor = row.id;
+  }
+  renderQueue();
+});
+$("#trList").addEventListener("dblclick", (e) => {
+  const el = e.target.closest(".tr");
+  if (!el || !el._row || e.target.closest("button")) return;
+  const row = el._row;
+  if (row.group) return toggleGroup(row);
+  if (row.status === "done" && row.dir === "down") A().OpenLocal(row.local);
+});
+$("#trList").addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  const el = e.target.closest(".tr");
+  if (!el || !el._row) return;
+  const ids = qIds(el._row);
+  if (!ids.every((id) => st.qsel.has(id))) { st.qsel = new Set(ids); st.qanchor = el._row.id; renderQueue(); }
+  const sel = selectedItems();
+  const anyRun = sel.some((x) => STOPPABLE.includes(x.status));
+  const anyStopped = sel.some((x) => ["paused", "error"].includes(x.status));
+  const one = sel.length === 1 ? sel[0] : null;
+  const q = st.tab === "queue";
+  showMenu(e.clientX, e.clientY, [
+    anyRun && { label: "Stop", key: "mezerník", run: () => A().Stop(sel.map((x) => x.id)) },
+    anyStopped && { label: "Navázat", key: "mezerník", run: () => A().Resume(sel.map((x) => x.id)) },
+    "-",
+    q && { label: "Na začátek fronty", key: "Ctrl+Home", run: () => A().Move([...st.qsel], "top") },
+    q && { label: "Posunout nahoru", key: "Ctrl+↑", run: () => A().Move([...st.qsel], "up") },
+    q && { label: "Posunout dolů", key: "Ctrl+↓", run: () => A().Move([...st.qsel], "down") },
+    q && { label: "Na konec fronty", key: "Ctrl+End", run: () => A().Move([...st.qsel], "bottom") },
+    "-",
+    one && one.dir === "down" && { label: "Ukázat ve složce", run: () => A().ShowInFolder(one.local) },
+    one && { label: "Kopírovat cestu na serveru", run: () => { A().CopyText(one.remote); toast("Zkopírováno"); } },
+    "-",
+    { label: sel.every((x) => x.status === "done") ? "Odebrat ze seznamu" : "Vyřadit z fronty…", key: "Delete", danger: !sel.every((x) => x.status === "done"), run: () => removeSel() },
+  ]);
+});
+
+const selectedItems = () => st.queue.filter((it) => st.qsel.has(it.id));
+
+function rowAction(a, row) {
+  const ids = qIds(row);
+  switch (a) {
+    case "stop": return A().Stop(ids);
+    case "resume": return A().Resume(ids);
+    case "show": return A().ShowInFolder(row.local);
+    case "remove": return removeItems(row.group ? row.items : [row]);
+  }
+}
+const removeSel = () => removeItems(selectedItems());
+async function removeItems(items) {
+  if (!items.length) return;
+  const unfinished = items.filter((x) => x.status !== "done");
+  const partial = unfinished.reduce((a, x) => a + x.done, 0);
+  if (unfinished.length) {
+    const what = items.length === 1 ? `<b>${esc(items[0].name)}</b>` : `${items.length} přenosů`;
+    const ok = await confirmBox("Vyřadit z fronty", `Vyřadit ${what}?${partial ? ` Rozpracovaná data (${bytes(partial)}) se smažou.` : ""}<br>Pokud chceš jen přestat a později navázat, dej radši Stop.`, "Vyřadit", true);
+    if (!ok) return;
+  }
+  A().Remove(items.map((x) => x.id));
+  items.forEach((x) => st.qsel.delete(x.id));
+}
+
+function queueKey(e) {
+  if (st.tab === "edits") return;
+  const rows = visibleRows();
+  const sel = selectedItems();
+  const cur = rows.findIndex((r) => r.id === st.qanchor);
+  const pick = (i) => {
+    if (!rows.length) return;
+    i = Math.max(0, Math.min(rows.length - 1, i));
+    st.qsel = new Set(qIds(rows[i]));
+    st.qanchor = rows[i].id;
+    renderQueue();
+    $$("#trList .tr").find((x) => x._row?.id === rows[i].id)?.scrollIntoView({ block: "nearest" });
+  };
+  if (e.ctrlKey && st.tab === "queue" && sel.length) {
+    const map = { ArrowUp: "up", ArrowDown: "down", Home: "top", End: "bottom" };
+    if (map[e.key]) { e.preventDefault(); return A().Move(sel.map((x) => x.id), map[e.key]); }
+  }
+  const r = rows[cur];
+  switch (e.key) {
+    case "Delete": e.preventDefault(); return removeSel();
+    case " ":
+      e.preventDefault();
+      if (!sel.length) return;
+      if (sel.some((x) => STOPPABLE.includes(x.status))) A().Stop(sel.map((x) => x.id));
+      else A().Resume(sel.map((x) => x.id));
+      return;
+    case "Enter":
+      if (r?.group) return toggleGroup(r);
+      if (r && r.status === "done" && r.dir === "down") A().OpenLocal(r.local);
+      return;
+    case "ArrowRight": if (r?.group && !st.expanded.has(r.gid)) toggleGroup(r); return;
+    case "ArrowLeft": if (r?.group && st.expanded.has(r.gid)) toggleGroup(r); return;
+    case "ArrowDown": e.preventDefault(); return pick(cur + 1);
+    case "ArrowUp": e.preventDefault(); return pick(cur < 0 ? 0 : cur - 1);
+    case "Home": e.preventDefault(); return pick(0);
+    case "End": e.preventDefault(); return pick(rows.length - 1);
+    case "Escape": st.qsel.clear(); return renderQueue();
+    case "Tab": e.preventDefault(); return setFocus(e.shiftKey ? "R" : "L");
+  }
+  if (e.ctrlKey && (e.key === "a" || e.key === "A")) {
+    e.preventDefault();
+    st.qsel = new Set(st.queue.filter((it) => inTab(it, st.tab)).map((x) => x.id));
+    renderQueue();
   }
 }
 
-/* rychlé ovládání v hlavičce přenosů – mění se hned */
-const kbToMB = (kb) => (kb > 0 ? Math.round((kb / 1024) * 10) / 10 : "");
+function renderEdits() {
+  const box = $("#trList");
+  if (!st.edits.length) {
+    box.innerHTML = `<div class="tr-empty">Žádné soubory v úpravách. Pravým tlačítkem na soubor na serveru → „Upravit v editoru“. Každé uložení v editoru se samo nahraje zpět.</div>`;
+    return;
+  }
+  box.innerHTML = st.edits.map((e) => `<div class="tr" data-l="${esc(e.local)}"><span class="tw"></span><span class="dir">✎</span>
+    <div class="mid"><div class="l1"><span class="name">${esc(e.name)}<small>${esc(e.remote)}</small></span>
+    <span class="badge ${e.state === "hlídám" ? "done" : "queued"}">${esc(e.state)}</span>
+    <span class="stat">${e.uploads ? `nahráno ${e.uploads}× · naposledy ${date(e.lastUpload)}` : "zatím neuloženo"}</span></div></div>
+    <div class="btns"><button class="ghost" data-e="open">Otevřít</button><button class="ghost" data-e="stop" title="Přestat hlídat změny">Ukončit úpravy</button></div></div>`).join("");
+  $$("[data-e]", box).forEach((b) => (b.onclick = () => {
+    const l = b.closest("[data-l]").dataset.l;
+    if (b.dataset.e === "open") A().OpenLocal(l); else A().StopEdit(l);
+  }));
+}
+
+$("#stopAll").onclick = () => A().StopAll();
+$("#resumeAll").onclick = () => A().ResumeAll();
+$("#clearDone").onclick = () => A().ClearDone();
+
+/* rychlé ovládání v hlavičce přenosů – platí hned */
 function fillQuick(s) {
+  st.settings = s;
   const set = (id, v) => { const el = $(id); if (document.activeElement !== el) el.value = v; };
   set("#q-files", s.maxFiles); set("#q-segs", s.segments);
   set("#q-down", kbToMB(s.limitDownKB)); set("#q-up", kbToMB(s.limitUpKB));
@@ -603,82 +1020,312 @@ let quickT;
 function quickChanged() {
   clearTimeout(quickT);
   quickT = setTimeout(async () => {
-    const mb = (id) => { const v = parseFloat($(id).value.replace(",", ".")); return v > 0 ? Math.max(10, Math.round(v * 1024)) : 0; };
     const cur = await A().GetSettings();
     const next = { ...cur, maxFiles: +$("#q-files").value || cur.maxFiles, segments: +$("#q-segs").value || cur.segments,
-      limitDownKB: mb("#q-down"), limitUpKB: mb("#q-up") };
+      limitDownKB: mbToKB($("#q-down").value), limitUpKB: mbToKB($("#q-up").value) };
     try { fillQuick(await A().SetSettings(next)); } catch (e) { fail(e); }
-  }, 350);
+  }, 400);
 }
 ["#q-files", "#q-segs", "#q-down", "#q-up"].forEach((id) => $(id).addEventListener("input", quickChanged));
 
-$("#stopAll").onclick = () => A().StopAll();
-$("#resumeAll").onclick = () => A().ResumeAll();
-$("#clearDone").onclick = () => A().ClearDone();
+/* po dokončení fronty */
+$("#afterDone").onchange = (e) => A().SetAfterDone(e.target.value);
+async function afterDoneCountdown(mode) {
+  const names = { quit: "Ukončit Spojku", sleep: "Uspat počítač", hibernate: "Hibernovat počítač", shutdown: "Vypnout počítač" };
+  $("#afterDone").value = "";
+  let left = 60, timer;
+  const go = await modal(`<h2>Přenosy jsou hotové</h2><p>${esc(names[mode] || mode)} za</p><div class="countdown" id="cd">60 s</div>
+    <div class="foot"><button class="ghost" data-x="0" autofocus>Zrušit</button><button data-x="1">Provést hned</button></div>`,
+    (m, close) => {
+      m.dataset.sticky = "1";
+      timer = setInterval(() => { left--; const c = $("#cd", m); if (c) c.textContent = left + " s"; if (left <= 0) close(true); }, 1000);
+      $$("[data-x]", m).forEach((b) => (b.onclick = () => close(b.dataset.x === "1")));
+    });
+  clearInterval(timer);
+  if (go) { try { await A().DoAfterDone(mode); } catch (e) { fail(e); } }
+  else toast("Zrušeno");
+}
 
-/* ---------- nastavení ---------- */
-$("#openSettings").onclick = async () => {
+/* ---------- horní lišta: data, plán, záložní síť ---------- */
+async function refreshStatus() {
+  try {
+    const [u, s] = await Promise.all([A().Usage(), A().Status()]);
+    const cfg = st.settings || {};
+    let today = 0, month = 0;
+    for (const x of u || []) {
+      if (cfg.dataLimitIface && x.iface !== cfg.dataLimitIface) continue;
+      today += x.today; month += x.month;
+    }
+    const chip = $("#usageChip");
+    chip.textContent = `Data: dnes ${bytes(today)} · měsíc ${bytes(month)}`;
+    const lim = (cfg.dataLimitMB || 0) * 1048576;
+    const used = cfg.dataLimitPeriod === "day" ? today : month;
+    chip.classList.toggle("over", lim > 0 && used >= lim);
+    chip.title = ((u || []).map((x) => `${x.iface}: dnes ${bytes(x.today)}, měsíc ${bytes(x.month)}`).join("\n") || "Zatím nic nepřeneseno") +
+      (lim ? `\nLimit: ${bytes(lim)} za ${cfg.dataLimitPeriod === "day" ? "den" : "měsíc"}` : "") + "\nKlikni pro nastavení limitu";
+    const b = [];
+    if (s.schedPaused) b.push(`<span class="badge-top" title="${esc(s.schedWhy)}">pozastaveno plánem</span>`);
+    if (s.fallback) b.push(`<span class="badge-top" title="Zvolené rozhraní nefunguje – jede se přes záložní">záložní rozhraní</span>`);
+    $("#badges").innerHTML = b.join("");
+    if (s.afterDone !== undefined && document.activeElement !== $("#afterDone")) $("#afterDone").value = s.afterDone;
+  } catch (_) { /* další pokus za chvíli */ }
+}
+
+/* =========================================================
+   Nastavení
+   ========================================================= */
+const DAYS = ["Po", "Út", "St", "Čt", "Pá", "So", "Ne"];
+function schedRowHtml(r) {
+  const days = r.days?.length ? r.days : [1, 2, 3, 4, 5, 6, 7];
+  return `<div class="sched-row">
+    <div class="days">${DAYS.map((d, i) => `<button type="button" data-d="${i + 1}" class="${days.includes(i + 1) ? "on" : ""}">${d}</button>`).join("")}</div>
+    <input type="time" class="sr-from" value="${esc(r.from || "08:00")}" title="od">
+    <input type="time" class="sr-to" value="${esc(r.to || "17:00")}" title="do">
+    <select class="sr-mode"><option value="limit" ${r.mode !== "pause" ? "selected" : ""}>omezit rychlost</option><option value="pause" ${r.mode === "pause" ? "selected" : ""}>pozastavit</option></select>
+    <div class="inline sr-lim">↓<input type="number" class="sr-down" min="0" step="0.1" value="${kbToMB(r.downKB)}" placeholder="∞">↑<input type="number" class="sr-up" min="0" step="0.1" value="${kbToMB(r.upKB)}" placeholder="∞"><span class="muted">MB/s</span></div>
+    <button type="button" class="icon sr-del" title="Odebrat pravidlo">✕</button></div>`;
+}
+function bindSched(box) {
+  $$(".days button", box).forEach((b) => (b.onclick = () => b.classList.toggle("on")));
+  $$(".sr-del", box).forEach((b) => (b.onclick = () => b.closest(".sched-row").remove()));
+  $$(".sr-mode", box).forEach((s) => { const u = () => (s.closest(".sched-row").querySelector(".sr-lim").style.visibility = s.value === "pause" ? "hidden" : ""); s.onchange = u; u(); });
+}
+function readSched(box) {
+  return $$(".sched-row", box).map((row) => ({
+    days: $$(".days button.on", row).map((b) => +b.dataset.d),
+    from: $(".sr-from", row).value, to: $(".sr-to", row).value, mode: $(".sr-mode", row).value,
+    downKB: mbToKB($(".sr-down", row).value), upKB: mbToKB($(".sr-up", row).value),
+  }));
+}
+
+$("#openSettings").onclick = () => openSettings();
+$("#usageChip").onclick = () => openSettings("data");
+
+async function openSettings(tab = "transfer") {
   const s = await A().GetSettings();
-  const defDir = await A().DefaultDownloadDir();
-  const ifOpts = await ifaceOptions(s.interface || "", s.interfaceDesc, [["", "Automaticky (podle Windows)"]]);
+  const [ifMain, ifFb, ifLim, usage, caps, sec, ver] = await Promise.all([
+    ifaceOptions(s.interface || "", s.interfaceDesc, [["", "Automaticky (podle Windows)"]]),
+    ifaceOptions(s.fallbackIface || "", s.fallbackIfaceDesc, [["", "žádné"]]),
+    ifaceOptions(s.dataLimitIface || "", "", [["", "všechna rozhraní"]]),
+    A().Usage(), A().PowerCaps(), A().SecretsState(), A().Version(),
+  ]);
   const num = (id, v, min, max, label, hint) => `<div class="row"><label>${label}</label><input type="number" id="${id}" value="${v}" min="${min}" max="${max}">${hint ? `<div class="hint">${hint}</div>` : ""}</div>`;
   const res = await modal(`<h2>Nastavení</h2>
-    <div class="section">Rychlost</div>
-    ${num("s-files", s.maxFiles, 1, 32, "Souborů naráz", "Kolik souborů se přenáší současně.")}
-    ${num("s-segs", s.segments, 1, 32, "Segmentů na soubor", "Velký soubor se přenáší po částech přes víc spojení najednou (rychlejší na vzdálený server). Platí pro nově zařazené soubory.")}
-    ${num("s-minseg", s.minSegmentMB, 1, 4096, "Nedělit pod (MB)", "Menší soubory se přenáší jedním spojením.")}
-    ${num("s-conns", s.maxConnsPerServer, 1, 64, "Max. spojení na server", "Strop celkem; některé servery víc spojení nedovolí.")}
-    <div class="row"><label>Limit stahování</label><div class="inline"><input type="number" id="s-ldown" min="0" step="0.1" value="${kbToMB(s.limitDownKB)}" placeholder="neomezeno"><span class="muted">MB/s</span></div></div>
-    <div class="row"><label>Limit nahrávání</label><div class="inline"><input type="number" id="s-lup" min="0" step="0.1" value="${kbToMB(s.limitUpKB)}" placeholder="neomezeno"><span class="muted">MB/s</span></div></div>
-    <div class="section">Síť</div>
-    <div class="row"><label>Síťové rozhraní</label><select id="s-if">${ifOpts}</select>
-      <div class="hint">Pamatuje se podle jména adaptéru, ne podle IP – hotspot může mít po připojení jinou IP. U serveru jde nastavit jinak.</div></div>
-    <div class="section">Výpadky spojení</div>
-    ${num("s-stall", s.stallTimeoutSec, 5, 600, "Data netečou po (s)", "Když za tuto dobu neproteče skoro nic, spojení se zahodí a naváže znovu.")}
-    ${num("s-ka", s.keepaliveSec, 1, 120, "Keepalive každých (s)", "Jak často se ověřuje, že server žije.")}
-    ${num("s-kaw", s.keepaliveWaitSec, 3, 600, "Bez odpovědi po (s)", "Server neodpověděl a nepřišel žádný bajt → spojení je mrtvé.")}
-    ${num("s-conn", s.connectTimeoutSec, 3, 120, "Timeout připojení (s)", "Připojení a přihlášení k serveru.")}
-    ${num("s-retries", s.maxRetries, 0, 100000, "Max. pokusů", "0 = zkoušet donekonečna (doporučeno pro hotspot).")}
-    ${num("s-delay", s.retryMaxDelaySec, 1, 600, "Max. prodleva pokusů (s)", "Prodleva mezi pokusy roste 1, 2, 4, 8… s až do tohoto stropu.")}
-    <div class="section">Ostatní</div>
-    <div class="row"><label>Kontrola po dokončení</label><label class="chk"><input type="checkbox" id="s-verify" ${s.verify ? "checked" : ""}> ověřit SHA-256 (když to server umí)</label></div>
-    <div class="row"><label>Po spuštění</label><label class="chk"><input type="checkbox" id="s-auto" ${s.autoResume ? "checked" : ""}> automaticky navázat rozdělané přenosy</label></div>
-    <div class="row"><label>Soubor už existuje</label><select id="s-conf">
-      <option value="rename" ${s.conflict === "rename" ? "selected" : ""}>přejmenovat nový – „název (1)“</option>
-      <option value="overwrite" ${s.conflict === "overwrite" ? "selected" : ""}>přepsat</option>
-      <option value="skip" ${s.conflict === "skip" ? "selected" : ""}>přeskočit</option></select></div>
-    <div class="row"><label>Stahovat do</label><div class="inline"><input type="text" id="s-dir" value="${esc(s.downloadDir)}" placeholder="${esc(defDir)}" spellcheck="false"><button class="ghost" id="s-pick">…</button></div></div>
-    <div class="foot"><span class="left muted" id="s-ver"></span><button class="ghost" data-x="0">Zrušit</button><button data-x="1">Uložit</button></div>`,
-    async (m, close) => {
-      $("#s-pick", m).onclick = async () => { const d = await A().PickFolder("Stahovat do"); if (d) $("#s-dir", m).value = d; };
-      $("#s-ver", m).textContent = "Spojka " + (await A().Version());
-      m.querySelector('[data-x="0"]').onclick = () => close(null);
-      m.querySelector('[data-x="1"]').onclick = () => close({
-        ...s, interface: ifaceVal($("#s-if", m))[0], interfaceDesc: ifaceVal($("#s-if", m))[1], maxFiles: +$("#s-files", m).value, segments: +$("#s-segs", m).value, minSegmentMB: +$("#s-minseg", m).value,
-        maxConnsPerServer: +$("#s-conns", m).value, stallTimeoutSec: +$("#s-stall", m).value, keepaliveSec: +$("#s-ka", m).value,
-        keepaliveWaitSec: +$("#s-kaw", m).value, connectTimeoutSec: +$("#s-conn", m).value, maxRetries: +$("#s-retries", m).value,
-        retryMaxDelaySec: +$("#s-delay", m).value, verify: $("#s-verify", m).checked, autoResume: $("#s-auto", m).checked,
-        conflict: $("#s-conf", m).value, downloadDir: $("#s-dir", m).value.trim(),
-        limitDownKB: (() => { const v = parseFloat($("#s-ldown", m).value); return v > 0 ? Math.max(10, Math.round(v * 1024)) : 0; })(),
-        limitUpKB: (() => { const v = parseFloat($("#s-lup", m).value); return v > 0 ? Math.max(10, Math.round(v * 1024)) : 0; })(),
-      });
+    <div class="mtabs">
+      <button data-t="transfer">Přenosy</button><button data-t="net">Síť a výpadky</button>
+      <button data-t="data">Data a plán</button><button data-t="app">Aplikace a hesla</button>
+    </div>
+    <div class="mtab" data-t="transfer">
+      ${num("s-files", s.maxFiles, 1, 32, "Souborů naráz", "Kolik souborů se přenáší současně.")}
+      <div class="row"><label>Víc složek ve frontě</label><label class="chk"><input type="checkbox" id="s-pfold" ${s.parallelFolders ? "" : "checked"}> stahovat po jedné – další složka začne, až je předchozí hotová</label></div>
+      ${num("s-segs", s.segments, 1, 32, "Segmentů na soubor", "Velký soubor se přenáší po částech přes víc spojení najednou, části se zapisují rovnou na své místo v souboru. Změna platí hned i pro rozjeté přenosy.")}
+      ${num("s-minseg", s.minSegmentMB, 1, 4096, "Nedělit soubory pod (MB)", "Menší soubory jdou jedním spojením.")}
+      ${num("s-conns", s.maxConnsPerServer, 1, 64, "Max. spojení na server", "Strop celkem; některé servery víc nedovolí.")}
+      <div class="row"><label>Limit stahování</label><div class="inline"><input type="number" id="s-ldown" min="0" step="0.1" value="${kbToMB(s.limitDownKB)}" placeholder="neomezeno"><span class="muted">MB/s</span></div></div>
+      <div class="row"><label>Limit nahrávání</label><div class="inline"><input type="number" id="s-lup" min="0" step="0.1" value="${kbToMB(s.limitUpKB)}" placeholder="neomezeno"><span class="muted">MB/s</span></div></div>
+      <div class="row"><label>Kontrola po dokončení</label><label class="chk"><input type="checkbox" id="s-verify" ${s.verify ? "checked" : ""}> ověřit kontrolní součet SHA-256 (když to server umí)</label></div>
+      <div class="row"><label>Soubor už existuje</label><select id="s-conf">
+        <option value="rename" ${s.conflict === "rename" ? "selected" : ""}>uložit jako „název (1)“</option>
+        <option value="overwrite" ${s.conflict === "overwrite" ? "selected" : ""}>přepsat</option>
+        <option value="skip" ${s.conflict === "skip" ? "selected" : ""}>přeskočit</option></select></div>
+    </div>
+    <div class="mtab" data-t="net" hidden>
+      <div class="row"><label>Síťové rozhraní</label><select id="s-if">${ifMain}</select>
+        <div class="hint">Pamatuje se podle názvu adaptéru, ne podle IP – iPhone hotspot má po každém připojení jinou IP.</div></div>
+      <div class="row"><label>Záložní rozhraní</label><select id="s-fb">${ifFb}</select>
+        <div class="hint">Když zvolené rozhraní nefunguje, nová spojení půjdou přes záložní; jakmile hlavní zase funguje, vrátí se.</div></div>
+      ${num("s-fbafter", s.fallbackAfterSec, 10, 86400, "Přepnout na zálohu po (s)", "")}
+      <div class="section">Výpadky spojení</div>
+      ${num("s-stall", s.stallTimeoutSec, 5, 600, "Data netečou déle než (s)", "Když za tuto dobu neproteče skoro nic, spojení se zahodí a naváže se znovu od místa, kde přestalo.")}
+      ${num("s-ka", s.keepaliveSec, 1, 120, "Kontrola serveru každých (s)", "Jak často se ověřuje, že server ještě odpovídá.")}
+      ${num("s-kaw", s.keepaliveWaitSec, 3, 600, "Server neodpovídá po (s)", "Žádná odpověď a nepřišel ani bajt → spojení je mrtvé.")}
+      ${num("s-conn", s.connectTimeoutSec, 3, 120, "Timeout připojení (s)", "")}
+      ${num("s-retries", s.maxRetries, 0, 1000000, "Max. pokusů", "0 = zkoušet donekonečna (doporučeno pro hotspot).")}
+      ${num("s-delay", s.retryMaxDelaySec, 1, 600, "Max. prodleva mezi pokusy (s)", "Prodleva roste 1, 2, 4, 8… s až do tohoto stropu.")}
+    </div>
+    <div class="mtab" data-t="data" hidden>
+      <div class="section" style="margin-top:0">Přenesená data</div>
+      <table class="usage-tbl"><tr><th>Rozhraní</th><th>Dnes</th><th>Tento měsíc</th></tr>
+        ${(usage || []).map((x) => `<tr><td>${esc(x.iface)}</td><td class="n">${bytes(x.today)}</td><td class="n">${bytes(x.month)}</td></tr>`).join("") || `<tr><td colspan="3" class="muted">zatím nic</td></tr>`}</table>
+      <div class="row"><label>Limit dat</label><div class="inline"><input type="number" id="s-dlim" min="0" step="0.1" value="${s.dataLimitMB ? Math.round((s.dataLimitMB / 1024) * 10) / 10 : ""}" placeholder="bez limitu"><span class="muted">GB za</span>
+        <select id="s-dper" style="width:auto"><option value="day" ${s.dataLimitPeriod === "day" ? "selected" : ""}>den</option><option value="month" ${s.dataLimitPeriod !== "day" ? "selected" : ""}>měsíc</option></select></div></div>
+      <div class="row"><label>Počítat</label><select id="s-dif">${ifLim}</select></div>
+      <div class="row"><label>Po překročení</label><select id="s-dact"><option value="warn" ${s.dataLimitAction !== "stop" ? "selected" : ""}>jen upozornit</option><option value="stop" ${s.dataLimitAction === "stop" ? "selected" : ""}>zastavit všechny přenosy</option></select></div>
+      <div class="row"><label></label><button class="ghost" id="s-dreset" style="justify-self:start">Vynulovat počítadlo</button></div>
+      <div class="section">Časový plán</div>
+      <div class="row"><label>Plán</label><label class="chk"><input type="checkbox" id="s-son" ${s.scheduleOn ? "checked" : ""}> zapnutý</label>
+        <div class="hint">V zadaných časech se rychlost omezí nebo se přenosy pozastaví a po konci okna samy pokračují. Platí první pravidlo, které sedí. Čas „do“ menší než „od“ = přes půlnoc.</div></div>
+      <div id="s-sched">${(s.schedule || []).map(schedRowHtml).join("")}</div>
+      <button class="ghost" id="s-sadd">Přidat pravidlo</button>
+    </div>
+    <div class="mtab" data-t="app" hidden>
+      <div class="row"><label>Zavření okna</label><label class="chk"><input type="checkbox" id="s-tray" ${s.closeToTray ? "checked" : ""}> schovat k hodinám (přenosy běží dál)</label></div>
+      <div class="row"><label>Notifikace</label><label class="chk"><input type="checkbox" id="s-notify" ${s.notify ? "checked" : ""}> hotovo, chyby, limity, přepnutí sítě</label></div>
+      <div class="row"><label>Po spuštění</label><label class="chk"><input type="checkbox" id="s-auto" ${s.autoResume ? "checked" : ""}> automaticky navázat rozdělané přenosy</label></div>
+      <div class="row"><label>Hibernace</label><span class="muted">${caps.hibernate ? "dostupná" : esc(caps.why || "nedostupná")}</span></div>
+      <div class="section">Hesla k serverům</div>
+      <p class="muted">Hesla jsou uložená zašifrovaně ve složce <code>Spojka-data</code> vedle programu – jako u FileZilly nebo Cyberducku, ne ve Windows.
+        ${sec.master ? "Chrání je <b>hlavní heslo</b>, bez něj je nikdo nepřečte." : "Bez hlavního hesla chrání šifrování jen proti pohledu do souboru – kdo má celou složku i program, hesla přečte. S hlavním heslem ne."}</p>
+      <div class="inline"><button class="ghost" id="s-master">${sec.master ? "Změnit hlavní heslo…" : "Nastavit hlavní heslo…"}</button>
+        ${sec.master ? `<button class="ghost" id="s-nomaster">Zrušit hlavní heslo…</button>` : ""}</div>
+      <div class="section">Diagnostika</div>
+      <div class="inline"><button class="ghost" id="s-log">Otevřít log</button><button class="ghost" id="s-dir">Otevřít složku s daty</button></div>
+      <p class="muted" style="margin-top:6px">Log má nejvýš 1 MB, nejstarší záznamy se přepisují.</p>
+    </div>
+    <div class="foot"><span class="left muted">Spojka ${esc(ver)}</span><button class="ghost" data-x="0">Zrušit</button><button data-x="1">Uložit</button></div>`,
+    (m, close) => {
+      const show = (t) => { $$(".mtabs button", m).forEach((b) => b.classList.toggle("active", b.dataset.t === t)); $$(".mtab", m).forEach((d) => (d.hidden = d.dataset.t !== t)); };
+      $$(".mtabs button", m).forEach((b) => (b.onclick = () => show(b.dataset.t)));
+      show(tab);
+      const sb = $("#s-sched", m);
+      bindSched(sb);
+      $("#s-sadd", m).onclick = () => { sb.insertAdjacentHTML("beforeend", schedRowHtml({ mode: "limit" })); bindSched(sb); };
+      const rb = $("#s-dreset", m);
+      rb.onclick = async () => {
+        if (rb.dataset.arm) { await A().ResetUsage(""); rb.textContent = "Vynulováno"; rb.disabled = true; return; }
+        rb.dataset.arm = "1"; rb.textContent = "Opravdu vynulovat? Klikni znovu";
+      };
+      $("#s-log", m).onclick = () => A().OpenLog();
+      $("#s-dir", m).onclick = () => A().OpenDataDir();
+      $("#s-master", m).onclick = () => { close(null); masterDialog(sec.master); };
+      const nm = $("#s-nomaster", m);
+      if (nm) nm.onclick = () => { close(null); masterDialog(true, true); };
+      $('[data-x="0"]', m).onclick = () => close(null);
+      $('[data-x="1"]', m).onclick = () => {
+        const [ifn, ifd] = ifaceVal($("#s-if", m));
+        const [fbn, fbd] = ifaceVal($("#s-fb", m));
+        const dl = parseFloat(String($("#s-dlim", m).value).replace(",", "."));
+        close({
+          ...s, maxFiles: +$("#s-files", m).value, parallelFolders: !$("#s-pfold", m).checked, segments: +$("#s-segs", m).value, minSegmentMB: +$("#s-minseg", m).value,
+          maxConnsPerServer: +$("#s-conns", m).value, limitDownKB: mbToKB($("#s-ldown", m).value), limitUpKB: mbToKB($("#s-lup", m).value),
+          verify: $("#s-verify", m).checked, conflict: $("#s-conf", m).value,
+          interface: ifn, interfaceDesc: ifd, fallbackIface: fbn, fallbackIfaceDesc: fbd, fallbackAfterSec: +$("#s-fbafter", m).value,
+          stallTimeoutSec: +$("#s-stall", m).value, keepaliveSec: +$("#s-ka", m).value, keepaliveWaitSec: +$("#s-kaw", m).value,
+          connectTimeoutSec: +$("#s-conn", m).value, maxRetries: +$("#s-retries", m).value, retryMaxDelaySec: +$("#s-delay", m).value,
+          dataLimitMB: dl > 0 ? Math.round(dl * 1024) : 0, dataLimitPeriod: $("#s-dper", m).value, dataLimitIface: $("#s-dif", m).value,
+          dataLimitAction: $("#s-dact", m).value, scheduleOn: $("#s-son", m).checked, schedule: readSched(sb),
+          closeToTray: $("#s-tray", m).checked, notify: $("#s-notify", m).checked, autoResume: $("#s-auto", m).checked,
+        });
+      };
+    }, true);
+  if (!res) return;
+  try { fillQuick(await A().SetSettings(res)); toast("Nastavení uloženo"); refreshStatus(); } catch (e) { fail(e); }
+}
+
+/* ---------- hlavní heslo ---------- */
+async function masterDialog(has, remove = false) {
+  const res = await modal(`<h2>${remove ? "Zrušit hlavní heslo" : has ? "Změnit hlavní heslo" : "Nastavit hlavní heslo"}</h2>
+    ${remove ? `<p>Hesla k serverům zůstanou uložená, jen bez ochrany hlavním heslem.</p>` : `<p class="muted">Hlavní heslo chrání uložená hesla k serverům; zadáš ho po každém spuštění Spojky. <b>Když ho zapomeneš, hesla k serverům budeš muset zadat znovu.</b></p>`}
+    ${has ? `<div class="row"><label>Současné hlavní heslo</label><input type="password" id="mp-old" autofocus></div>` : ""}
+    ${remove ? "" : `<div class="row"><label>Nové hlavní heslo</label><input type="password" id="mp-new" ${has ? "" : "autofocus"}></div>
+    <div class="row"><label>Znovu</label><input type="password" id="mp-new2"></div>`}
+    <div class="foot"><button class="ghost" data-x="0">Zrušit</button><button data-x="1">${remove ? "Zrušit hlavní heslo" : "Uložit"}</button></div>`,
+    (m, close) => {
+      $('[data-x="0"]', m).onclick = () => close(null);
+      $('[data-x="1"]', m).onclick = () => {
+        const old = has ? $("#mp-old", m).value : "";
+        if (remove) return close({ old, nw: "" });
+        const nw = $("#mp-new", m).value, nw2 = $("#mp-new2", m).value;
+        if (nw.length < 6) return toast("Hlavní heslo musí mít aspoň 6 znaků", true);
+        if (nw !== nw2) return toast("Hesla se neshodují", true);
+        close({ old, nw });
+      };
     });
   if (!res) return;
-  try { fillQuick(await A().SetSettings(res)); toast("Nastavení uloženo"); } catch (e) { fail(e); }
-};
+  try { await A().SetMasterPassword(res.old, res.nw); toast(res.nw ? "Hlavní heslo nastaveno" : "Hlavní heslo zrušeno"); } catch (e) { fail(e); }
+}
+async function unlockIfNeeded() {
+  const s = await A().SecretsState();
+  if (!s.locked) return;
+  for (;;) {
+    const pw = await modal(`<h2>Hlavní heslo</h2><p>Uložená hesla k serverům jsou chráněná hlavním heslem. Rozdělané přenosy počkají, než ho zadáš.</p>
+      <div class="row"><label>Hlavní heslo</label><input type="password" id="ul" autofocus></div>
+      <div class="foot"><button class="ghost" data-x="0">Později</button><button data-x="1">Odemknout</button></div>`,
+      (m, close) => {
+        const ok = () => close($("#ul", m).value);
+        $("#ul", m).onkeydown = (e) => { if (e.key === "Enter") ok(); };
+        $('[data-x="1"]', m).onclick = ok;
+        $('[data-x="0"]', m).onclick = () => close(null);
+      });
+    if (pw == null) return;
+    try { await A().Unlock(pw); toast("Odemčeno"); return; } catch (e) { fail(e); }
+  }
+}
+
+/* ---------- přetažení z Průzkumníka (Wails OnFileDrop) ---------- */
+function onOsDrop(d) {
+  $$(".pane").forEach((p) => p.classList.remove("dropping"));
+  const el = document.elementFromPoint(d.x, d.y);
+  if (el?.closest("#pL")) return toast("Z Průzkumníka přetahuj na pravý panel (server) – tím se soubory nahrají.");
+  upload(d.paths || [], panes.R.dir);
+}
+
+/* ---------- klávesy ---------- */
+document.addEventListener("keydown", (e) => {
+  if (modalOpen()) { if (e.key === "Escape" && !$("#modal").dataset.sticky) closeModal(null); return; }
+  if (e.key === "Escape" && !$("#menu").hidden) return hideMenu();
+  if (e.target.matches("input, select, textarea")) return;
+  if (e.target.matches("button") && (e.key === "Enter" || e.key === " ")) return;
+  if (st.focus === "Q") return queueKey(e);
+  panes[st.focus].key(e);
+});
+
+/* ---------- rozdělovače panelů ---------- */
+function dragSplit(handle, onMove) {
+  handle.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    const mv = (ev) => onMove(ev);
+    const up = () => { removeEventListener("mousemove", mv); removeEventListener("mouseup", up); };
+    addEventListener("mousemove", mv); addEventListener("mouseup", up);
+  });
+}
+dragSplit($("#split"), (ev) => {
+  const r = $("#panes").getBoundingClientRect();
+  const f = Math.max(0.2, Math.min(0.8, (ev.clientX - r.left) / r.width));
+  $("#pL").style.flex = `0 0 ${f * 100}%`; $("#pR").style.flex = "1 1 0";
+  localStorage.setItem("spojka.split", f);
+});
+dragSplit($("#hsplit"), (ev) => {
+  const h = Math.max(140, Math.min(innerHeight - 220, innerHeight - ev.clientY));
+  $("#transfers").style.height = h + "px";
+  localStorage.setItem("spojka.qh", h);
+});
 
 /* ---------- start ---------- */
-function boot() {
+async function boot() {
+  const f = parseFloat(localStorage.getItem("spojka.split"));
+  if (f) { $("#pL").style.flex = `0 0 ${f * 100}%`; $("#pR").style.flex = "1 1 0"; }
+  const qh = parseFloat(localStorage.getItem("spojka.qh"));
+  if (qh) $("#transfers").style.height = Math.min(qh, innerHeight - 220) + "px";
+
   window.runtime.EventsOn("queue", (q) => { st.queue = q || []; renderQueue(); });
-  window.runtime.EventsOn("drop", async (paths) => {
-    hint.classList.remove("show");
-    if (!st.cur || !st.connected.has(st.cur)) return toast("Nejdřív se připoj k serveru", true);
-    try { enqMsg(await A().UploadPaths(st.cur, st.dir, paths), "Ve frontě k nahrání:"); } catch (e) { fail(e); }
-  });
-  setInterval(() => st.queue.some((x) => x.status === "retrying") && renderQueue(), 1000); // odpočet "za N s"
-  loadServers().then(renderList);
-  A().GetSettings().then(fillQuick);
-  A().Queue().then((q) => { st.queue = q || []; renderQueue(); });
+  window.runtime.EventsOn("edits", (l) => { st.edits = l || []; renderQueue(); });
+  window.runtime.EventsOn("drop", onOsDrop);
+  window.runtime.EventsOn("afterdone", afterDoneCountdown);
+  window.runtime.EventsOn("event", (ev) => { toast(ev.msg, ev.kind === "datalimit"); refreshStatus(); });
+  setInterval(() => { if (st.queue.some((x) => x.status === "retrying")) renderQueue(); }, 1000);
+  setInterval(refreshStatus, 4000);
+
+  fillQuick(await A().GetSettings());
+  const caps = await A().PowerCaps();
+  const hib = $('#afterDone option[value="hibernate"]');
+  if (!caps.hibernate) { hib.disabled = true; hib.textContent += " (vypnutá ve Windows)"; }
+  const places = (await A().LocalPlaces()) || [];
+  const pl = $("#pL .places");
+  pl.innerHTML = `<option value="">Přejít…</option>` + places.map((p) => `<option value="${esc(p.path)}">${esc(p.kind === "drive" ? "Disk " + p.name : p.name)}</option>`).join("");
+  pl.onchange = () => { if (pl.value) panes.L.load(pl.value); pl.value = ""; };
+  const saved = localStorage.getItem("spojka.localDir");
+  if (saved) await panes.L.load(saved);
+  if (!panes.L.dir) await panes.L.load(await A().LocalStart());
+  setFocus("R");
+  await loadServers();
+  panes.R.render();
+  st.queue = (await A().Queue()) || [];
+  st.edits = (await A().Edits()) || [];
+  renderQueue();
+  refreshStatus();
+  await unlockIfNeeded();
+  if (st.cur) connect();
 }
 if (window.go && window.runtime) boot();
 else window.addEventListener("load", () => { const t = setInterval(() => { if (window.go && window.runtime) { clearInterval(t); boot(); } }, 30); });

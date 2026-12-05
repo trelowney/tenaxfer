@@ -84,7 +84,17 @@ func listIfaces() []NetIface {
 }
 
 func (e *Engine) dialOpts(s Server) timeouts {
-	t := timeoutsFrom(e.Settings())
+	st := e.Settings()
+	t := timeoutsFrom(st)
 	t.iface, t.ifaceDesc = e.ifaceFor(s)
+	t.usage = e.usage.counter
+	if s.Interface == "" && st.Interface != "" {
+		if st.FallbackIface != "" && e.FallbackActive() {
+			t.iface, t.ifaceDesc = st.FallbackIface, st.FallbackIfaceDesc
+		} else {
+			t.primary = true
+			t.result = e.ifaceResult
+		}
+	}
 	return t
 }

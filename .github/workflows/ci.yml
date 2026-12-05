@@ -13,6 +13,7 @@ jobs:
   test-linux:
     runs-on: ubuntu-latest
     steps:
+      - run: git config --global init.defaultBranch main
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
@@ -24,6 +25,7 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
+      - run: git config --global init.defaultBranch main
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
