@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: write
+  actions: write # úklid artefaktů a cache
 
 jobs:
   test-linux:
@@ -89,19 +90,29 @@ jobs:
           Run { param($r, $h) [W]::SetWindowPos($h, [IntPtr]::Zero, $wa.X + 50, $wa.Y + 40, 860, 580, 0x14) | Out-Null; Start-Sleep 5
                 $s = Get-Content "$data/window.json" | ConvertFrom-Json; "3: $($s.normal.L),$($s.normal.T),$($s.normal.R),$($s.normal.B)"
                 if ($s.normal.L -ne $wa.X + 50 -or $s.normal.T -ne $wa.Y + 40 -or ($s.normal.R - $s.normal.L) -ne 860) { throw "nová pozice se neuložila" } }
-      - uses: actions/upload-artifact@v7
-        with:
-          name: smoke
-          path: smoke.png
-          retention-days: 1
-      - uses: actions/upload-artifact@v7
-        if: github.ref_type != 'tag'
-        with:
-          name: Spojka-exe
-          path: build/bin/Spojka.exe
-          retention-days: 3
       - name: Release
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$env:GITHUB_REF_NAME" build/bin/Spojka.exe --title "Spojka $env:GITHUB_REF_NAME" --notes "Portable – stačí spustit Spojka.exe."
+        run: |
+          # žádné artefakty – exe jen v releasu; tag s pomlčkou (v0.2.0-rc1) = testovací pre-release i se snímkem okna
+          if ("$env:GITHUB_REF_NAME".Contains("-")) {
+            gh release create "$env:GITHUB_REF_NAME" build/bin/Spojka.exe smoke.png --prerelease --title "Spojka $env:GITHUB_REF_NAME (test)" --notes "Testovací build."
+          } else {
+            gh release create "$env:GITHUB_REF_NAME" build/bin/Spojka.exe --title "Spojka $env:GITHUB_REF_NAME" --notes-file CHANGELOG-release.md
+          }
+
+  # pojistka: v repu nesmí zůstat žádné artefakty ani cache
+  cleanup:
+    needs: [test-linux, windows]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Smazat artefakty a cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+          R: ${{ github.repository }}
+        run: |
+          for id in $(gh api "repos/$R/actions/artifacts?per_page=100" -q '.artifacts[].id'); do gh api -X DELETE "repos/$R/actions/artifacts/$id"; done
+          for id in $(gh api "repos/$R/actions/caches?per_page=100" -q '.actions_caches[].id'); do gh api -X DELETE "repos/$R/actions/caches/$id"; done
+          echo "artefakty: $(gh api "repos/$R/actions/artifacts" -q .total_count), cache: $(gh api "repos/$R/actions/caches" -q .total_count)"
