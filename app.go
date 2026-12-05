@@ -23,6 +23,8 @@ type App struct {
 	ctx     context.Context
 	eng     *engine.Engine
 	dataDir string
+	winOnce sync.Once
+	winStop chan struct{}
 	awake   func(bool)
 	plat    *platform
 	secrets *engine.FileSecrets
@@ -70,6 +72,16 @@ func (a *App) showWindow() {
 }
 
 func (a *App) DataDir() string { return a.dataDir }
+
+// domReady: okno vrátit na uloženou pozici/monitor (jinak střed hlavního) a teprve pak ukázat.
+func (a *App) domReady(ctx context.Context) {
+	a.winOnce.Do(func() {
+		restoreWindow(a.dataDir)
+		runtime.WindowShow(ctx)
+		a.winStop = make(chan struct{})
+		go trackWindow(a.dataDir, a.winStop)
+	})
+}
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
@@ -213,6 +225,7 @@ func (a *App) notify(title, body string) {
 }
 
 func (a *App) beforeClose(ctx context.Context) bool {
+	saveWindowNow(a.dataDir)
 	a.stMu.Lock()
 	quitting := a.quitting
 	a.stMu.Unlock()
@@ -247,6 +260,9 @@ func (a *App) Quit() {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	if a.winStop != nil {
+		close(a.winStop)
+	}
 	if a.edits != nil {
 		a.edits.stopAll()
 	}

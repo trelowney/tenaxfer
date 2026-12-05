@@ -54,6 +54,41 @@ jobs:
           $p.Refresh(); "okno: '$($p.MainWindowTitle)'"
           if (-not (Test-Path build/bin/Spojka-data/settings.json) -and -not (Test-Path build/bin/Spojka-data)) { throw "portable data dir nevznikl" }
           Stop-Process $p
+      - name: Okno si pamatuje pozici; chybějící monitor → hlavní
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type @"
+          using System; using System.Runtime.InteropServices;
+          public struct RECT { public int L, T, R, B; }
+          public static class W {
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+            [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int cx, int cy, uint f);
+          }
+          "@
+          $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+          $data = "build/bin/Spojka-data"
+          function Run([scriptblock]$check) {
+            $p = Start-Process build/bin/Spojka.exe -PassThru
+            $h = [IntPtr]::Zero
+            for ($i = 0; $i -lt 40 -and $h -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 500; $p.Refresh(); $h = $p.MainWindowHandle }
+            if ($h -eq [IntPtr]::Zero) { Stop-Process $p -ErrorAction SilentlyContinue; throw "okno se neukázalo" }
+            Start-Sleep 2
+            $r = New-Object RECT; [W]::GetWindowRect($h, [ref]$r) | Out-Null
+            try { & $check $r $h } finally { Stop-Process $p; $p.WaitForExit() }
+          }
+          function Put($l, $t, $w, $hh) { "{`"normal`":{`"L`":$l,`"T`":$t,`"R`":$($l+$w),`"B`":$($t+$hh)},`"max`":false}" | Set-Content "$data/window.json" -NoNewline }
+          # 1) uložená pozice na hlavním monitoru → přesně tam
+          $x = $wa.X + 30; $y = $wa.Y + 20
+          Put $x $y 840 560
+          Run { param($r) "1: $($r.L),$($r.T),$($r.R),$($r.B)"; if ([math]::Abs($r.L-$x) -gt 2 -or [math]::Abs($r.T-$y) -gt 2 -or [math]::Abs($r.R-$r.L-840) -gt 2 -or [math]::Abs($r.B-$r.T-560) -gt 2) { throw "pozice se neobnovila" } }
+          # 2) monitor, který neexistuje (x = 9000) → na střed hlavního
+          Put 9000 100 840 560
+          Run { param($r) "2: $($r.L),$($r.T),$($r.R),$($r.B)"; if ($r.L -lt $wa.Left -or $r.R -gt $wa.Right -or $r.T -lt $wa.Top -or $r.B -gt $wa.Bottom) { throw "okno není na hlavním monitoru" } }
+          # 3) uživatel okno přesune → uloží se
+          Run { param($r, $h) [W]::SetWindowPos($h, [IntPtr]::Zero, $wa.X + 50, $wa.Y + 40, 860, 580, 0x14) | Out-Null; Start-Sleep 5
+                $s = Get-Content "$data/window.json" | ConvertFrom-Json; "3: $($s.normal.L),$($s.normal.T),$($s.normal.R),$($s.normal.B)"
+                if ($s.normal.L -ne $wa.X + 50 -or $s.normal.T -ne $wa.Y + 40 -or ($s.normal.R - $s.normal.L) -ne 860) { throw "nová pozice se neuložila" } }
       - uses: actions/upload-artifact@v7
         with:
           name: smoke
