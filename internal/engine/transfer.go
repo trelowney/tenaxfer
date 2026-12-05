@@ -484,6 +484,14 @@ func (e *Engine) prepare(ctx context.Context, it *Item, srv Server) error {
 		if err != nil {
 			return err
 		}
+		e.mu.Lock()
+		adopt := it.Existing && it.Segments == nil
+		e.mu.Unlock()
+		if adopt {
+			if err := e.adoptDownload(ctx, it, srv, size, mtime); err != nil {
+				return err
+			}
+		}
 		_, perr := os.Stat(it.TempLocal())
 		partMissing := errors.Is(perr, os.ErrNotExist)
 		e.mu.Lock()
@@ -497,6 +505,7 @@ func (e *Engine) prepare(ctx context.Context, it *Item, srv Server) error {
 			}
 			it.Size, it.Mtime = size, mtime
 			it.Segments = planSegments(size, e.settings.Segments, int64(e.settings.MinSegmentMB)<<20)
+			it.Existing, it.Adopted = false, 0 // od nuly: převzatý obsah se přepíše
 			partMissing = true
 		}
 		e.mu.Unlock()
@@ -527,6 +536,14 @@ func (e *Engine) prepare(ctx context.Context, it *Item, srv Server) error {
 	}
 	size, mtime := fi.Size(), fi.ModTime().Unix()
 	e.mu.Lock()
+	adopt := it.Existing && it.Segments == nil
+	e.mu.Unlock()
+	if adopt {
+		if err := e.adoptUpload(ctx, it, srv, size, mtime); err != nil {
+			return err
+		}
+	}
+	e.mu.Lock()
 	changed := it.Segments != nil && (it.Size != size || it.Mtime != mtime)
 	fresh := it.Segments == nil || changed
 	if changed {
@@ -536,6 +553,7 @@ func (e *Engine) prepare(ctx context.Context, it *Item, srv Server) error {
 	if fresh {
 		it.Size, it.Mtime = size, mtime
 		it.Segments = planSegments(size, e.settings.Segments, int64(e.settings.MinSegmentMB)<<20)
+		it.Existing, it.Adopted = false, 0
 	}
 	done := it.DoneBytes()
 	e.mu.Unlock()
@@ -574,6 +592,13 @@ func (e *Engine) finish(ctx context.Context, it *Item, srv Server) error {
 		it.Verified = res
 		e.mu.Unlock()
 	}
+	e.mu.Lock()
+	if it.Adopted > 0 && it.Adopted == it.Size {
+		it.Note = "už byl hotový – nic se nepřenášelo"
+	} else if it.Adopted > 0 {
+		it.Note = fmt.Sprintf("navázáno na existující soubor (převzato %s)", humanBytes(it.Adopted))
+	}
+	e.mu.Unlock()
 	if it.Dir == Download {
 		// cílové jméno (přepsat / přejmenovat / přeskočit) se rozhodlo při zařazení do fronty
 		if _, err := os.Stat(it.Local); err == nil {

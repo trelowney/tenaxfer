@@ -23,17 +23,18 @@ const (
 
 // Server = uložená záložka. Heslo / passphrase NIKDY není tady, jen ve Správci pověření Windows.
 type Server struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Host      string `json:"host"`
-	Port      int    `json:"port"`
-	User      string `json:"user"`
-	Auth      string `json:"auth"`    // "password" | "key"
-	KeyPath   string `json:"keyPath"` // OpenSSH privátní klíč
-	RemoteDir string `json:"remoteDir"`
-	LocalDir  string `json:"localDir"`
-	Interface string `json:"interface"` // "" = podle nastavení, "-" = automaticky, jinak jméno rozhraní
-	IfaceDesc string `json:"ifaceDesc"` // popis adaptéru – záloha, kdyby Windows adaptér přejmenovalo
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Host      string   `json:"host"`
+	Port      int      `json:"port"`
+	User      string   `json:"user"`
+	Auth      string   `json:"auth"`    // "password" | "key"
+	KeyPath   string   `json:"keyPath"` // OpenSSH privátní klíč
+	RemoteDir string   `json:"remoteDir"`
+	LocalDir  string   `json:"localDir"`
+	Interface string   `json:"interface"`           // "" = podle nastavení, "-" = automaticky, jinak jméno rozhraní
+	IfaceDesc string   `json:"ifaceDesc"`           // popis adaptéru – záloha, kdyby Windows adaptér přejmenovalo
+	Bookmarks []string `json:"bookmarks,omitempty"` // oblíbené složky na serveru
 }
 
 type Segment struct {
@@ -59,7 +60,12 @@ type Item struct {
 	Attempts     int       `json:"attempts"`
 	Restarts     int       `json:"restarts"` // kolikrát se začalo od nuly (hash nesedí / zdroj se změnil)
 	Hash         string    `json:"hash,omitempty"`
-	Verified     string    `json:"verified,omitempty"` // "ok" | "skipped" | ""
+	Verified     string    `json:"verified,omitempty"` // "ok" (SHA-256) | "md5" | "sample" (vzorky dat) | "skipped" | ""
+	Existing     bool      `json:"existing,omitempty"` // cíl už existoval → navázat / ověřit místo stažení od nuly
+	Adopted      int64     `json:"adopted,omitempty"`  // kolik bajtů se převzalo z existujícího souboru
+	Outages      int       `json:"outages,omitempty"`  // kolikrát spojení vypadlo
+	DownMs       int64     `json:"downMs,omitempty"`   // jak dlouho celkem nic neteklo (ms)
+	Now          bool      `json:"now,omitempty"`      // „Spustit hned“ – mimo pořadí a limit souborů naráz
 	OpenWhenDone bool      `json:"openWhenDone,omitempty"`
 	Edit         bool      `json:"edit,omitempty"` // otevřeno v editoru: po dokončení hlídat změny a nahrávat zpět
 	Created      time.Time `json:"created"`
@@ -90,7 +96,7 @@ type Settings struct {
 	RetryMaxDelaySec  int    `json:"retryMaxDelaySec"`  // strop prodlevy mezi pokusy (1,2,4,8… s)
 	Verify            bool   `json:"verify"`            // sha256 po dokončení
 	AutoResume        bool   `json:"autoResume"`        // po spuštění pokračovat v rozdělaných
-	Conflict          string `json:"conflict"`          // "rename" | "overwrite" | "skip"
+	Conflict          string `json:"conflict"`          // "resume" (navázat/ověřit) | "rename" | "overwrite" | "skip"
 	MaxRetries        int    `json:"maxRetries"`        // 0 = nekonečně
 	DownloadDir       string `json:"downloadDir"`
 	LimitDownKB       int    `json:"limitDownKB"` // KB/s, 0 = neomezeno (celkem za všechny přenosy)
@@ -107,11 +113,12 @@ type Settings struct {
 	ScheduleOn bool        `json:"scheduleOn"`
 	Schedule   []SchedRule `json:"schedule"`
 
-	FallbackIface     string `json:"fallbackIface"` // záložní rozhraní, když hlavní (Interface) nejde
-	FallbackIfaceDesc string `json:"fallbackIfaceDesc"`
-	FallbackAfterSec  int    `json:"fallbackAfterSec"`
-	Interface         string `json:"interface"` // "" = automaticky (podle Windows), jinak jméno rozhraní
-	InterfaceDesc     string `json:"interfaceDesc"`
+	FallbackIface     string   `json:"fallbackIface"` // záložní rozhraní, když hlavní (Interface) nejde
+	FallbackIfaceDesc string   `json:"fallbackIfaceDesc"`
+	FallbackAfterSec  int      `json:"fallbackAfterSec"`
+	LocalBookmarks    []string `json:"localBookmarks,omitempty"` // oblíbené složky v počítači
+	Interface         string   `json:"interface"`                // "" = automaticky (podle Windows), jinak jméno rozhraní
+	InterfaceDesc     string   `json:"interfaceDesc"`
 }
 
 func DefaultSettings() Settings {
@@ -119,7 +126,7 @@ func DefaultSettings() Settings {
 		Notify: true, CloseToTray: true,
 		DataLimitPeriod: "month", DataLimitAction: "warn", FallbackAfterSec: 120,
 		StallTimeoutSec: 30, KeepaliveSec: 5, KeepaliveWaitSec: 15, ConnectTimeoutSec: 15, RetryMaxDelaySec: 10,
-		Verify: true, AutoResume: true, Conflict: "rename"}
+		Verify: true, AutoResume: true, Conflict: "resume"}
 }
 
 func (s *Settings) normalize() {
@@ -158,7 +165,7 @@ func (s *Settings) normalize() {
 		s.DataLimitAction = "warn"
 	}
 	switch s.Conflict {
-	case "rename", "overwrite", "skip":
+	case "resume", "rename", "overwrite", "skip":
 	default:
 		s.Conflict = d.Conflict
 	}

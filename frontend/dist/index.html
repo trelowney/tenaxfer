@@ -19,6 +19,7 @@
     <button id="srvConnect">Připojit</button>
     <span id="connState" class="conn"><span class="dot"></span><span class="txt">nepřipojeno</span></span>
     <span class="grow"></span>
+    <label class="chk" title="Obarvit soubory podle toho, jestli jsou v obou panelech stejné"><input type="checkbox" id="cmpToggle"> porovnat panely</label>
     <span id="badges"></span>
     <button class="chip" id="usageChip" title="Přenesená data (mobilní tarif)"></button>
     <button class="ghost" id="openSettings">Nastavení</button>
@@ -28,7 +29,8 @@
     <section class="pane" id="pL" data-side="L">
       <div class="pane-head">
         <span class="pane-title">Tento počítač</span>
-        <select class="places" title="Rychlý přechod"></select>
+        <select class="places" title="Disky, oblíbené a nedávné složky"></select>
+        <button class="icon fav" title="Přidat / odebrat složku z oblíbených">☆</button>
         <button class="icon up" title="O úroveň výš (Backspace)">↑</button>
         <button class="icon refresh" title="Obnovit (F5)">⟳</button>
         <input class="path" type="text" spellcheck="false" title="Cesta – napiš a Enter">
@@ -55,6 +57,8 @@
     <section class="pane" id="pR" data-side="R">
       <div class="pane-head">
         <span class="pane-title">Server</span>
+        <select class="places" title="Oblíbené a nedávné složky na serveru"></select>
+        <button class="icon fav" title="Přidat / odebrat složku z oblíbených">☆</button>
         <button class="icon up" title="O úroveň výš (Backspace)">↑</button>
         <button class="icon refresh" title="Obnovit (F5)">⟳</button>
         <input class="path" type="text" spellcheck="false" title="Cesta – napiš a Enter">
@@ -90,6 +94,8 @@
         <button class="tab" data-tab="error" role="tab">Chyby <span class="n"></span></button>
         <button class="tab" data-tab="edits" role="tab">Úpravy <span class="n"></span></button>
       </div>
+      <input type="search" id="qSearch" class="qsearch" placeholder="Hledat ve frontě" spellcheck="false">
+      <canvas id="speedGraph" width="200" height="28" title="Rychlost za posledních 5 minut (červeně = výpadek spojení)"></canvas>
       <span id="trSummary" class="muted"></span>
       <span class="grow"></span>
       <div class="tr-ctl">

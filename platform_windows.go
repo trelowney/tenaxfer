@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -17,6 +18,7 @@ import (
 
 	toast "git.sr.ht/~jackmordaunt/go-toast/v2"
 	"github.com/energye/systray"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"golang.org/x/sys/windows"
 
 	"spojka/internal/engine"
@@ -207,14 +209,18 @@ func notifyOS(dataDir, title, body string) {
 // ---- ikona v liště ----
 
 type platform struct {
-	a       *App
-	ready   atomic.Bool
-	lastTip time.Time
-	mu      sync.Mutex
+	a         *App
+	ready     atomic.Bool
+	lastTip   time.Time
+	lastTitle string
+	mu        sync.Mutex
+	tb        chan tbState
+	pending   []engine.ItemView
+	timerOn   bool
 }
 
 func newPlatform(a *App) *platform {
-	p := &platform{a: a}
+	p := &platform{a: a, tb: newTaskbar()}
 	go func() {
 		goruntime.LockOSThread()
 		systray.Run(p.onReady, nil)
@@ -245,32 +251,91 @@ func (p *platform) onReady() {
 func (p *platform) hasTray() bool { return p.ready.Load() }
 
 func (p *platform) tooltip(v []engine.ItemView) {
-	if !p.ready.Load() {
-		return
-	}
 	p.mu.Lock()
-	if time.Since(p.lastTip) < time.Second {
+	if wait := time.Second - time.Since(p.lastTip); wait > 0 {
+		// max 1× za sekundu, ale poslední stav (třeba „vše hotovo“) se nesmí ztratit
+		p.pending = v
+		if !p.timerOn {
+			p.timerOn = true
+			time.AfterFunc(wait, func() {
+				p.mu.Lock()
+				last := p.pending
+				p.pending, p.timerOn = nil, false
+				p.mu.Unlock()
+				if last != nil {
+					p.tooltip(last)
+				}
+			})
+		}
 		p.mu.Unlock()
 		return
 	}
 	p.lastTip = time.Now()
 	p.mu.Unlock()
-	run, wait := 0, 0
+	run, wait, retry := 0, 0, 0
 	var speed float64
+	var done, total int64
 	for _, it := range v {
 		switch it.Status {
 		case engine.StRunning, engine.StRetrying, engine.StVerifying:
 			run++
 			speed += it.Speed
+			if it.Status == engine.StRetrying {
+				retry++
+			}
 		case engine.StQueued:
 			wait++
 		}
+		if it.Status != engine.StDone && it.Status != engine.StError && it.Status != engine.StPaused {
+			done += it.Done
+			total += it.Size
+		}
 	}
-	tip := "Spojka – nic se nepřenáší"
+	mbs := strings.Replace(fmt.Sprintf("%.1f", speed/(1<<20)), ".", ",", 1)
+	tip, title := "Spojka – nic se nepřenáší", "Spojka"
+	st := tbState{state: tbpfNoProgress}
 	if run+wait > 0 {
-		tip = fmt.Sprintf("Spojka – běží %d, čeká %d, %.1f MB/s", run, wait, speed/(1<<20))
+		tip = fmt.Sprintf("Spojka – běží %d, čeká %d, %s MB/s", run, wait, mbs)
+		if total > 0 {
+			pct := done * 100 / total
+			title = fmt.Sprintf("Spojka – %d %% · %s MB/s", pct, mbs)
+			if speed > 0 {
+				title += " · zbývá " + humanDur(float64(total-done)/speed)
+			}
+			if retry > 0 && retry == run {
+				title = fmt.Sprintf("Spojka – %d %% · navazuji spojení", pct)
+			}
+			st = tbState{state: tbpfNormal, done: uint64(done), total: uint64(total)}
+			if retry > 0 && retry == run {
+				st.state = tbpfPaused
+			}
+		}
 	}
-	systray.SetTooltip(tip)
+	if p.tb != nil {
+		select {
+		case p.tb <- st:
+		default:
+		}
+	}
+	if title != p.lastTitle && p.a.ctx != nil {
+		p.lastTitle = title
+		runtime.WindowSetTitle(p.a.ctx, title)
+	}
+	if p.ready.Load() {
+		systray.SetTooltip(tip)
+	}
+}
+
+func humanDur(s float64) string {
+	n := int(s + 0.5)
+	switch {
+	case n < 60:
+		return fmt.Sprintf("%d s", n)
+	case n < 3600:
+		return fmt.Sprintf("%d min", (n+30)/60)
+	default:
+		return fmt.Sprintf("%d h %d min", n/3600, (n%3600)/60)
+	}
 }
 
 func (p *platform) close() {

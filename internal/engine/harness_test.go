@@ -2,6 +2,7 @@ package engine
 
 import (
 	"crypto/ed25519"
+	"crypto/md5"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
@@ -24,6 +25,9 @@ import (
 type testServer struct {
 	ln   net.Listener
 	addr string
+	// hashCmds: které hash příkazy "server" umí (nil = jen sha256sum, prázdná mapa = žádný)
+	hashCmds map[string]bool
+	execs    atomic.Int32
 }
 
 func startServer(t *testing.T, user, pass string) *testServer {
@@ -102,10 +106,23 @@ func (s *testServer) handle(nc net.Conn, cfg *ssh.ServerConfig) {
 					cmd := string(r.Payload[4 : 4+n])
 					// jen `sha256sum -- '<cesta>'` (to klient posílá); hash spočítá test sám → funguje i na Windows
 					code := uint32(127)
-					if q, ok := strings.CutPrefix(cmd, "sha256sum -- "); ok && len(q) >= 2 {
+					s.execs.Add(1)
+					allowed := s.hashCmds
+					if allowed == nil {
+						allowed = map[string]bool{"sha256sum": true}
+					}
+					for _, name := range []string{"sha256sum", "md5sum"} {
+						q, ok := strings.CutPrefix(cmd, name+" -- ")
+						if !ok || !allowed[name] || len(q) < 2 {
+							continue
+						}
 						p := strings.ReplaceAll(q[1:len(q)-1], `'\''`, "'")
 						if b, err := os.ReadFile(p); err == nil {
-							fmt.Fprintf(ch, "%x  %s\n", sha256.Sum256(b), p)
+							if name == "md5sum" {
+								fmt.Fprintf(ch, "%x  %s\n", md5.Sum(b), p)
+							} else {
+								fmt.Fprintf(ch, "%x  %s\n", sha256.Sum256(b), p)
+							}
 							code = 0
 						} else {
 							code = 1

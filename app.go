@@ -505,20 +505,13 @@ func (a *App) ShowInFolder(p string) { showInFolder(p) }
 
 // ---------- přenosy ----------
 
-func (a *App) Download(id string, paths []string, localDir string) (engine.EnqueueResult, error) {
+// Download: force=false → když se to nevejde na disk / do datového limitu, vrátí Confirm a UI se zeptá.
+// Soubory, které v cíli už jsou, se ověří / navážou (Nastavení → Soubor už existuje).
+func (a *App) Download(id string, paths []string, localDir string, force bool) (engine.EnqueueResult, error) {
 	if localDir == "" {
 		localDir = a.LocalStart()
 	}
-	r, err := a.eng.EnqueueDownload(id, paths, localDir, false)
-	return r, wrap(err)
-}
-
-func (a *App) DownloadTo(id string, paths []string) (engine.EnqueueResult, error) {
-	dir, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{Title: "Stáhnout do…", DefaultDirectory: a.LocalStart()})
-	if err != nil || dir == "" {
-		return engine.EnqueueResult{}, err
-	}
-	r, err := a.eng.EnqueueDownload(id, paths, dir, false)
+	r, err := a.eng.EnqueueDownloadChecked(id, paths, localDir, false, force)
 	return r, wrap(err)
 }
 
@@ -538,18 +531,29 @@ func (a *App) OpenRemote(id, p string) (engine.EnqueueResult, error) {
 	return r, wrap(err)
 }
 
-func (a *App) UploadFiles(id, remoteDir string) (engine.EnqueueResult, error) {
-	files, err := runtime.OpenMultipleFilesDialog(a.ctx, runtime.OpenDialogOptions{Title: "Nahrát soubory"})
-	if err != nil || len(files) == 0 {
-		return engine.EnqueueResult{}, err
-	}
-	r, err := a.eng.EnqueueUpload(id, files, remoteDir)
+func (a *App) PickFiles(title string) []string {
+	files, _ := runtime.OpenMultipleFilesDialog(a.ctx, runtime.OpenDialogOptions{Title: title, DefaultDirectory: a.LocalStart()})
+	return files
+}
+
+func (a *App) UploadPaths(id, remoteDir string, paths []string, force bool) (engine.EnqueueResult, error) {
+	r, err := a.eng.EnqueueUploadChecked(id, paths, remoteDir, force)
 	return r, wrap(err)
 }
 
-func (a *App) UploadPaths(id, remoteDir string, paths []string) (engine.EnqueueResult, error) {
-	r, err := a.eng.EnqueueUpload(id, paths, remoteDir)
-	return r, wrap(err)
+func (a *App) StartNow(ids []string) { a.eng.StartNow(ids) }
+func (a *App) Redo(ids []string)     { a.eng.Redo(ids) }
+
+// SetBookmarks: oblíbené složky na serveru (ukládají se k serveru do servers.json).
+func (a *App) SetBookmarks(id string, list []string) error {
+	for _, s := range a.eng.Servers() {
+		if s.ID == id {
+			s.Bookmarks = list
+			_, err := a.eng.SaveServer(s, nil)
+			return wrap(err)
+		}
+	}
+	return errors.New("server nenalezen")
 }
 
 func (a *App) Queue() []engine.ItemView                               { return a.eng.Snapshot() }

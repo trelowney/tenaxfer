@@ -239,3 +239,16 @@ td.c-date { color: var(--muted); font-size: 12.5px; }
 /* úzký panel: méně častá tlačítka jen v kontextovém menu (pravé tlačítko) */
 @container (max-width: 620px) { .pane-actions [data-act=sync] { display: none; } }
 @container (max-width: 520px) { .pane-actions [data-act=downloadTo] { display: none; } .pane-head .chk { display: none; } }
+
+/* porovnání panelů */
+.list tr.cmp-only td.c-name { box-shadow: inset 3px 0 0 var(--accent); }
+.list tr.cmp-only td { background: color-mix(in srgb, var(--accent-soft) 55%, transparent); }
+.list tr.cmp-diff td { background: var(--warn-soft); }
+.list tr.cmp-diff td.c-size { color: var(--warn); font-weight: 600; }
+.list tr.cmp-same td { color: var(--muted); }
+.cmp-legend span { margin-right: 10px; white-space: nowrap; }
+.cmp-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+.pane-head .fav.on { color: var(--warn); }
+.qsearch { width: 150px; padding: 3px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+#speedGraph { width: 200px; height: 28px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+@media (max-width: 1250px) { #speedGraph { width: 120px; } }

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -15,65 +16,127 @@ import (
 
 var errRestart = errors.New("restart")
 
-var hexRe = regexp.MustCompile(`^[0-9a-fA-F]{64}`)
+var (
+	hex64 = regexp.MustCompile(`[0-9a-fA-F]{64}`)
+	hex32 = regexp.MustCompile(`\b[0-9a-fA-F]{32}\b`)
+)
 
 func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-func hashLocal(ctx context.Context, p string) (string, error) {
+type localHashes struct{ sha, md5 string }
+
+// hashLocal: SHA-256 i MD5 jedním čtením (MD5 jen pro servery, které SHA-256 neumí).
+func hashLocal(ctx context.Context, p string) (localHashes, error) {
 	f, err := os.Open(p)
 	if err != nil {
-		return "", err
+		return localHashes{}, err
 	}
 	defer f.Close()
-	h := sha256.New()
+	hs, hm := sha256.New(), md5.New()
+	w := io.MultiWriter(hs, hm)
 	buf := make([]byte, 4<<20)
 	for {
 		if ctx.Err() != nil {
-			return "", ctx.Err()
+			return localHashes{}, ctx.Err()
 		}
 		n, err := f.Read(buf)
-		h.Write(buf[:n])
+		w.Write(buf[:n])
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return "", err
+			return localHashes{}, err
 		}
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return localHashes{hex.EncodeToString(hs.Sum(nil)), hex.EncodeToString(hm.Sum(nil))}, nil
 }
 
-// verify porovná sha256 lokálního a vzdáleného souboru. Vzdálený hash přes `sha256sum` (exec),
-// server bez shellu (jen sftp) → "skipped" (není chyba). Nesoulad → 1x znovu od nuly, pak chyba.
+// Příkazy pro hash na serveru, v pořadí. Linux: sha256sum; macOS/BSD: shasum / sha256;
+// cokoli s OpenSSL; nakonec MD5. Server bez shellu (jen SFTP) → vzorky dat.
+type hashCmd struct {
+	kind string // "sha256" | "md5"
+	cmd  func(q string) string
+	last bool // hash je na konci výstupu (openssl: "SHA2-256(cesta)= hash")
+}
+
+var hashCmds = []hashCmd{
+	{"sha256", func(q string) string { return "sha256sum -- " + q }, false},
+	{"sha256", func(q string) string { return "shasum -a 256 -- " + q }, false},
+	{"sha256", func(q string) string { return "sha256 -q -- " + q }, false},
+	{"sha256", func(q string) string { return "openssl dgst -sha256 " + q }, true},
+	{"md5", func(q string) string { return "md5sum -- " + q }, false},
+	{"md5", func(q string) string { return "md5 -q -- " + q }, false},
+}
+
+func parseHash(out string, kind string, last bool) string {
+	re := hex64
+	if kind == "md5" {
+		re = hex32
+	}
+	m := re.FindAllString(strings.TrimSpace(out), -1)
+	if len(m) == 0 {
+		return ""
+	}
+	if last {
+		return strings.ToLower(m[len(m)-1])
+	}
+	return strings.ToLower(m[0])
+}
+
+// remoteHash: zkusí příkazy (nejdřív ten, který na tomhle serveru fungoval minule).
+// Vrací ("", "", nil), když server hash neumí vůbec.
+func (e *Engine) remoteHash(ctx context.Context, it *Item, srv Server, p string) (kind, sum string, err error) {
+	e.mu.Lock()
+	first, known := e.hashIdx[srv.ID]
+	e.mu.Unlock()
+	order := make([]int, 0, len(hashCmds))
+	if known {
+		order = append(order, first)
+	}
+	for i := range hashCmds {
+		if !known || i != first {
+			order = append(order, i)
+		}
+	}
+	limit := 2*time.Minute + time.Duration(it.Size/(50<<20))*time.Second
+	for _, i := range order {
+		hc := hashCmds[i]
+		var out string
+		var xerr error
+		err := e.withConnT(ctx, srv, limit, func(c *Conn) error {
+			out, xerr = c.Exec(hc.cmd(shQuote(p)))
+			if c.Dead() {
+				return fmt.Errorf("spojení přerušeno při kontrole: %w", xerr)
+			}
+			return nil
+		})
+		if err != nil {
+			return "", "", err
+		}
+		if h := parseHash(out, hc.kind, hc.last); xerr == nil && h != "" {
+			e.mu.Lock()
+			e.hashIdx[srv.ID] = i
+			e.mu.Unlock()
+			return hc.kind, h, nil
+		}
+	}
+	return "", "", nil
+}
+
+// verify: porovná přenesený soubor se zdrojem. Výsledek "ok" (SHA-256), "md5", "sample" (server
+// hash neumí → porovnány vzorky dat), nesoulad → 1× znovu od nuly, pak chyba.
 func (e *Engine) verify(ctx context.Context, it *Item, srv Server) (string, error) {
 	localPath, remotePath := it.TempLocal(), it.Remote
 	if it.Dir == Upload {
 		localPath, remotePath = it.Local, it.TempRemote()
 	}
 	type res struct {
-		h   string
+		h   localHashes
 		err error
 	}
 	lc := make(chan res, 1)
 	go func() { h, err := hashLocal(ctx, localPath); lc <- res{h, err} }()
-
-	var remote string
-	unsupported := false
-	// hash na serveru trvá podle velikosti; limit velkoryse (min 50 MB/s)
-	limit := 2*time.Minute + time.Duration(it.Size/(50<<20))*time.Second
-	err := e.withConnT(ctx, srv, limit, func(c *Conn) error {
-		out, err := c.Exec("sha256sum -- " + shQuote(remotePath))
-		if c.Dead() {
-			return fmt.Errorf("spojení přerušeno při kontrole: %w", err)
-		}
-		m := hexRe.FindString(strings.TrimSpace(out))
-		if err != nil || m == "" {
-			unsupported = true
-			return nil
-		}
-		remote = strings.ToLower(m)
-		return nil
-	})
+	kind, remote, err := e.remoteHash(ctx, it, srv, remotePath)
 	l := <-lc
 	if err != nil {
 		return "", err
@@ -82,24 +145,42 @@ func (e *Engine) verify(ctx context.Context, it *Item, srv Server) (string, erro
 		return "", fatal(fmt.Errorf("hash lokálního souboru: %w", l.err))
 	}
 	e.mu.Lock()
-	it.Hash = l.h
+	it.Hash = l.h.sha
 	e.mu.Unlock()
-	if unsupported {
-		logf("%s: kontrola SHA-256 přeskočena (server neumí sha256sum)", it.Remote)
-		return "skipped", nil
+	var local, label string
+	switch kind {
+	case "sha256":
+		local, label = l.h.sha, "ok"
+	case "md5":
+		local, label = l.h.md5, "md5"
+	default:
+		// server hash neumí → aspoň velikost + vzorky dat (začátek, střed, konec)
+		ok, err := e.samplesMatch(ctx, srv, localPath, remotePath, it.Size, true)
+		if err != nil {
+			return "", err
+		}
+		if fi, err := os.Stat(localPath); err != nil || fi.Size() != it.Size {
+			ok = false
+		}
+		if ok {
+			logf("%s: server neumí hash – velikost a vzorky dat sedí", it.Remote)
+			return "sample", nil
+		}
+		local, remote, label = "vzorky", "jiné", "sample"
 	}
-	if remote == l.h {
-		logf("%s: SHA-256 sedí (%s…)", it.Remote, l.h[:16])
-		return "ok", nil
+	if local == remote {
+		logf("%s: %s sedí (%s…)", it.Remote, strings.ToUpper(map[string]string{"ok": "sha-256", "md5": "md5"}[label]), local[:16])
+		return label, nil
 	}
-	logf("%s: SHA-256 NESEDÍ – lokálně %s, server %s", it.Remote, l.h, remote)
+	logf("%s: kontrola NESEDÍ (%s) – lokálně %s, server %s", it.Remote, label, local, remote)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if it.Restarts < 1 {
 		it.Restarts++
-		it.Note = "kontrolní součet nesouhlasil – přenáším znovu od začátku"
+		it.Note = "kontrola nesouhlasila – přenáším znovu od začátku"
 		it.Segments = nil
+		it.Existing, it.Adopted = false, 0
 		return "", errRestart
 	}
-	return "", fatal(fmt.Errorf("kontrolní součet nesouhlasí ani po novém přenosu (lokálně %s…, server %s…)", l.h[:12], remote[:12]))
+	return "", fatal(fmt.Errorf("kontrola nesouhlasí ani po novém přenosu (%s)", label))
 }
