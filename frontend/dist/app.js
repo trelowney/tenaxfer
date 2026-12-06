@@ -178,8 +178,9 @@ class Pane {
     });
   }
 
-  async load(dir, keepSel = false) {
-    if (!this.ready) return this.render();
+  // load: vrací true, když se složka načetla. quiet = bez hlášky (zkouší se, jestli existuje).
+  async load(dir, keepSel = false, quiet = false) {
+    if (!this.ready) { this.render(); return false; }
     try {
       const list = this.local ? await A().ListLocal(dir) : await A().ListDir(st.cur, dir);
       const same = dir === this.dir;
@@ -194,10 +195,24 @@ class Pane {
       this.render();
       if (st.compare) other(this).render();
       if (this.local && dir) rememberLocal(dir);
+      if (!this.local && dir && st.cur) rememberRemote(st.cur, dir);
+      return true;
     } catch (e) {
-      fail(e);
+      if (!quiet) fail(e);
       $(".path", this.el).value = this.dir;
+      return false;
     }
+  }
+  // loadNearest: naposledy otevřená složka už nemusí existovat → zkouší nadřazené, dokud
+  // se nějaká neotevře; nakonec náhradní (domovská / start). Vrací true, když se něco otevřelo.
+  async loadNearest(dir, fallback) {
+    for (let d = dir, i = 0; d && i < 64; i++) {
+      if (await this.load(d, false, true)) return true;
+      const p = this.local ? await A().LocalParent(d).catch(() => "") : rparent(d);
+      if (!p || p === d) break;
+      d = p;
+    }
+    return fallback ? this.load(fallback) : false;
   }
   get root() { return this.local && this.dir === ""; } // „Tento počítač“: disky a známé složky
   async up() {
@@ -544,6 +559,10 @@ function setFocus(f) {
 }
 
 let saveLocalT;
+// poslední složka na serveru – zvlášť pro každý server
+const remoteKey = (id) => "spojka.remoteDir." + id;
+let saveRemoteT;
+function rememberRemote(id, dir) { clearTimeout(saveRemoteT); saveRemoteT = setTimeout(() => localStorage.setItem(remoteKey(id), dir), 300); }
 function rememberLocal(dir) { clearTimeout(saveLocalT); saveLocalT = setTimeout(() => localStorage.setItem("spojka.localDir", dir), 300); }
 
 /* ---------- akce přenosů ---------- */
@@ -715,7 +734,9 @@ async function connect() {
     updateConn();
     const s = st.servers.find((x) => x.id === id);
     panes.R.dir = "";
-    await panes.R.load(s?.remoteDir || r.home || "/");
+    // naposledy otevřená složka; neexistuje-li, nejbližší nadřazená; jinak start ze serveru / domovská
+    const last = localStorage.getItem(remoteKey(id)) || s?.remoteDir || r.home || "/";
+    await panes.R.loadNearest(last, r.home || "/");
     if (s?.localDir) panes.L.load(s.localDir);
   } catch (e) {
     st.connected = false;
@@ -1003,41 +1024,18 @@ function avgTotal() {
   const p = speedPts.filter((x) => x.act);
   return p.length ? p.reduce((a, x) => a + x.v, 0) / p.length : 0;
 }
-// Lišta fronty: VŽDY jeden řádek a nic useknutého. Když se nevejde, po stupních l1…l8
-// celé části vynechá / zkrátí (méně důležité dřív) – viz style.css.
-const HEAD_LV = 8;
-function fitHead() {
-  const h = $(".tr-head");
-  for (let i = 0; i <= HEAD_LV; i++) {
-    for (let k = 1; k <= HEAD_LV; k++) h.classList.toggle("l" + k, k <= i);
-    if (h.scrollWidth <= h.clientWidth + 1) return;
-  }
-}
-window.addEventListener("resize", fitHead);
-
-// Nejmenší šířka okna, při které se lišta fronty i v nejzhuštěnějším stupni vejde na jeden
-// řádek – měří se ve skutečném WebView2 (písmo, DPI) a nastaví oknu jako minimum.
-function headMinWidth() {
-  const h = $(".tr-head");
-  for (let k = 1; k <= HEAD_LV; k++) h.classList.add("l" + k);
-  const cs = getComputedStyle(h);
-  const gap = parseFloat(cs.columnGap) || 6;
-  const kids = [...h.children].filter((c) => getComputedStyle(c).display !== "none");
-  let w = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight) + gap * (kids.length - 1);
-  for (const c of kids) if (!c.classList.contains("grow")) w += c.getBoundingClientRect().width;
-  const extra = innerWidth - h.clientWidth; // okraje kolem lišty
-  fitHead();
-  return Math.ceil(w + extra) + 24; // rezerva na delší počty v záložkách
-}
-async function ensureMinWidth() {
-  try {
-    await document.fonts.ready;
-    const need = headMinWidth();
-    const s = await window.runtime.WindowGetSize();
-    const frame = Math.max(0, s.w - innerWidth);
-    window.runtime.WindowSetMinSize(need + frame, 520);
-    if (innerWidth < need && !(await window.runtime.WindowIsMaximised())) window.runtime.WindowSetSize(need + frame, s.h);
-  } catch (e) { console.warn("min šířka", e); }
+// Lišta fronty se zalamuje jen podle šířky okna: souhrn a záložky dostanou pevnou šířku
+// podle nejdelšího možného textu, takže změna počtů/rychlosti lištu nikdy nepřehodí.
+async function fixHeadWidths() {
+  try { await document.fonts.ready; } catch {}
+  const sum = $("#trSummary"), tabs = $(".tr-head .tabs");
+  const keepS = sum.textContent, ns = $$(".tab .n", tabs), keepN = ns.map((n) => n.textContent);
+  sum.style.width = tabs.style.width = "";
+  sum.textContent = "běží 12, čeká 999 · teď 99,9 MB/s · průměr 99,9 MB/s · zbývá celkem 99 h 59 min";
+  ns.forEach((n) => (n.textContent = "(999)"));
+  sum.style.width = Math.ceil(sum.scrollWidth) + 2 + "px";
+  tabs.style.width = Math.ceil(tabs.getBoundingClientRect().width) + 1 + "px";
+  sum.textContent = keepS; ns.forEach((n, i) => (n.textContent = keepN[i]));
 }
 
 function summary() {
@@ -1049,14 +1047,10 @@ function summary() {
   }
   const avg = avgTotal();
   const el = $("#trSummary");
-  if (!act && !waiting) { el.textContent = ""; fitHead(); return; }
-  const left$ = avg > 0 ? dur(left / avg) : "";
-  el.innerHTML = `<span class="s-run">běží ${act}</span>` +
-    (waiting ? `<span class="s-wait">, čeká ${waiting}</span>` : "") +
-    `<span class="s-now"> · teď ${bytes(speed)}/s</span>` +
-    (avg > 0 ? `<span class="s-avg"> · průměr ${bytes(avg)}/s</span><span class="s-left"> · zbývá ${left$}</span>` : "");
-  el.title = el.textContent + `\nZbývá přenést ${bytes(left)} (fronta bez zastavených)\nZbývající čas je podle průměrné rychlosti za posledních 5 minut, včetně výpadků.`;
-  fitHead();
+  if (!act && !waiting) { el.textContent = ""; return; }
+  el.textContent = `běží ${act}${waiting ? `, čeká ${waiting}` : ""} · teď ${bytes(speed)}/s` +
+    (avg > 0 ? ` · průměr ${bytes(avg)}/s · zbývá celkem ${dur(left / avg)}` : "");
+  el.title = `Zbývá přenést ${bytes(left)} (fronta bez zastavených)\nZbývající čas je podle průměrné rychlosti za posledních 5 minut, včetně výpadků.`;
 }
 
 const toggleGroup = (row) => { st.expanded.has(row.gid) ? st.expanded.delete(row.gid) : st.expanded.add(row.gid); renderQueue(); };
@@ -1564,7 +1558,7 @@ async function boot() {
   $("#cmpToggle").checked = st.compare;
   $("#cmpToggle").onchange = (e) => { st.compare = e.target.checked; localStorage.setItem("spojka.compare", st.compare ? "1" : "0"); panes.L.render(); panes.R.render(); };
   const saved = localStorage.getItem("spojka.localDir");
-  if (saved) await panes.L.load(saved);
+  if (saved) await panes.L.loadNearest(saved);
   if (!panes.L.dir) await panes.L.load(await A().LocalStart());
   setFocus("R");
   await loadServers();
@@ -1573,7 +1567,7 @@ async function boot() {
   st.edits = (await A().Edits()) || [];
   renderQueue();
   refreshStatus();
-  ensureMinWidth();
+  fixHeadWidths();
   await unlockIfNeeded();
   if (st.cur) connect();
 }

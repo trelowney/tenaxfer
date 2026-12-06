@@ -21,7 +21,7 @@ func main() {
 		Title:     "Spojka",
 		Width:     1200,
 		Height:    800,
-		MinWidth:  1040, // + frontend si po startu změří přesné minimum (lišta fronty na 1 řádek)
+		MinWidth:  820,
 		MinHeight: 520,
 		AssetServer: &assetserver.Options{
 			Assets: assets,

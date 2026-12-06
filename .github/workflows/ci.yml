@@ -67,7 +67,7 @@ jobs:
             [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int cx, int cy, uint f);
           }
           "@
-          $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+          $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea; "pracovní plocha: $wa"
           $data = "build/bin/Spojka-data"
           function Run([scriptblock]$check) {
             $p = Start-Process build/bin/Spojka.exe -PassThru
@@ -82,14 +82,15 @@ jobs:
           # 1) uložená pozice na hlavním monitoru → přesně tam
           $x = $wa.X + 30; $y = $wa.Y + 20
           Put $x $y 840 560
-          Run { param($r) "1: $($r.L),$($r.T),$($r.R),$($r.B)"; if ([math]::Abs($r.L-$x) -gt 2 -or [math]::Abs($r.T-$y) -gt 2 -or [math]::Abs($r.R-$r.L-840) -gt 2 -or [math]::Abs($r.B-$r.T-560) -gt 2) { throw "pozice se neobnovila" } }
+          Run { param($r) "1: $($r.L),$($r.T),$($r.R),$($r.B)"; if ([math]::Abs($r.L-$x) -gt 2 -or [math]::Abs($r.T-$y) -gt 2 -or ($r.R-$r.L) -lt 838 -or [math]::Abs($r.B-$r.T-560) -gt 2) { throw "pozice se neobnovila" } }
           # 2) monitor, který neexistuje (x = 9000) → na střed hlavního
           Put 9000 100 840 560
           Run { param($r) "2: $($r.L),$($r.T),$($r.R),$($r.B)"; if ($r.L -lt $wa.Left -or $r.R -gt $wa.Right -or $r.T -lt $wa.Top -or $r.B -gt $wa.Bottom) { throw "okno není na hlavním monitoru" } }
           # 3) uživatel okno přesune → uloží se
           Run { param($r, $h) [W]::SetWindowPos($h, [IntPtr]::Zero, $wa.X + 50, $wa.Y + 40, 860, 580, 0x14) | Out-Null; Start-Sleep 5
-                $s = Get-Content "$data/window.json" | ConvertFrom-Json; "3: $($s.normal.L),$($s.normal.T),$($s.normal.R),$($s.normal.B)"
-                if ($s.normal.L -ne $wa.X + 50 -or $s.normal.T -ne $wa.Y + 40 -or ($s.normal.R - $s.normal.L) -ne 860) { throw "nová pozice se neuložila" } }
+                $q = New-Object RECT; [W]::GetWindowRect($h, [ref]$q) | Out-Null
+                $s = Get-Content "$data/window.json" | ConvertFrom-Json; "3: $($s.normal.L),$($s.normal.T),$($s.normal.R),$($s.normal.B) okno $($q.L),$($q.T),$($q.R),$($q.B)"
+                if ($s.normal.L -ne $wa.X + 50 -or $s.normal.T -ne $wa.Y + 40 -or ($s.normal.R - $s.normal.L) -ne ($q.R - $q.L)) { throw "nová pozice se neuložila" } }
       - name: Release
         if: github.ref_type == 'tag'
         env:

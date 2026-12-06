@@ -1,8 +1,8 @@
 Portable – stačí spustit `Spojka.exe`, data se ukládají do složky `Spojka-data` vedle něj. Aktualizace: aplikaci ukonči (tray → Ukončit) a nový `Spojka.exe` dej na místo starého – fronta, servery i nastavení zůstanou.
 
-**Opravy ve v0.2.4**
-- Lišta fronty (Fronta / Hotové / Chyby, souhrn, ovládání) je vždy na jednom řádku – dřív se rozpadla na dva, když se při zastavené frontě něco spustilo a objevil se souhrn. Když se nevejde, celé méně důležité údaje se vynechají (průměr, počet čekajících, okamžitá rychlost) a popisky se zkrátí; nic se neusekává. Celý souhrn je v bublině po najetí myší.
-- Okno nejde zúžit pod šířku, kdy se lišta vejde.
+**Novinky a opravy ve v0.2.5**
+- Spojka si pamatuje naposledy otevřenou složku na serveru (pro každý server zvlášť) a po připojení se do ní vrátí. Když už neexistuje, otevře nejbližší nadřazenou, která existuje (i přes víc smazaných úrovní). Stejně se chová i složka v počítači.
+- Lišta fronty (Fronta / Hotové / Chyby, souhrn, ovládání) už nepřeskakuje mezi jedním a dvěma řádky podle toho, co se zrovna přenáší. Na jeden řádek se dá, když se vejde; v užším okně je na dvou, a to stabilně – rozhoduje jen šířka okna.
 
 **Důležitá oprava ve v0.2.3 – přetížení serveru kontrolou SHA-256**
 - Opraveno: kontrola hashe (`sha256sum`) mohla na serveru zůstat běžet i po přerušení spojení, časovém limitu nebo restartu aplikace, a každý další pokus spustil nový výpočet. Při delším výpadku se jich nahromadily desítky a server (disk i procesor) se zahltil.
