@@ -128,7 +128,7 @@ button.danger { background: var(--err); color: #fff; }
 .list tr.cur td:first-child { box-shadow: inset 2px 0 0 var(--accent); }
 .list tbody tr:hover:not(.sel) td { background: var(--bg); }
 .c-size { width: 84px; text-align: right !important; }
-.c-date { width: 118px; }
+.c-date { width: 136px; }
 .c-mode { width: 96px; font-family: Consolas, monospace; font-size: 12px; color: var(--muted); }
 td.c-size { text-align: right; font-variant-numeric: tabular-nums; }
 td.c-date { color: var(--muted); font-size: 12px; }
