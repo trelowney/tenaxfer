@@ -51,6 +51,18 @@ jobs:
           SPOJKA_SMB: 127.0.0.1:4450
           SPOJKA_SMB_DIR: /srv/smbdata
 
+  windows-tests:
+    runs-on: windows-latest
+    steps:
+      - run: git config --global init.defaultBranch main
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Transfer tests (Windows)
+        run: go test -count=1 -timeout 30m -v ./internal/...
+
   windows:
     runs-on: windows-latest
     steps:
@@ -60,8 +72,6 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Testy navazování (Windows)
-        run: go test -count=1 -timeout 30m -v ./internal/...
       - name: Build
         shell: pwsh
         run: |
@@ -153,16 +163,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # žádné artefakty – exe jen v releasu; tag s pomlčkou (v0.2.0-rc1) = testovací pre-release i se snímkem okna
+          # draft only – the publish job makes it public once ALL test jobs passed; no artifacts – exe only in the release; tag s pomlčkou (v0.2.0-rc1) = testovací pre-release i se snímkem okna
           if ("$env:GITHUB_REF_NAME".Contains("-")) {
-            gh release create "$env:GITHUB_REF_NAME" build/bin/Spojka.exe smoke.png --prerelease --title "Spojka $env:GITHUB_REF_NAME (test)" --notes "Testovací build."
+            gh release create "$env:GITHUB_REF_NAME" build/bin/Spojka.exe smoke.png --draft --prerelease --title "Spojka $env:GITHUB_REF_NAME (test)" --notes "Testovací build."
           } else {
-            gh release create "$env:GITHUB_REF_NAME" build/bin/Spojka.exe --title "Spojka $env:GITHUB_REF_NAME" --notes-file CHANGELOG-release.md
+            gh release create "$env:GITHUB_REF_NAME" build/bin/Spojka.exe --draft --title "Spojka $env:GITHUB_REF_NAME" --notes-file CHANGELOG-release.md
           }
+
+  publish:
+    needs: [test-linux, windows-tests, windows]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false -R "$GITHUB_REPOSITORY"
 
   # pojistka: v repu nesmí zůstat žádné artefakty ani cache
   cleanup:
-    needs: [test-linux, windows]
+    needs: [test-linux, windows-tests, windows, publish]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -174,3 +193,11 @@ jobs:
           for id in $(gh api "repos/$R/actions/artifacts?per_page=100" -q '.artifacts[].id'); do gh api -X DELETE "repos/$R/actions/artifacts/$id"; done
           for id in $(gh api "repos/$R/actions/caches?per_page=100" -q '.actions_caches[].id'); do gh api -X DELETE "repos/$R/actions/caches/$id"; done
           echo "artefakty: $(gh api "repos/$R/actions/artifacts" -q .total_count), cache: $(gh api "repos/$R/actions/caches" -q .total_count)"
+      - name: Failed tag run → delete the unpublished draft
+        if: github.ref_type == 'tag' && needs.publish.result != 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --json isDraft -q .isDraft 2>/dev/null)" = "true" ]; then
+            gh release delete "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --yes && echo "draft $GITHUB_REF_NAME deleted (tests failed)"
+          fi
