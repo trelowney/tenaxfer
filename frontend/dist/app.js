@@ -815,7 +815,7 @@ async function editServer(s) {
 const statusLabel = { queued: "čeká", running: "", retrying: "navazuji", verifying: "kontroluji", paused: "zastaveno", done: "hotovo", error: "chyba" };
 const ACTIVE = ["running", "retrying", "verifying"];
 const STOPPABLE = ["running", "retrying", "verifying", "queued"];
-// Fronta ukazuje i hotové (spadnou dolů), ať soubor po dokončení nezmizí z očí; chyby mají svou záložku
+// Hotové a chybné mají svou záložku. Fronta bere hotové jen kvůli součtům složek (průběh, zbývá) – nezobrazí je.
 const inTab = (it, tab) => (tab === "done" ? it.status === "done" : tab === "error" ? it.status === "error" : it.status !== "error");
 
 $$(".tab").forEach((t) => (t.onclick = () => {
@@ -832,7 +832,7 @@ function buildRows() {
   let items = st.queue.filter((it) => inTab(it, st.tab));
   if (st.qfilter) { // hledání: plochý seznam odpovídajících souborů (i ze složek)
     const f = st.qfilter.toLowerCase();
-    return items.filter((it) => it.name.toLowerCase().includes(f) || (it.group || "").toLowerCase().includes(f) || it.remote.toLowerCase().includes(f));
+    return items.filter((it) => (st.tab !== "queue" || it.status !== "done") && (it.name.toLowerCase().includes(f) || (it.group || "").toLowerCase().includes(f) || it.remote.toLowerCase().includes(f)));
   }
   const rows = [];
   const groups = new Map();
@@ -846,13 +846,16 @@ function buildRows() {
   const fin = (r) => (r.isGroup ? r.items.every((x) => x.status === "done") : r.status === "done") ? 1 : 0;
   const doneLast = (a) => a.map((r, i) => [r, i]).sort((x, y) => fin(x[0]) - fin(y[0]) || x[1] - y[1]).map((x) => x[0]);
   const out = [];
+  const hideDone = st.tab === "queue"; // hotové jsou v záložce Hotové
   for (const r of doneLast(rows)) {
+    if (hideDone && fin(r)) continue;
     if (r.isGroup && r.items.length === 1) { out.push(r.items[0]); continue; }
     out.push(r);
     if (r.isGroup && st.expanded.has(r.gid)) {
       const MAX = 400;
-      doneLast(r.items).slice(0, MAX).forEach((it) => out.push({ ...it, child: true, id: it.id }));
-      if (r.items.length > MAX) out.push({ more: true, id: "m:" + r.gid, n: r.items.length - MAX });
+      const kids = hideDone ? r.items.filter((x) => x.status !== "done") : doneLast(r.items);
+      kids.slice(0, MAX).forEach((it) => out.push({ ...it, child: true, id: it.id }));
+      if (kids.length > MAX) out.push({ more: true, id: "m:" + r.gid, n: kids.length - MAX });
     }
   }
   return out;
@@ -1143,7 +1146,7 @@ function queueKey(e) {
   }
   if (e.ctrlKey && (e.key === "a" || e.key === "A")) {
     e.preventDefault();
-    st.qsel = new Set(st.queue.filter((it) => inTab(it, st.tab)).map((x) => x.id));
+    st.qsel = new Set(st.queue.filter((it) => inTab(it, st.tab) && (st.tab !== "queue" || it.status !== "done")).map((x) => x.id));
     renderQueue();
   }
 }

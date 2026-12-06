@@ -1,5 +1,8 @@
 Portable – stačí spustit `Spojka.exe`, data se ukládají do složky `Spojka-data` vedle něj. Aktualizace: aplikaci ukonči (tray → Ukončit) a nový `Spojka.exe` dej na místo starého – fronta, servery i nastavení zůstanou.
 
+**Novinky a opravy ve v0.2.2**
+- Hotové soubory už nezůstávají dole ve frontě – jsou jen v záložce „Hotové“. Průběh a zbývající čas složky je pořád počítají.
+
 **Novinky a opravy ve v0.2.1**
 - Opraveno: pád aplikace zhruba po 25 minutách běhu (sledování okna a ukazatel průběhu na hlavním panelu vyčerpaly systémový limit Windows).
 - Ikona v liště je jen při zapnutém „zavírat do lišty“; po vypnutí hned zmizí.
@@ -10,5 +13,5 @@ Portable – stačí spustit `Spojka.exe`, data se ukládají do složky `Spojka
 - Opraveno: dvojklik na složku ji občas neotevřel.
 - Nové: šipka nahoru z disku vede na „Tento počítač“ (disky a známé složky).
 - Nové: Nastavení → Přenosy → „Když nejde navázat“ – přepsat / nechat původní a nový uložit jako „název (1)“ / nechat a nahlásit.
-- Kompaktnější vzhled: řádek fronty na jeden řádek, menší okraje, méně barev; hotové soubory zůstávají ve frontě dole; prázdný pruh u čekajících souborů se neukazuje.
+- Kompaktnější vzhled: řádek fronty na jeden řádek, menší okraje, méně barev; prázdný pruh u čekajících souborů se neukazuje.
 - Opraveno: výpadek spojení přesně během výpočtu hashe už nesníží kontrolu ze SHA-256 na vzorky.
