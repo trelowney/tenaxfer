@@ -25,11 +25,15 @@ jobs:
         run: |
           sudo apt-get -qq update >/dev/null
           sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y samba >/dev/null
+          sudo systemctl stop smbd nmbd samba-ad-dc 2>/dev/null || true
+          sudo mkdir -p /srv/smbstate
           sudo useradd -M u
           sudo mkdir -p /srv/smbdata && sudo chmod 777 /srv/smbdata
-          printf '[global]\nserver min protocol = SMB2\nsmb ports = 4450\nbind interfaces only = yes\ninterfaces = lo\nmap to guest = never\n[data]\npath = /srv/smbdata\nread only = no\nvalid users = u\nforce create mode = 0666\n' | sudo tee /etc/samba/spojka.conf >/dev/null
+          printf '[global]\nserver min protocol = SMB2\nsmb ports = 4450\nbind interfaces only = yes\ninterfaces = lo\nmap to guest = never\npid directory = /srv/smbstate\nlock directory = /srv/smbstate\nstate directory = /srv/smbstate\ncache directory = /srv/smbstate\nprivate dir = /srv/smbstate\nlog file = /srv/smbstate/log.smbd\nncalrpc dir = /srv/smbstate/ncalrpc\n[data]\npath = /srv/smbdata\nread only = no\nvalid users = u\nforce create mode = 0666\n' | sudo tee /etc/samba/spojka.conf >/dev/null
           printf 'heslo\nheslo\n' | sudo smbpasswd -c /etc/samba/spojka.conf -a -s u >/dev/null
           sudo smbd -s /etc/samba/spojka.conf -D
+          for i in $(seq 20); do ss -ltn | grep -q ':4450 ' && break; sleep 0.5; done
+          ss -ltn | grep ':4450 ' || { sudo sh -c 'cat /srv/smbstate/log.smbd'; exit 1; }
       - run: go test -race -count=2 -timeout 30m ./internal/...
         env:
           SPOJKA_SMB: 127.0.0.1:4450

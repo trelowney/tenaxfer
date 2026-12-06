@@ -1,5 +1,8 @@
 Portable – stačí spustit `Spojka.exe`, data se ukládají do složky `Spojka-data` vedle něj. Aktualizace: aplikaci ukonči (tray → Ukončit) a nový `Spojka.exe` dej na místo starého – fronta, servery i nastavení zůstanou.
 
+**Opravy ve v0.3.1**
+- FTP: smazání složky, ve které je odkaz (symlink) na jinou složku, mohlo smazat i obsah té druhé složky. Teď se smaže jen samotný odkaz – ať je vybraný přímo, nebo je uvnitř mazané složky. Ostatní typy serverů to netýkalo.
+
 **Novinky ve v0.3.0 – další typy serverů**
 - Kromě SFTP (dál výchozí a beze změny) umí Spojka **FTP, FTPS** (explicitní i implicitní), **WebDAV** (Nextcloud, ownCloud, NAS), **S3** (AWS, Backblaze B2, Wasabi, Cloudflare R2, MinIO…) a **SMB** (sdílené složky Windows / NAS). Typ se vybírá v okně serveru.
 - U všech typů funguje stahování po segmentech, hlídání výpadků a ticha na lince a navázání tam, kde to skončilo.
