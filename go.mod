@@ -1,4 +1,4 @@
-module spojka
+module tenaxfer
 
 go 1.27
 

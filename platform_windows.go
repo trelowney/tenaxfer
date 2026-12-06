@@ -21,7 +21,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"golang.org/x/sys/windows"
 
-	"spojka/internal/engine"
+	"tenaxfer/internal/engine"
 )
 
 //go:embed assets/tray.ico
@@ -193,14 +193,14 @@ var toastOnce sync.Once
 
 func notifyOS(dataDir, title, body string) {
 	toastOnce.Do(func() {
-		icon := filepath.Join(dataDir, "spojka.png")
+		icon := filepath.Join(dataDir, "tenaxfer.png")
 		if _, err := os.Stat(icon); err != nil {
 			os.WriteFile(icon, iconPng, 0o644)
 		}
 		exe, _ := os.Executable()
-		toast.SetAppData(toast.AppData{AppID: "Spojka", GUID: "{6E2B5C1A-3F4D-4B8E-9A7C-5D1E2F3A4B6C}", IconPath: icon, ActivationExe: exe})
+		toast.SetAppData(toast.AppData{AppID: "Tenaxfer", GUID: "{B3E1A7C4-58D2-4F6A-9C0E-2D7B8A1F4E39}", IconPath: icon, ActivationExe: exe})
 	})
-	n := toast.Notification{AppID: "Spojka", Title: title, Body: body}
+	n := toast.Notification{AppID: "Tenaxfer", Title: title, Body: body}
 	if err := n.Push(); err != nil {
 		engine.Log.Printf("notification failed: %v", err)
 	}
@@ -240,12 +240,12 @@ func (p *platform) startTray() {
 
 func (p *platform) onReady() {
 	systray.SetIcon(trayIco)
-	systray.SetTitle("Spojka")
-	systray.SetTooltip("Spojka")
+	systray.SetTitle("Tenaxfer")
+	systray.SetTooltip("Tenaxfer")
 	systray.SetOnClick(func(systray.IMenu) { p.a.showWindow() })
 	systray.SetOnDClick(func(systray.IMenu) { p.a.showWindow() })
 	systray.SetOnRClick(func(m systray.IMenu) { m.ShowMenu() })
-	show := systray.AddMenuItem(engine.T("Show Spojka"), "")
+	show := systray.AddMenuItem(engine.T("Show Tenaxfer"), "")
 	show.Click(p.a.showWindow)
 	systray.AddSeparator()
 	stop := systray.AddMenuItem(engine.T("Stop all"), engine.T("Stop transfers and disconnect"))
@@ -253,7 +253,7 @@ func (p *platform) onReady() {
 	res := systray.AddMenuItem(engine.T("Resume all"), "")
 	res.Click(func() { p.a.eng.ResumeAll() })
 	systray.AddSeparator()
-	quit := systray.AddMenuItem(engine.T("Quit"), engine.T("Quit Spojka (transfers resume on the next start)"))
+	quit := systray.AddMenuItem(engine.T("Quit"), engine.T("Quit Tenaxfer (transfers resume on the next start)"))
 	quit.Click(p.a.Quit)
 	p.ready.Store(true)
 	p.applyTray()
@@ -388,18 +388,18 @@ func (p *platform) tooltip(v []engine.ItemView) {
 		}
 	}
 	mbs := strings.Replace(fmt.Sprintf("%.1f", speed/(1<<20)), ".", ",", 1)
-	tip, title := engine.T("Spojka – nothing is transferring"), "Spojka"
+	tip, title := engine.T("Tenaxfer – nothing is transferring"), "Tenaxfer"
 	st := tbState{state: tbpfNoProgress}
 	if run+wait > 0 {
-		tip = engine.Tf("Spojka – running %d, waiting %d, %s MB/s", run, wait, mbs)
+		tip = engine.Tf("Tenaxfer – running %d, waiting %d, %s MB/s", run, wait, mbs)
 		if total > 0 {
 			pct := done * 100 / total
-			title = fmt.Sprintf("Spojka – %d %% · %s MB/s", pct, mbs)
+			title = fmt.Sprintf("Tenaxfer – %d %% · %s MB/s", pct, mbs)
 			if speed > 0 {
 				title += " · " + engine.Tf("%s left", humanDur(float64(total-done)/speed))
 			}
 			if retry > 0 && retry == run {
-				title = engine.Tf("Spojka – %d %% · reconnecting", pct)
+				title = engine.Tf("Tenaxfer – %d %% · reconnecting", pct)
 			}
 			st = tbState{state: tbpfNormal, done: uint64(done), total: uint64(total)}
 			if retry > 0 && retry == run {

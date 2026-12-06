@@ -2,7 +2,7 @@ package engine
 
 import "sync"
 
-// Secrets = passwords/passphrases. FileSecrets in Spojka-data (filesecrets.go); MemSecrets in memory (tests).
+// Secrets = passwords/passphrases. FileSecrets in Tenaxfer-data (filesecrets.go); MemSecrets in memory (tests).
 type Secrets interface {
 	Get(serverID string) (string, error)
 	Set(serverID, secret string) error

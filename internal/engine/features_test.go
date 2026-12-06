@@ -220,7 +220,7 @@ func TestMoveQueue(t *testing.T) {
 }
 
 func TestRotLogCap(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "spojka.log")
+	p := filepath.Join(t.TempDir(), "app.log")
 	l, err := OpenRotLog(p, 1<<20)
 	if err != nil {
 		t.Fatal(err)

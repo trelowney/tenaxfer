@@ -113,6 +113,9 @@ func New(dir string, sec Secrets) (*Engine, error) {
 	}
 	for _, it := range e.items {
 		e.byID[it.ID] = it
+		if it.Dir == Download && it.Status != StDone {
+			adoptLegacyLocalPart(it) // also covers "remove from queue" restoring an adopted file
+		}
 		switch it.Status {
 		case StRunning, StRetrying, StVerifying, StQueued:
 			if e.settings.AutoResume {

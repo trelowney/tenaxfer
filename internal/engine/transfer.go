@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"github.com/pkg/sftp"
 	"sort"
 
 	"errors"
@@ -574,6 +575,7 @@ func (e *Engine) prepare(ctx context.Context, it *Item, srv Server) error {
 				return err
 			}
 		}
+		adoptLegacyLocalPart(it)
 		_, perr := os.Stat(it.TempLocal())
 		partMissing := errors.Is(perr, os.ErrNotExist)
 		e.mu.Lock()
@@ -644,6 +646,13 @@ func (e *Engine) prepare(ctx context.Context, it *Item, srv Server) error {
 			return err
 		}
 		_, err := c.FS.Stat(it.TempRemote())
+		if err != nil && !fresh && done > 0 {
+			// partial upload from the Spojka era (.spojka-part) → continue it under the new name
+			if _, lerr := c.FS.Stat(it.Remote + legacyPartExt); lerr == nil && c.FS.PosixRename(it.Remote+legacyPartExt, it.TempRemote()) == nil {
+				logf("%s: adopted legacy partial upload %s", it.Remote, legacyPartExt)
+				_, err = c.FS.Stat(it.TempRemote())
+			}
+		}
 		if fresh || (err != nil && done > 0) {
 			if !fresh {
 				e.mu.Lock()
@@ -695,15 +704,46 @@ func (e *Engine) finish(ctx context.Context, it *Item, srv Server) error {
 		return nil
 	}
 	return e.withConn(ctx, srv, func(c *Conn) error {
-		if err := c.FS.PosixRename(it.TempRemote(), it.Remote); err != nil {
-			// server without the posix-rename extension
-			c.FS.Remove(it.Remote)
-			if err2 := c.FS.Rename(it.TempRemote(), it.Remote); err2 != nil {
-				return err2
-			}
-		}
 		mt := time.Unix(it.Mtime, 0)
+		// a previous attempt may have renamed it already and only the reply got lost (connection dropped)
+		if renamedAlready(c, it) {
+			logf("%s: already renamed on the server by the previous attempt", it.Remote)
+			c.FS.Chtimes(it.Remote, mt, mt)
+			return nil
+		}
+		err := c.FS.PosixRename(it.TempRemote(), it.Remote)
+		if err != nil && renameUnsupported(err) {
+			// server without the posix-rename extension: delete the destination, then a plain rename.
+			// ONLY then – after a dropped connection the rename may have happened and the destination
+			// is already the uploaded file.
+			c.FS.Remove(it.Remote)
+			err = c.FS.Rename(it.TempRemote(), it.Remote)
+		}
+		if err == nil && testRenameReplyLost != nil {
+			err = testRenameReplyLost()
+		}
+		if err != nil {
+			return err
+		}
 		c.FS.Chtimes(it.Remote, mt, mt)
 		return nil
 	})
+}
+
+// testRenameReplyLost: tests simulate a connection that drops right after the server renamed the file.
+var testRenameReplyLost func() error
+
+// renamedAlready: the partial file is gone and the destination has exactly the uploaded size.
+func renamedAlready(c *Conn, it *Item) bool {
+	if _, err := c.FS.Stat(it.TempRemote()); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	fi, err := c.FS.Stat(it.Remote)
+	return err == nil && !fi.IsDir() && fi.Size() == it.Size
+}
+
+// renameUnsupported: the server cannot do posix-rename (as opposed to a dropped connection).
+func renameUnsupported(err error) bool {
+	var se *sftp.StatusError
+	return errors.Is(err, ErrUnsupported) || errors.As(err, &se) && se.Code == 8 // SSH_FX_OP_UNSUPPORTED
 }

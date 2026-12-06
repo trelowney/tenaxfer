@@ -157,8 +157,8 @@ func TestDAVUploadRestartsAfterKill(t *testing.T) {
 	if v.Total > 1 {
 		t.Fatalf("WebDAV uploads in one stream, segments %d", v.Total)
 	}
-	if _, err := os.Stat(filepath.Join(pe.rdir, "up", "backup.bin.spojka-part")); err == nil {
-		t.Fatal(".spojka-part left on the server")
+	if _, err := os.Stat(filepath.Join(pe.rdir, "up", "backup.bin.tenaxfer-part")); err == nil {
+		t.Fatal(".tenaxfer-part left on the server")
 	}
 }
 

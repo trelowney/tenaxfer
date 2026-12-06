@@ -9,7 +9,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"spojka/internal/engine"
+	"tenaxfer/internal/engine"
 )
 
 // Progress on the taskbar button (ITaskbarList3): green bar, yellow while reconnecting.

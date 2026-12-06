@@ -2,6 +2,7 @@ package engine
 
 import (
 	"os"
+	"strings"
 	"time"
 )
 
@@ -86,8 +87,20 @@ func (it *Item) DoneBytes() int64 {
 	return n
 }
 
-func (it *Item) TempLocal() string  { return it.Local + ".spojka-part" }
-func (it *Item) TempRemote() string { return it.Remote + ".spojka-part" }
+// partExt: unfinished transfers live under this suffix until verified and renamed.
+// legacyPartExt: the same from versions named Spojka (≤ v0.4.1) – adopted on resume.
+const (
+	partExt       = ".tenaxfer-part"
+	legacyPartExt = ".spojka-part"
+)
+
+// IsPartFile: a partial transfer file of this app (also from the Spojka era).
+func IsPartFile(name string) bool {
+	return strings.HasSuffix(name, partExt) || strings.HasSuffix(name, legacyPartExt)
+}
+
+func (it *Item) TempLocal() string  { return it.Local + partExt }
+func (it *Item) TempRemote() string { return it.Remote + partExt }
 
 type Settings struct {
 	MaxFiles          int    `json:"maxFiles"`          // files at once

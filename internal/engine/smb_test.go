@@ -8,15 +8,15 @@ import (
 	"time"
 )
 
-// SMB against a real Samba: SPOJKA_SMB=host:port, share "data" = SPOJKA_SMB_DIR, user u/password.
+// SMB against a real Samba: TENAXFER_SMB=host:port, share "data" = TENAXFER_SMB_DIR, user u/password.
 // (In the gorun container: apt install samba.) Skipped without the variable.
 func newSMBEnv(t *testing.T) *protoEnv {
-	a := os.Getenv("SPOJKA_SMB")
+	a := os.Getenv("TENAXFER_SMB")
 	if a == "" {
-		t.Skip("SPOJKA_SMB not set")
+		t.Skip("TENAXFER_SMB not set")
 	}
 	ev := newEnv(t)
-	ev.rdir = os.Getenv("SPOJKA_SMB_DIR")
+	ev.rdir = os.Getenv("TENAXFER_SMB_DIR")
 	sub := "t" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	ev.rdir = filepath.Join(ev.rdir, sub)
 	os.MkdirAll(ev.rdir, 0o777)

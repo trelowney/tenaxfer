@@ -10,11 +10,11 @@ import (
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
-	"spojka/internal/engine"
+	"tenaxfer/internal/engine"
 )
 
 // Edit in editor (like Cyberduck): download into a temp folder, open with the default program,
-// watch for saves and upload every saved version back (via .spojka-part + rename = atomic).
+// watch for saves and upload every saved version back (via a .tenaxfer-part + rename = atomic).
 
 type EditView struct {
 	ServerID   string `json:"serverId"`
@@ -42,7 +42,7 @@ type editWatcher struct {
 
 func newEditWatcher(a *App) *editWatcher { return &editWatcher{a: a, m: map[string]*editEntry{}} }
 
-func editRoot() string { return filepath.Join(os.TempDir(), "Spojka-upravy") }
+func editRoot() string { return filepath.Join(os.TempDir(), "Tenaxfer-edits") }
 
 func (w *editWatcher) start(serverID, remote string) error {
 	local, err := engine.SafeJoin(filepath.Join(editRoot(), engine.SafeName(serverID)), remote)

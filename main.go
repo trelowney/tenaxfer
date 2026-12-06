@@ -18,7 +18,7 @@ var version = "dev"
 func main() {
 	app := &App{dataDir: dataDir()}
 	err := wails.Run(&options.App{
-		Title:     "Spojka",
+		Title:     "Tenaxfer",
 		Width:     1200,
 		Height:    800,
 		MinWidth:  820,
@@ -34,7 +34,7 @@ func main() {
 		Bind:          []interface{}{app},
 		// two instances would overwrite each other's queue → a second start just shows the first window
 		SingleInstanceLock: &options.SingleInstanceLock{
-			UniqueId:               "cz.spojka.sftp.7f3c9a",
+			UniqueId:               "cz.spojka.sftp.7f3c9a", // unchanged since the Spojka era: the old and the new exe must never run at once
 			OnSecondInstanceLaunch: app.secondInstance,
 		},
 		DragAndDrop: &options.DragAndDrop{

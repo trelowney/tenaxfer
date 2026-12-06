@@ -11,7 +11,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"spojka/internal/engine"
+	"tenaxfer/internal/engine"
 )
 
 var (

@@ -15,7 +15,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
-	"spojka/internal/engine"
+	"tenaxfer/internal/engine"
 )
 
 type App struct {
@@ -43,10 +43,12 @@ type App struct {
 	lastErrors map[string]bool
 }
 
-// dataDir: PORTABLE – state next to the exe (Spojka-data). If that is not writable (Program Files…), %APPDATA%\Spojka.
+// dataDir: PORTABLE – state next to the exe (Tenaxfer-data). If that is not writable (Program Files…), %APPDATA%\Tenaxfer.
+// Data of the same app under its old name (Spojka-data / %APPDATA%\Spojka) is taken over.
 func dataDir() string {
 	if exe, err := os.Executable(); err == nil {
-		d := filepath.Join(filepath.Dir(exe), "Spojka-data")
+		dir := filepath.Dir(exe)
+		d := adoptLegacyDir(filepath.Join(dir, "Spojka-data"), filepath.Join(dir, "Tenaxfer-data"))
 		if os.MkdirAll(d, 0o700) == nil {
 			probe := filepath.Join(d, ".write-test")
 			if f, err := os.Create(probe); err == nil {
@@ -60,7 +62,34 @@ func dataDir() string {
 	if err != nil {
 		d = "."
 	}
-	return filepath.Join(d, "Spojka")
+	return adoptLegacyDir(filepath.Join(d, "Spojka"), filepath.Join(d, "Tenaxfer"))
+}
+
+// adoptLegacyDir: the app was called Spojka up to v0.4.1. If only the old data folder exists, it is
+// renamed to the new one. If that fails (e.g. the old version is still running and holds files),
+// the old folder keeps being used as is – the user's servers, queue and settings are never lost.
+func adoptLegacyDir(old, cur string) string {
+	if _, err := os.Stat(cur); err == nil {
+		return cur
+	}
+	if fi, err := os.Stat(old); err != nil || !fi.IsDir() {
+		return cur
+	}
+	// right after quitting the old version its WebView2 processes may still hold the folder for a moment
+	var err error
+	for i := 0; i < 20; i++ {
+		if err = os.Rename(old, cur); err == nil {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	if err != nil {
+		return old // tried again on the next start
+	}
+	for _, n := range [][2]string{{"spojka.log", "tenaxfer.log"}, {"spojka.log.1", "tenaxfer.log.1"}, {"spojka-crash.log", "tenaxfer-crash.log"}} {
+		os.Rename(filepath.Join(cur, n[0]), filepath.Join(cur, n[1]))
+	}
+	return cur
 }
 
 func (a *App) secondInstance(_ options.SecondInstanceData) { a.showWindow() }
@@ -87,21 +116,21 @@ func (a *App) startup(ctx context.Context) {
 	a.lastErrors = map[string]bool{}
 	os.MkdirAll(a.dataDir, 0o700)
 	// log max 1 MB (2 × 512 kB, rotating) + Go runtime crashes into their own file
-	if l, err := engine.OpenRotLog(filepath.Join(a.dataDir, "spojka.log"), 1<<20); err == nil {
+	if l, err := engine.OpenRotLog(filepath.Join(a.dataDir, "tenaxfer.log"), 1<<20); err == nil {
 		engine.Log = l
 	}
-	crash := filepath.Join(a.dataDir, "spojka-crash.log")
+	crash := filepath.Join(a.dataDir, "tenaxfer-crash.log")
 	if fi, err := os.Stat(crash); err == nil && fi.Size() > 1<<20 {
 		os.Remove(crash)
 	}
 	if f, err := os.OpenFile(crash, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
 		debug.SetCrashOutput(f, debug.CrashOptions{})
 	}
-	engine.Log.Printf("=== Spojka %s start, data %s", version, a.dataDir)
+	engine.Log.Printf("=== Tenaxfer %s start, data %s", version, a.dataDir)
 
 	sec, err := engine.NewFileSecrets(a.dataDir)
 	if err != nil {
-		runtime.MessageDialog(ctx, runtime.MessageDialogOptions{Type: runtime.ErrorDialog, Title: "Spojka",
+		runtime.MessageDialog(ctx, runtime.MessageDialogOptions{Type: runtime.ErrorDialog, Title: "Tenaxfer",
 			Message: engine.T("The password file (secrets.json) cannot be read:") + "\n" + err.Error()})
 		os.Exit(1)
 	}
@@ -109,7 +138,7 @@ func (a *App) startup(ctx context.Context) {
 	eng, err := engine.New(a.dataDir, sec)
 	if err != nil {
 		engine.Log.Printf("start failed: %v", err)
-		runtime.MessageDialog(ctx, runtime.MessageDialogOptions{Type: runtime.ErrorDialog, Title: "Spojka",
+		runtime.MessageDialog(ctx, runtime.MessageDialogOptions{Type: runtime.ErrorDialog, Title: "Tenaxfer",
 			Message: engine.T("The saved state could not be loaded:") + "\n" + err.Error()})
 		os.Exit(1)
 	}
@@ -120,7 +149,7 @@ func (a *App) startup(ctx context.Context) {
 	eng.OnDone = a.onItemDone
 	eng.OnEvent = func(kind, msg string) {
 		runtime.EventsEmit(ctx, "event", map[string]string{"kind": kind, "msg": msg})
-		a.notify("Spojka", msg)
+		a.notify("Tenaxfer", msg)
 	}
 	a.plat = newPlatform(a)
 	runtime.OnFileDrop(ctx, func(x, y int, paths []string) {
@@ -209,7 +238,7 @@ func (a *App) checkFinished(v []engine.ItemView, active bool) {
 	}
 	msg += ")"
 	engine.Log.Printf("queue finished: %s", msg)
-	a.notify("Spojka", msg)
+	a.notify("Tenaxfer", msg)
 	if mode != "" {
 		runtime.EventsEmit(a.ctx, "afterdone", mode)
 		a.showWindow()
@@ -242,7 +271,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 		return false
 	}
 	res, _ := runtime.MessageDialog(ctx, runtime.MessageDialogOptions{
-		Type: runtime.QuestionDialog, Title: "Spojka",
+		Type: runtime.QuestionDialog, Title: "Tenaxfer",
 		Message:       engine.T("Transfers are running. On the next start they continue where they stopped.\n\nQuit?"),
 		Buttons:       []string{engine.T("Quit"), engine.T("Cancel")},
 		DefaultButton: engine.T("Quit"), CancelButton: engine.T("Cancel"),
@@ -345,7 +374,7 @@ func validName(n string) error {
 	return nil
 }
 
-// ---------- passwords (Spojka-data/secrets.json) ----------
+// ---------- passwords (Tenaxfer-data/secrets.json) ----------
 
 type SecretsState struct {
 	Master bool `json:"master"`
@@ -484,7 +513,7 @@ func (a *App) ListLocal(dir string) ([]engine.Entry, error) {
 		if err != nil {
 			continue
 		}
-		if strings.HasSuffix(d.Name(), ".spojka-part") || hiddenLocal(filepath.Join(dir, d.Name()), fi) {
+		if engine.IsPartFile(d.Name()) || hiddenLocal(filepath.Join(dir, d.Name()), fi) {
 			continue
 		}
 		e := engine.Entry{Name: d.Name(), Path: filepath.Join(dir, d.Name()), Size: fi.Size(), Mtime: fi.ModTime().Unix(),
@@ -550,7 +579,7 @@ func (a *App) Download(id string, paths []string, localDir string, force bool) (
 
 // OpenRemote: downloads (with resuming too) into a temp folder and opens it with the default program.
 func (a *App) OpenRemote(id, p string) (engine.EnqueueResult, error) {
-	root := filepath.Join(os.TempDir(), "Spojka", engine.SafeName(id))
+	root := filepath.Join(os.TempDir(), "Tenaxfer", engine.SafeName(id))
 	dir, err := engine.SafeJoin(root, path.Dir(p)+"/x")
 	if err != nil {
 		return engine.EnqueueResult{}, err
@@ -606,7 +635,7 @@ func (a *App) GetSettings() engine.Settings    { return a.eng.Settings() }
 func (a *App) Version() string                 { return version }
 func (a *App) CopyText(s string)               { runtime.ClipboardSetText(a.ctx, s) }
 func (a *App) OpenDataDir()                    { openFile(a.dataDir) }
-func (a *App) OpenLog()                        { openFile(filepath.Join(a.dataDir, "spojka.log")) }
+func (a *App) OpenLog()                        { openFile(filepath.Join(a.dataDir, "tenaxfer.log")) }
 func (a *App) SetSettings(s engine.Settings) (engine.Settings, error) {
 	r, err := a.eng.SetSettings(s)
 	if err == nil && a.plat != nil {

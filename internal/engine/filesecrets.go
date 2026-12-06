@@ -14,7 +14,7 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-// FileSecrets: server passwords in Spojka-data/secrets.json (portable, like FileZilla).
+// FileSecrets: server passwords in Tenaxfer-data/secrets.json (portable, like FileZilla).
 //   - without a master password: AES-GCM with a key built into the program = protection only against a glance into the file
 //   - with a master password: key from Argon2id(master password) – the passwords cannot be read without it
 type FileSecrets struct {
@@ -35,11 +35,11 @@ type secretsFile struct {
 var ErrLocked error = tErr("passwords are locked – enter the master password")
 var ErrBadMaster error = tErr("wrong master password")
 
-const checkText = "spojka-ok"
+const checkText = "spojka-ok" // fixed since the Spojka era (existing secrets.json files)
 
 // The seed text is a fixed constant (in Czech): changing it would make existing secrets.json files unreadable.
 func builtinKey() []byte {
-	k := sha256.Sum256([]byte("spojka/secrets/v1 – bez hlavního hesla jen zamlžení"))
+	k := sha256.Sum256([]byte("tenaxfer/secrets/v1 – bez hlavního hesla jen zamlžení"))
 	return k[:]
 }
 

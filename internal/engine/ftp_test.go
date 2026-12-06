@@ -283,8 +283,8 @@ func TestFTPUploadResumesAfterKills(t *testing.T) {
 	if v.Verified != "ok" {
 		t.Fatalf("verified=%q", v.Verified)
 	}
-	if _, err := os.Stat(filepath.Join(fe.rdir, "up", "backup.bin.spojka-part")); err == nil {
-		t.Fatal(".spojka-part left on the server")
+	if _, err := os.Stat(filepath.Join(fe.rdir, "up", "backup.bin.tenaxfer-part")); err == nil {
+		t.Fatal(".tenaxfer-part left on the server")
 	}
 	// resumed = it did not transfer from zero every time
 	sent := int64(0)

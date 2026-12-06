@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"spojka/internal/ftpc"
+	"tenaxfer/internal/ftpc"
 )
 
 // FTP / FTPS (explicit "AUTH TLS" and implicit on 990). Reads via REST → segments and resumable

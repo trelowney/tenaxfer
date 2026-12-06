@@ -41,15 +41,15 @@ jobs:
           sudo mkdir -p /srv/smbstate
           sudo useradd -M u
           sudo mkdir -p /srv/smbdata && sudo chmod 777 /srv/smbdata
-          printf '[global]\nserver min protocol = SMB2\nsmb ports = 4450\nbind interfaces only = yes\ninterfaces = lo\nmap to guest = never\npid directory = /srv/smbstate\nlock directory = /srv/smbstate\nstate directory = /srv/smbstate\ncache directory = /srv/smbstate\nprivate dir = /srv/smbstate\nlog file = /srv/smbstate/log.smbd\nncalrpc dir = /srv/smbstate/ncalrpc\n[data]\npath = /srv/smbdata\nread only = no\nvalid users = u\nforce create mode = 0666\n' | sudo tee /etc/samba/spojka.conf >/dev/null
-          printf 'secret\nsecret\n' | sudo smbpasswd -c /etc/samba/spojka.conf -a -s u >/dev/null
-          sudo smbd -s /etc/samba/spojka.conf -D
+          printf '[global]\nserver min protocol = SMB2\nsmb ports = 4450\nbind interfaces only = yes\ninterfaces = lo\nmap to guest = never\npid directory = /srv/smbstate\nlock directory = /srv/smbstate\nstate directory = /srv/smbstate\ncache directory = /srv/smbstate\nprivate dir = /srv/smbstate\nlog file = /srv/smbstate/log.smbd\nncalrpc dir = /srv/smbstate/ncalrpc\n[data]\npath = /srv/smbdata\nread only = no\nvalid users = u\nforce create mode = 0666\n' | sudo tee /etc/samba/tenaxfer.conf >/dev/null
+          printf 'secret\nsecret\n' | sudo smbpasswd -c /etc/samba/tenaxfer.conf -a -s u >/dev/null
+          sudo smbd -s /etc/samba/tenaxfer.conf -D
           for i in $(seq 20); do ss -ltn | grep -q ':4450 ' && break; sleep 0.5; done
           ss -ltn | grep ':4450 ' || { sudo sh -c 'cat /srv/smbstate/log.smbd'; exit 1; }
       - run: go test -race -count=2 -timeout 30m ${{ matrix.args }} ./internal/...
         env:
-          SPOJKA_SMB: 127.0.0.1:4450
-          SPOJKA_SMB_DIR: /srv/smbdata
+          TENAXFER_SMB: 127.0.0.1:4450
+          TENAXFER_SMB_DIR: /srv/smbdata
 
   windows-tests:
     runs-on: windows-latest
@@ -78,20 +78,20 @@ jobs:
           $v = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0,7))" }
           go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
           wails build -s -clean -trimpath -platform windows/amd64 -ldflags "-X main.version=$v"
-          Get-Item build/bin/Spojka.exe | Format-List Name,Length
+          Get-Item build/bin/Tenaxfer.exe | Format-List Name,Length
       - name: Smoke test (start, window, screenshot)
         shell: pwsh
         run: |
-          $p = Start-Process build/bin/Spojka.exe -PassThru
+          $p = Start-Process build/bin/Tenaxfer.exe -PassThru
           Start-Sleep 12
-          if ($p.HasExited) { throw "Spojka spadla, exit $($p.ExitCode)" }
+          if ($p.HasExited) { throw "Tenaxfer crashed, exit $($p.ExitCode)" }
           Add-Type -AssemblyName System.Windows.Forms,System.Drawing
           $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
           $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
           [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
           $bmp.Save("smoke.png")
           $p.Refresh(); "okno: '$($p.MainWindowTitle)'"
-          if (-not (Test-Path build/bin/Spojka-data/settings.json) -and -not (Test-Path build/bin/Spojka-data)) { throw "portable data dir was not created" }
+          if (-not (Test-Path build/bin/Tenaxfer-data/settings.json) -and -not (Test-Path build/bin/Tenaxfer-data)) { throw "portable data dir was not created" }
           Stop-Process $p
       - name: Window remembers its position; missing monitor → primary
         shell: pwsh
@@ -106,9 +106,9 @@ jobs:
           }
           "@
           $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea; "work area: $wa"
-          $data = "build/bin/Spojka-data"
+          $data = "build/bin/Tenaxfer-data"
           function Run([scriptblock]$check) {
-            $p = Start-Process build/bin/Spojka.exe -PassThru
+            $p = Start-Process build/bin/Tenaxfer.exe -PassThru
             $h = [IntPtr]::Zero
             for ($i = 0; $i -lt 40 -and $h -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 500; $p.Refresh(); $h = $p.MainWindowHandle }
             if ($h -eq [IntPtr]::Zero) { Stop-Process $p -ErrorAction SilentlyContinue; throw "the window did not appear" }
@@ -144,11 +144,13 @@ jobs:
             public static int Icon(IntPtr h) { var n = new NII(); n.cb = Marshal.SizeOf(n); n.hWnd = h; n.uID = 100; RC r; return Shell_NotifyIconGetRect(ref n, out r); }
           }
           "@
-          $data = "build/bin/Spojka-data"
+          $data = "build/bin/Tenaxfer-data"
           function Probe($settings) {
-            Remove-Item -Recurse -Force $data -ErrorAction SilentlyContinue
-            if ($settings) { New-Item -ItemType Directory $data | Out-Null; $settings | Set-Content "$data/settings.json" -NoNewline }
-            $p = Start-Process build/bin/Spojka.exe -PassThru; Start-Sleep 10
+            # WebView2 child processes may hold the data folder for a moment after the app exits
+            for ($i = 0; $i -lt 40 -and (Test-Path $data); $i++) { Remove-Item -Recurse -Force $data -ErrorAction SilentlyContinue; if (Test-Path $data) { Start-Sleep -Milliseconds 500 } }
+            if (Test-Path $data) { throw "the data folder could not be removed between probes" }
+            if ($settings) { New-Item -ItemType Directory $data -Force | Out-Null; $settings | Set-Content "$data/settings.json" -NoNewline }
+            $p = Start-Process build/bin/Tenaxfer.exe -PassThru; Start-Sleep 10
             $h = [T]::Win([uint32]$p.Id); $r = if ($h -ne [IntPtr]::Zero) { [T]::Icon($h) } else { -1 }
             Stop-Process $p; $p.WaitForExit(); return @{ win = ($h -ne [IntPtr]::Zero); hr = $r }
           }
@@ -158,6 +160,31 @@ jobs:
           if ($off.hr -eq 0) { throw "option off, yet the icon is in the tray" }
           $fresh = Probe $null; "fresh install: window=$($fresh.win) hr=$($fresh.hr)"
           if ($fresh.hr -eq 0) { throw "fresh install must not show a tray icon" }
+      - name: Update from Spojka takes over its data
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # a real older install: Spojka v0.3.1 runs once in its own folder and creates Spojka-data (incl. WebView2 state)
+          $dir = New-Item -ItemType Directory "$env:RUNNER_TEMP/upd" -Force
+          gh release download v0.3.1 -p Spojka.exe -D $dir --clobber
+          New-Item -ItemType Directory "$dir/Spojka-data" -Force | Out-Null
+          '[{"id":"s1","name":"Old server","host":"example.invalid","port":22,"user":"u","auth":"password"}]' | Set-Content "$dir/Spojka-data/servers.json" -NoNewline
+          $p = Start-Process "$dir/Spojka.exe" -PassThru; Start-Sleep 12; Stop-Process $p; $p.WaitForExit()
+          Start-Sleep 5 # let WebView2 child processes release Spojka-data, as after a normal quit
+          if (-not (Test-Path "$dir/Spojka-data/webview")) { throw "the old version did not create its WebView2 state" }
+          $before = Get-Content "$dir/Spojka-data/servers.json" -Raw
+          # the update: Tenaxfer.exe next to Spojka.exe
+          Copy-Item build/bin/Tenaxfer.exe $dir
+          $p = Start-Process "$dir/Tenaxfer.exe" -PassThru; Start-Sleep 12
+          if ($p.HasExited) { throw "Tenaxfer crashed after the update, exit $($p.ExitCode)" }
+          Stop-Process $p; $p.WaitForExit()
+          Get-ChildItem $dir | Format-Table Name
+          if (Test-Path "$dir/Spojka-data") { throw "Spojka-data was not taken over" }
+          if ((Get-Content "$dir/Tenaxfer-data/servers.json" -Raw) -ne $before) { throw "servers lost in the update" }
+          if (-not (Test-Path "$dir/Tenaxfer-data/webview")) { throw "UI state (WebView2) lost in the update" }
+          if (-not (Select-String -Path "$dir/Tenaxfer-data/tenaxfer.log" -Pattern "=== Tenaxfer" -Quiet)) { throw "Tenaxfer did not log into the taken-over folder" }
+          "update from Spojka: data taken over"
       - name: Release
         if: github.ref_type == 'tag'
         env:
@@ -165,9 +192,9 @@ jobs:
         run: |
           # draft only – the publish job makes it public once ALL test jobs passed; no artifacts – exe only in the release; a tag with a dash (v0.2.0-rc1) = test pre-release including the window screenshot
           if ("$env:GITHUB_REF_NAME".Contains("-")) {
-            gh release create "$env:GITHUB_REF_NAME" build/bin/Spojka.exe smoke.png --draft --prerelease --title "Spojka $env:GITHUB_REF_NAME (test)" --notes "Test build."
+            gh release create "$env:GITHUB_REF_NAME" build/bin/Tenaxfer.exe smoke.png --draft --prerelease --title "Tenaxfer $env:GITHUB_REF_NAME (test)" --notes "Test build."
           } else {
-            gh release create "$env:GITHUB_REF_NAME" build/bin/Spojka.exe --draft --title "Spojka $env:GITHUB_REF_NAME" --notes-file CHANGELOG-release.md
+            gh release create "$env:GITHUB_REF_NAME" build/bin/Tenaxfer.exe --draft --title "Tenaxfer $env:GITHUB_REF_NAME" --notes-file CHANGELOG-release.md
           }
 
   publish:

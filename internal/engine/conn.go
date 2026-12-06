@@ -243,7 +243,7 @@ func execCommand(maxRun time.Duration, args []string) string {
 	for i, a := range args {
 		q[i] = shQuote(a)
 	}
-	return "sh -c " + shQuote(execWrapper) + " spojka " + strconv.Itoa(max(1, int(maxRun/time.Second))) + " " + shQuote(strings.Join(args, " ")) + " " + strings.Join(q, " ")
+	return "sh -c " + shQuote(execWrapper) + " tenaxfer " + strconv.Itoa(max(1, int(maxRun/time.Second))) + " " + shQuote(strings.Join(args, " ")) + " " + strings.Join(q, " ")
 }
 
 // Alive: does the server answer right now? (tells "command failed on the server" from "connection dropped")

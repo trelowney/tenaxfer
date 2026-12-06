@@ -1,15 +1,15 @@
 {
   "$schema": "https://wails.io/schemas/config.v2.json",
-  "name": "Spojka",
-  "outputfilename": "Spojka",
+  "name": "Tenaxfer",
+  "outputfilename": "Tenaxfer",
   "frontend:install": "",
   "frontend:build": "",
   "frontend:dir": "frontend",
   "wailsjsdir": "",
   "author": { "name": "trelowney" },
   "info": {
-    "companyName": "Spojka",
-    "productName": "Spojka",
+    "companyName": "Tenaxfer",
+    "productName": "Tenaxfer",
     "productVersion": "0.1.0",
     "comments": "File transfer client that resumes interrupted transfers"
   }

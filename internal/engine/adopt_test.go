@@ -102,7 +102,7 @@ func runExistingFolder(t *testing.T, verify bool, hashCmds map[string]bool, case
 	}
 	sort.Strings(want)
 	if got := listNames(t, filepath.Join(ev.ldir, "Serial")); strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("the destination folder has %v, want %v (no duplicates or .spojka-part)", got, want)
+		t.Fatalf("the destination folder has %v, want %v (no duplicates or .tenaxfer-part)", got, want)
 	}
 	got := ev.px.fromSrv.Load() - before
 	if got < expect || got > expect+expect/20+(2<<20) {
@@ -207,8 +207,8 @@ func TestRemoveAdoptedKeepsFile(t *testing.T) {
 	if len(got) < 10<<20 || !bytes.Equal(got, data[:len(got)]) {
 		t.Fatalf("the restored file does not match (%d B)", len(got))
 	}
-	if _, err := os.Stat(filepath.Join(ev.ldir, "film.mkv.spojka-part")); err == nil {
-		t.Fatal(".spojka-part left behind")
+	if _, err := os.Stat(filepath.Join(ev.ldir, "film.mkv.tenaxfer-part")); err == nil {
+		t.Fatal(".tenaxfer-part left behind")
 	}
 	t.Logf("restored %d MB (originally 10 MB)", len(got)>>20)
 }
@@ -359,7 +359,7 @@ func TestMismatchModes(t *testing.T) {
 				checkFile(t, filepath.Join(ev.ldir, "a (1).bin"), ra)
 				checkFile(t, filepath.Join(ev.ldir, "b (1).bin"), rb)
 			}
-			if m, _ := filepath.Glob(filepath.Join(ev.ldir, "*.spojka-part")); len(m) > 0 {
+			if m, _ := filepath.Glob(filepath.Join(ev.ldir, "*.tenaxfer-part")); len(m) > 0 {
 				t.Fatalf("partial files left behind: %v", m)
 			}
 		})

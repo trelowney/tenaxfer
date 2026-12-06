@@ -8,7 +8,7 @@ import (
 	"os/exec"
 	"strings"
 
-	"spojka/internal/engine"
+	"tenaxfer/internal/engine"
 )
 
 // Only so it compiles/tests outside Windows; the app is for Windows 11.

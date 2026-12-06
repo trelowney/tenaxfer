@@ -5,9 +5,11 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -157,8 +159,8 @@ func TestDownloadSurvivesKillsAndSilence(t *testing.T) {
 	if v.Verified != "ok" && v.Verified != "skipped" {
 		t.Fatalf("verified=%q", v.Verified)
 	}
-	if _, err := os.Stat(filepath.Join(ev.ldir, "film.mkv.spojka-part")); err == nil {
-		t.Fatal(".spojka-part left behind")
+	if _, err := os.Stat(filepath.Join(ev.ldir, "film.mkv.tenaxfer-part")); err == nil {
+		t.Fatal(".tenaxfer-part left behind")
 	}
 	t.Logf("reconnects: %d, segments: %d, from the server %d MB (file 48 MB)", v.Attempts, v.Total, ev.px.fromSrv.Load()>>20)
 }
@@ -204,8 +206,8 @@ func TestUploadSurvivesKillsAndSilence(t *testing.T) {
 	if item(e, 0).Attempts == 0 {
 		t.Fatal("chaos did nothing")
 	}
-	if _, err := os.Stat(filepath.Join(ev.rdir, "up", "backup.bin.spojka-part")); err == nil {
-		t.Fatal(".spojka-part left on the server")
+	if _, err := os.Stat(filepath.Join(ev.rdir, "up", "backup.bin.tenaxfer-part")); err == nil {
+		t.Fatal(".tenaxfer-part left on the server")
 	}
 }
 
@@ -375,7 +377,7 @@ func TestCorruptionCaughtByHash(t *testing.T) {
 	waitFor(t, 30*time.Second, "start", func() bool { return item(e, 0).Done > 2<<20 })
 	id := item(e, 0).ID
 	e.Pause([]string{id})
-	f, _ := os.OpenFile(filepath.Join(ev.ldir, "e.bin.spojka-part"), os.O_RDWR, 0)
+	f, _ := os.OpenFile(filepath.Join(ev.ldir, "e.bin.tenaxfer-part"), os.O_RDWR, 0)
 	f.WriteAt(bytes.Repeat([]byte{0xAA}, 4096), 1000)
 	f.Close()
 	ev.px.rate.Store(0)
@@ -675,4 +677,31 @@ func TestPartialSegmentsNotOutage(t *testing.T) {
 	if v.Outages != 0 || sawRetry {
 		t.Fatalf("data flowed, but %d outages were reported (reconnecting: %v)", v.Outages, sawRetry)
 	}
+}
+
+// The connection drops right after the server renamed the uploaded file (the reply is lost):
+// the retry must recognise it is done – never delete the uploaded file and fail with "does not exist".
+func TestUploadRenameReplyLost(t *testing.T) {
+	ev := newEnv(t)
+	src := filepath.Join(ev.ldir, "r.bin")
+	data := randFile(t, src, 3<<20)
+	var lost atomic.Int32
+	testRenameReplyLost = func() error {
+		if lost.Add(1) == 1 {
+			ev.px.killAll()
+			return io.ErrUnexpectedEOF
+		}
+		return nil
+	}
+	defer func() { testRenameReplyLost = nil }()
+	e := ev.engine(settings(1, 1))
+	defer e.Close()
+	if _, err := e.EnqueueUpload(ev.sv.ID, []string{src}, ev.rp("up")); err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, e, 60*time.Second)
+	if lost.Load() == 0 {
+		t.Fatal("the lost reply was not simulated")
+	}
+	checkFile(t, filepath.Join(ev.rdir, "up", "r.bin"), data)
 }

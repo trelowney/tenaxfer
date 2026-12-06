@@ -557,7 +557,7 @@ func (e *Engine) PlanSync(serverID, remoteDir, localDir string, dir Direction) (
 	local := map[string]meta{}
 	localNames := map[string]string{} // rel (/) from local
 	filepath.WalkDir(plan.Local, func(p string, d os.DirEntry, err error) error {
-		if err != nil || !d.Type().IsRegular() || strings.HasSuffix(p, ".spojka-part") {
+		if err != nil || !d.Type().IsRegular() || IsPartFile(p) {
 			return nil
 		}
 		fi, err := d.Info()

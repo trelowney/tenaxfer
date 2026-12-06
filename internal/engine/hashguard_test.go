@@ -41,7 +41,7 @@ func wrapperCmd(want string, args ...string) *exec.Cmd {
 }
 
 func wrapperCmdT(limit, want string, args ...string) *exec.Cmd {
-	return exec.Command("sh", append([]string{"-c", execWrapper, "spojka", limit, want}, args...)...)
+	return exec.Command("sh", append([]string{"-c", execWrapper, "tenaxfer", limit, want}, args...)...)
 }
 
 func exited(c *exec.Cmd) chan error {
@@ -148,7 +148,7 @@ func TestExecWrapperHardLimit(t *testing.T) {
 // The command on the server gets a limit slightly longer than the client waits.
 func TestExecCommandCarriesLimit(t *testing.T) {
 	cmd := execCommand(90*time.Second, []string{"sha256sum", "--", "/a b/c'd"})
-	a := shUnquote(cmd[strings.Index(cmd, " spojka ")+len(" spojka "):])
+	a := shUnquote(cmd[strings.Index(cmd, " tenaxfer ")+len(" tenaxfer "):])
 	if len(a) != 5 || a[0] != "90" || a[1] != "sha256sum -- /a b/c'd" || a[4] != "/a b/c'd" {
 		t.Fatalf("%q", a)
 	}

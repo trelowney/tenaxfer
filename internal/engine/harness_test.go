@@ -108,7 +108,7 @@ func (s *testServer) handle(nc net.Conn, cfg *ssh.ServerConfig) {
 					r.Reply(true, nil)
 					n := binary.BigEndian.Uint32(r.Payload)
 					cmd := string(r.Payload[4 : 4+n])
-					// the client sends `sh -c '<wrapper>' spojka <limit s> '<text>' 'sha256sum' '--' '<path>'`;
+					// the client sends `sh -c '<wrapper>' tenaxfer <limit s> '<text>' 'sha256sum' '--' '<path>'`;
 					// the test computes the hash itself → works on Windows too
 					code := uint32(127)
 					s.execs.Add(1)
@@ -125,8 +125,8 @@ func (s *testServer) handle(nc net.Conn, cfg *ssh.ServerConfig) {
 					if allowed == nil {
 						allowed = map[string]bool{"sha256sum": true}
 					}
-					if i := strings.Index(cmd, " spojka "); strings.HasPrefix(cmd, "sh -c ") && i > 0 {
-						if a := shUnquote(cmd[i+len(" spojka "):]); len(a) == 5 && a[3] == "--" && allowed[a[2]] && (a[2] == "sha256sum" || a[2] == "md5sum") {
+					if i := strings.Index(cmd, " tenaxfer "); strings.HasPrefix(cmd, "sh -c ") && i > 0 {
+						if a := shUnquote(cmd[i+len(" tenaxfer "):]); len(a) == 5 && a[3] == "--" && allowed[a[2]] && (a[2] == "sha256sum" || a[2] == "md5sum") {
 							a = a[1:] // no limit
 							if b, err := os.ReadFile(a[3]); err == nil {
 								if a[1] == "md5sum" {

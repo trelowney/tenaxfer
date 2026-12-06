@@ -1,4 +1,4 @@
-# Spojka
+# Tenaxfer
 
 A file transfer client for Windows 11 built around one thing: **a transfer never gets stuck and always resumes where it stopped** – even on a mobile hotspot where the connection keeps dropping.
 
@@ -11,6 +11,6 @@ A file transfer client for Windows 11 built around one thing: **a transfer never
 - File browser: server tabs, password or SSH key, drag & drop from Explorer, rename, delete, permissions
 - English and Czech UI, light and dark theme (follows Windows by default)
 
-Portable: `Spojka.exe` + the `Spojka-data` folder next to it.
+Portable: `Tenaxfer.exe` + the `Tenaxfer-data` folder next to it. (Up to v0.4.1 the app was called Spojka; its data is taken over automatically.)
 
 Development: `go test ./internal/...` (resume tests against in-process servers over a deliberately broken network), builds in CI (`wails build`).

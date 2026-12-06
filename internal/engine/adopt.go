@@ -151,7 +151,7 @@ func (e *Engine) adoptDownload(ctx context.Context, it *Item, srv Server, size, 
 	return nil
 }
 
-// adoptUpload: the file is already on the server → adopt it (rename to .spojka-part) and resume/verify.
+// adoptUpload: the file is already on the server → adopt it (rename to .tenaxfer-part) and resume/verify.
 func (e *Engine) adoptUpload(ctx context.Context, it *Item, srv Server, size, mtime int64) error {
 	var rs int64 = -1
 	err := e.withConn(ctx, srv, func(c *Conn) error {
@@ -223,20 +223,20 @@ func (e *Engine) adoptUpload(ctx context.Context, it *Item, srv Server, size, mt
 }
 
 // restoreAdopted: an item with an adopted file is removed from the queue → put the file back
-// under its original name (the user must not lose it), otherwise delete the partial .spojka-part.
+// under its original name (the user must not lose it), otherwise delete the partial .tenaxfer-part.
 func (e *Engine) restoreAdopted(it *Item) bool {
 	if !it.Existing || it.Adopted <= 0 {
 		return false
 	}
 	if it.Dir == Download {
 		if _, err := os.Stat(it.Local); err == nil {
-			return false // another file took the original name meanwhile → the .spojka-part is just our partial one
+			return false // another file took the original name meanwhile → the .tenaxfer-part is just our partial one
 		}
 		// Windows (antivirus, indexing) keeps a freshly written file open for a while → retry
 		var err error
 		for i := 0; i < 50; i++ {
 			if err = os.Rename(it.TempLocal(), it.Local); err == nil {
-				// the .spojka-part is preallocated to the full size → truncate to the contiguous downloaded start
+				// the .tenaxfer-part is preallocated to the full size → truncate to the contiguous downloaded start
 				os.Truncate(it.Local, prefixDone(it.Segments))
 				return true
 			}
@@ -245,7 +245,7 @@ func (e *Engine) restoreAdopted(it *Item) bool {
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
-		// never delete data the user had there – leave it as .spojka-part
+		// never delete data the user had there – leave it as .tenaxfer-part
 		logf("%s: the adopted file cannot be restored under its original name, leaving %s: %v", it.Remote, it.TempLocal(), err)
 		return true
 	}
@@ -313,12 +313,12 @@ func (e *Engine) freeLocalLocked(it *Item) string {
 			return true
 		}
 		_, err := os.Stat(p)
-		_, err2 := os.Stat(p + ".spojka-part")
+		_, err2 := os.Stat(p + ".tenaxfer-part")
 		return err == nil || err2 == nil
 	}, filepath.Join)
 }
 
-// restoreOriginalLocked: put the adopted file (now .spojka-part) back under its original name exactly
+// restoreOriginalLocked: put the adopted file (now .tenaxfer-part) back under its original name exactly
 // as the user had it (the first Adopted bytes). true = success.
 func (e *Engine) restoreOriginalLocked(it *Item) bool {
 	if it.Dir != Download || it.Adopted <= 0 {

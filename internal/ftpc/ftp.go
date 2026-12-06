@@ -597,7 +597,7 @@ func (c *ServerConn) openDataConn() (net.Conn, error) {
 		if err != nil {
 			return nil, err
 		}
-		if c.options.tlsConfig != nil { // Spojka: the data connection over a custom dial must be TLS too
+		if c.options.tlsConfig != nil { // Tenaxfer: the data connection over a custom dial must be TLS too
 			return tls.Client(conn, c.options.tlsConfig), nil
 		}
 		return conn, nil
@@ -627,7 +627,7 @@ func (c *ServerConn) openDataConn() (net.Conn, error) {
 	return c.options.dialer.Dial("tcp", addr)
 }
 
-// Cmd sends a raw command and reads the response (Spojka: HASH, AVBL, SITE CHMOD…).
+// Cmd sends a raw command and reads the response (Tenaxfer: HASH, AVBL, SITE CHMOD…).
 // expected -1 = any code.
 func (c *ServerConn) Cmd(expected int, format string, args ...interface{}) (int, string, error) {
 	return c.cmd(expected, format, args...)
@@ -1196,7 +1196,7 @@ func (r *Response) Close() error {
 	return errors.Join(errs...)
 }
 
-// Abort ends a download before EOF (Spojka): closes the data connection, then re-syncs the
+// Abort ends a download before EOF (Tenaxfer): closes the data connection, then re-syncs the
 // control connection – the server answers the cut transfer with 426/451 and/or 226 (some send
 // both), so a NOOP is sent and replies are read until its 200. Any problem → error and the
 // caller must drop the whole connection.

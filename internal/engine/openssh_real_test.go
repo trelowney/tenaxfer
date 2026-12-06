@@ -11,13 +11,13 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// Against a real OpenSSH (SPOJKA_OPENSSH=host:port, user/password SPOJKA_OPENSSH_USER/_PASS).
+// Against a real OpenSSH (TENAXFER_OPENSSH=host:port, user/password TENAXFER_OPENSSH_USER/_PASS).
 func TestExecRealOpenSSH(t *testing.T) {
-	addr := os.Getenv("SPOJKA_OPENSSH")
+	addr := os.Getenv("TENAXFER_OPENSSH")
 	if addr == "" {
-		t.Skip("SPOJKA_OPENSSH not set")
+		t.Skip("TENAXFER_OPENSSH not set")
 	}
-	kb, err := os.ReadFile(os.Getenv("SPOJKA_OPENSSH_KEY"))
+	kb, err := os.ReadFile(os.Getenv("TENAXFER_OPENSSH_KEY"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +25,7 @@ func TestExecRealOpenSSH(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cl, err := ssh.Dial("tcp", addr, &ssh.ClientConfig{User: os.Getenv("SPOJKA_OPENSSH_USER"),
+	cl, err := ssh.Dial("tcp", addr, &ssh.ClientConfig{User: os.Getenv("TENAXFER_OPENSSH_USER"),
 		Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second})
 	if err != nil {
 		t.Fatal(err)
@@ -37,7 +37,10 @@ func TestExecRealOpenSSH(t *testing.T) {
 		ch := make(chan struct{})
 		var out string
 		var xerr error
-		go func() { out, xerr = c.Exec(time.Hour, "sha256sum", "--", os.Getenv("SPOJKA_OPENSSH_FILE")); close(ch) }()
+		go func() {
+			out, xerr = c.Exec(time.Hour, "sha256sum", "--", os.Getenv("TENAXFER_OPENSSH_FILE"))
+			close(ch)
+		}()
 		select {
 		case <-ch:
 		case <-time.After(60 * time.Second):
@@ -51,11 +54,11 @@ func TestExecRealOpenSSH(t *testing.T) {
 }
 
 // The whole engine (download + upload + SHA-256 verification) against a real OpenSSH and its sftp-server.
-// SPOJKA_OPENSSH_DIR = a writable folder on that server.
+// TENAXFER_OPENSSH_DIR = a writable folder on that server.
 func TestEngineRealOpenSSH(t *testing.T) {
-	addr, dir := os.Getenv("SPOJKA_OPENSSH"), os.Getenv("SPOJKA_OPENSSH_DIR")
+	addr, dir := os.Getenv("TENAXFER_OPENSSH"), os.Getenv("TENAXFER_OPENSSH_DIR")
 	if addr == "" || dir == "" {
-		t.Skip("SPOJKA_OPENSSH / SPOJKA_OPENSSH_DIR not set")
+		t.Skip("TENAXFER_OPENSSH / TENAXFER_OPENSSH_DIR not set")
 	}
 	host, port, _ := strings.Cut(addr, ":")
 	ev := newEnv(t)
@@ -69,7 +72,7 @@ func TestEngineRealOpenSSH(t *testing.T) {
 	}
 	p, _ := strconv.Atoi(port)
 	empty := ""
-	sv, err := e.SaveServer(Server{Name: "real", Host: host, Port: p, User: os.Getenv("SPOJKA_OPENSSH_USER"), Auth: "key", KeyPath: os.Getenv("SPOJKA_OPENSSH_KEY")}, &empty)
+	sv, err := e.SaveServer(Server{Name: "real", Host: host, Port: p, User: os.Getenv("TENAXFER_OPENSSH_USER"), Auth: "key", KeyPath: os.Getenv("TENAXFER_OPENSSH_KEY")}, &empty)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +85,7 @@ func TestEngineRealOpenSSH(t *testing.T) {
 	}
 	src := filepath.Join(ev.ldir, "real.bin")
 	data := randFile(t, src, 20<<20)
-	rdir := dir + "/spojka-real-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	rdir := dir + "/tenaxfer-real-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	if _, err := e.EnqueueUpload(sv.ID, []string{src}, rdir); err != nil {
 		t.Fatal(err)
 	}

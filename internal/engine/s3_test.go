@@ -141,7 +141,7 @@ func TestS3UploadRestartsAfterKill(t *testing.T) {
 	if item(e, 0).Attempts == 0 {
 		t.Fatal("the outage did nothing")
 	}
-	if _, err := se.be.HeadObject("data", "up/backup.bin.spojka-part"); err == nil {
-		t.Fatal(".spojka-part left behind")
+	if _, err := se.be.HeadObject("data", "up/backup.bin.tenaxfer-part"); err == nil {
+		t.Fatal(".tenaxfer-part left behind")
 	}
 }

@@ -1,5 +1,14 @@
 "use strict";
-/* Spojka – the window UI (two panels: this PC | server, the queue below). Backend: window.go.main.App (Wails). */
+/* Tenaxfer – the window UI (two panels: this PC | server, the queue below). Backend: window.go.main.App (Wails). */
+/* The app was called Spojka up to v0.4.1: take over its saved UI state (spojka.* → tenaxfer.*) once. */
+for (const k of Object.keys(localStorage)) {
+  if (k.startsWith("spojka.")) {
+    const nk = "tenaxfer." + k.slice(7);
+    if (localStorage.getItem(nk) === null) localStorage.setItem(nk, localStorage.getItem(k));
+    localStorage.removeItem(k);
+  }
+}
+
 
 const A = () => window.go.main.App;
 const $ = (s, el = document) => el.querySelector(s);
@@ -170,18 +179,18 @@ class Pane {
     this.tb.addEventListener("dragstart", (e) => {
       const tr = e.target.closest("tr");
       if (!tr || !this.sel.has(tr.dataset.p)) { e.preventDefault(); return; }
-      e.dataTransfer.setData("application/x-spojka", JSON.stringify({ side: this.side, paths: [...this.sel] }));
+      e.dataTransfer.setData("application/x-tenaxfer", JSON.stringify({ side: this.side, paths: [...this.sel] }));
       e.dataTransfer.effectAllowed = "copy";
     });
     el.addEventListener("dragover", (e) => {
-      if (!e.dataTransfer.types.includes("application/x-spojka")) return;
+      if (!e.dataTransfer.types.includes("application/x-tenaxfer")) return;
       e.preventDefault();
       el.classList.add("dropping");
     });
     el.addEventListener("dragleave", (e) => { if (!el.contains(e.relatedTarget)) el.classList.remove("dropping"); });
     el.addEventListener("drop", (e) => {
       el.classList.remove("dropping");
-      const raw = e.dataTransfer.getData("application/x-spojka");
+      const raw = e.dataTransfer.getData("application/x-tenaxfer");
       if (!raw) return;
       e.preventDefault();
       const d = JSON.parse(raw);
@@ -251,7 +260,7 @@ class Pane {
   entry(p) { return this.entries.find((e) => e.path === p); }
 
   /* --- favourite and recent folders --- */
-  histKey() { return this.local ? "spojka.hist.L" : "spojka.hist.R." + st.cur; }
+  histKey() { return this.local ? "tenaxfer.hist.L" : "tenaxfer.hist.R." + st.cur; }
   history() { try { return JSON.parse(localStorage.getItem(this.histKey())) || []; } catch (_) { return []; } }
   pushHistory(dir) {
     const h = [dir, ...this.history().filter((x) => x !== dir)].slice(0, 15);
@@ -595,10 +604,10 @@ function setFocus(f) {
 
 let saveLocalT;
 // last folder on the server – separately for each server
-const remoteKey = (id) => "spojka.remoteDir." + id;
+const remoteKey = (id) => "tenaxfer.remoteDir." + id;
 let saveRemoteT;
 function rememberRemote(id, dir) { clearTimeout(saveRemoteT); saveRemoteT = setTimeout(() => localStorage.setItem(remoteKey(id), dir), 300); }
-function rememberLocal(dir) { clearTimeout(saveLocalT); saveLocalT = setTimeout(() => localStorage.setItem("spojka.localDir", dir), 300); }
+function rememberLocal(dir) { clearTimeout(saveLocalT); saveLocalT = setTimeout(() => localStorage.setItem("tenaxfer.localDir", dir), 300); }
 
 /* ---------- transfer actions ---------- */
 function enqMsg(r, what) {
@@ -716,7 +725,7 @@ async function loadServers() {
   st.servers = (await A().Servers()) || [];
   if (st.cur && !st.servers.some((s) => s.id === st.cur)) st.cur = "";
   if (!st.cur && st.servers.length) {
-    const last = localStorage.getItem("spojka.server");
+    const last = localStorage.getItem("tenaxfer.server");
     st.cur = st.servers.some((s) => s.id === last) ? last : st.servers[0].id;
   }
   $("#srvSel").innerHTML = st.servers.length
@@ -744,7 +753,7 @@ function disconnect() {
 $("#srvSel").onchange = (e) => {
   if (st.connected) disconnect();
   st.cur = e.target.value;
-  localStorage.setItem("spojka.server", st.cur);
+  localStorage.setItem("tenaxfer.server", st.cur);
   connect();
 };
 $("#srvConnect").onclick = () => (st.connected ? disconnect() : connect());
@@ -759,8 +768,8 @@ async function connect() {
     let r = await A().Connect(id);
     if (r.hostKey) {
       const ok = await confirmBox(r.hostKey.cert ? t("Unverified certificate") : t("Unknown server"), r.hostKey.cert
-        ? t("The certificate of <b>{0}</b> is not signed by a trusted authority (own / self-signed). Certificate fingerprint:<br><br><code>{1}</code><br><br>Trust and remember it? (If the certificate changes later, Spojka will not connect and will warn you.)", esc(r.hostKey.host), esc(r.hostKey.fingerprint))
-        : t("You are connecting to <b>{0}</b> for the first time. Server key fingerprint:<br><br><code>{1}</code><br><br>Trust and remember it? (If the server key changes later, Spojka will not connect and will warn you.)", esc(r.hostKey.host), esc(r.hostKey.fingerprint)), t("Trust"));
+        ? t("The certificate of <b>{0}</b> is not signed by a trusted authority (own / self-signed). Certificate fingerprint:<br><br><code>{1}</code><br><br>Trust and remember it? (If the certificate changes later, Tenaxfer will not connect and will warn you.)", esc(r.hostKey.host), esc(r.hostKey.fingerprint))
+        : t("You are connecting to <b>{0}</b> for the first time. Server key fingerprint:<br><br><code>{1}</code><br><br>Trust and remember it? (If the server key changes later, Tenaxfer will not connect and will warn you.)", esc(r.hostKey.host), esc(r.hostKey.fingerprint)), t("Trust"));
       if (!ok) { updateConn(); return; }
       await A().AcceptHost(id, r.hostKey.fingerprint);
       r = await A().Connect(id);
@@ -835,7 +844,7 @@ async function editServer(s) {
     <div class="row" id="r-key"><label>${t("Key file")}</label><div class="inline"><input type="text" id="f-key" value="${esc(s.keyPath)}" spellcheck="false"><button class="ghost" id="pickKey">${t("Browse…")}</button></div>
       <div class="hint">${t("OpenSSH format (id_ed25519, id_rsa). Convert a PuTTY .ppk in PuTTYgen (Conversions → Export OpenSSH key).")}</div></div>
     <div class="row"><label id="l-secret">${t("Password")}</label><input type="password" id="f-secret" placeholder="${isNew ? "" : t("unchanged")}"></div>
-    <div class="row"><label></label><div class="hint" style="margin:0">${t("Stored encrypted in the Spojka-data folder next to the program (not in Windows).")}</div></div>
+    <div class="row"><label></label><div class="hint" style="margin:0">${t("Stored encrypted in the Tenaxfer-data folder next to the program (not in Windows).")}</div></div>
     <div class="section">${t("Default folders and network")}</div>
     <div class="row"><label>${t("On the server")}</label><input type="text" id="f-rdir" value="${esc(s.remoteDir)}" placeholder="${t("home folder")}" spellcheck="false"></div>
     <div class="row"><label>${t("On this PC")}</label><div class="inline"><input type="text" id="f-ldir" value="${esc(s.localDir)}" placeholder="${t("unchanged")}" spellcheck="false"><button class="ghost" id="pickL">${t("Browse…")}</button></div></div>
@@ -897,7 +906,7 @@ async function editServer(s) {
     const saved = await A().SaveServer(res.srv, res.secret, res.setSecret);
     if (st.connected) disconnect();
     st.cur = saved.id;
-    localStorage.setItem("spojka.server", st.cur);
+    localStorage.setItem("tenaxfer.server", st.cur);
     await loadServers();
     connect();
   } catch (e) { fail(e); }
@@ -1343,7 +1352,7 @@ function quickChanged() {
 /* after the queue finishes */
 $("#afterDone").onchange = (e) => A().SetAfterDone(e.target.value);
 async function afterDoneCountdown(mode) {
-  const names = { quit: t("Quit Spojka"), sleep: t("Sleep the PC"), hibernate: t("Hibernate the PC"), shutdown: t("Shut down the PC") };
+  const names = { quit: t("Quit Tenaxfer"), sleep: t("Sleep the PC"), hibernate: t("Hibernate the PC"), shutdown: t("Shut down the PC") };
   $("#afterDone").value = "";
   let left = 60, timer;
   const go = await modal(`<h2>${t("Transfers are finished")}</h2><p>${t("{0} in", esc(names[mode] || mode))}</p><div class="countdown" id="cd">60 s</div>
@@ -1483,7 +1492,7 @@ async function openSettings(tab = "transfer") {
       <div class="row"><label>${t("On start")}</label><label class="chk"><input type="checkbox" id="s-auto" ${s.autoResume ? "checked" : ""}> ${t("resume unfinished transfers automatically")}</label></div>
       <div class="row"><label>${t("Hibernation")}</label><span class="muted">${caps.hibernate ? t("available") : esc(caps.why || t("unavailable"))}</span></div>
       <div class="section">${t("Server passwords")}</div>
-      <p class="muted">${t("Passwords are stored encrypted in the <code>Spojka-data</code> folder next to the program – like FileZilla or Cyberduck, not in Windows.")}
+      <p class="muted">${t("Passwords are stored encrypted in the <code>Tenaxfer-data</code> folder next to the program – like FileZilla or Cyberduck, not in Windows.")}
         ${sec.master ? t("They are protected by a <b>master password</b>; nobody can read them without it.") : t("Without a master password the encryption only protects against a glance into the file – anyone with the whole folder and the program can read the passwords. With a master password they cannot.")}</p>
       <div class="inline"><button class="ghost" id="s-master">${sec.master ? t("Change master password…") : t("Set master password…")}</button>
         ${sec.master ? `<button class="ghost" id="s-nomaster">${t("Remove master password…")}</button>` : ""}</div>
@@ -1491,7 +1500,7 @@ async function openSettings(tab = "transfer") {
       <div class="inline"><button class="ghost" id="s-log">${t("Open log")}</button><button class="ghost" id="s-dir">${t("Open data folder")}</button></div>
       <p class="muted" style="margin-top:6px">${t("The log is at most 1 MB; the oldest entries are overwritten.")}</p>
     </div>
-    <div class="foot"><span class="left muted">Spojka ${esc(ver)}</span><button class="ghost" data-x="0">${t("Cancel")}</button><button data-x="1">${t("Save")}</button></div>`,
+    <div class="foot"><span class="left muted">Tenaxfer ${esc(ver)}</span><button class="ghost" data-x="0">${t("Cancel")}</button><button data-x="1">${t("Save")}</button></div>`,
     (m, close) => {
       const show = (k) => { $$(".mtabs button", m).forEach((b) => b.classList.toggle("active", b.dataset.t === k)); $$(".mtab", m).forEach((d) => (d.hidden = d.dataset.t !== k)); };
       $$(".mtabs button", m).forEach((b) => (b.onclick = () => show(b.dataset.t)));
@@ -1539,7 +1548,7 @@ async function openSettings(tab = "transfer") {
 /* ---------- master password ---------- */
 async function masterDialog(has, remove = false) {
   const res = await modal(`<h2>${remove ? t("Remove master password") : has ? t("Change master password") : t("Set master password")}</h2>
-    ${remove ? `<p>${t("Server passwords stay saved, just without master-password protection.")}</p>` : `<p class="muted">${t("The master password protects the saved server passwords; you enter it after every start of Spojka. <b>If you forget it, you will have to enter the server passwords again.</b>")}</p>`}
+    ${remove ? `<p>${t("Server passwords stay saved, just without master-password protection.")}</p>` : `<p class="muted">${t("The master password protects the saved server passwords; you enter it after every start of Tenaxfer. <b>If you forget it, you will have to enter the server passwords again.</b>")}</p>`}
     ${has ? `<div class="row"><label>${t("Current master password")}</label><input type="password" id="mp-old" autofocus></div>` : ""}
     ${remove ? "" : `<div class="row"><label>${t("New master password")}</label><input type="password" id="mp-new" ${has ? "" : "autofocus"}></div>
     <div class="row"><label>${t("Again")}</label><input type="password" id="mp-new2"></div>`}
@@ -1607,21 +1616,21 @@ dragSplit($("#split"), (ev) => {
   const r = $("#panes").getBoundingClientRect();
   const f = Math.max(0.2, Math.min(0.8, (ev.clientX - r.left) / r.width));
   $("#pL").style.flex = `0 0 ${f * 100}%`; $("#pR").style.flex = "1 1 0";
-  localStorage.setItem("spojka.split", f);
+  localStorage.setItem("tenaxfer.split", f);
 });
 dragSplit($("#hsplit"), (ev) => {
   const h = Math.max(140, Math.min(innerHeight - 220, innerHeight - ev.clientY));
   $("#transfers").style.height = h + "px";
-  localStorage.setItem("spojka.qh", h);
+  localStorage.setItem("tenaxfer.qh", h);
 });
 
 /* ---------- start ---------- */
 async function boot() {
   const cfg0 = await A().GetSettings(); // language + theme before anything renders
   setLang(cfg0.lang); setTheme(cfg0.theme); translateDOM(document.body);
-  const f = parseFloat(localStorage.getItem("spojka.split"));
+  const f = parseFloat(localStorage.getItem("tenaxfer.split"));
   if (f) { $("#pL").style.flex = `0 0 ${f * 100}%`; $("#pR").style.flex = "1 1 0"; }
-  const qh = parseFloat(localStorage.getItem("spojka.qh"));
+  const qh = parseFloat(localStorage.getItem("tenaxfer.qh"));
   if (qh) $("#transfers").style.height = Math.min(qh, innerHeight - 220) + "px";
 
   window.runtime.EventsOn("queue", (q) => { st.queue = q || []; updateAvg(st.queue); if (!document.hidden) renderQueue(); freeTick(); });
@@ -1638,10 +1647,10 @@ async function boot() {
   const hib = $('#afterDone option[value="hibernate"]');
   if (!caps.hibernate) { hib.disabled = true; hib.textContent += " (" + t("disabled in Windows") + ")"; }
   localPlaces = (await A().LocalPlaces()) || [];
-  st.compare = localStorage.getItem("spojka.compare") === "1";
+  st.compare = localStorage.getItem("tenaxfer.compare") === "1";
   $("#cmpToggle").checked = st.compare;
-  $("#cmpToggle").onchange = (e) => { st.compare = e.target.checked; localStorage.setItem("spojka.compare", st.compare ? "1" : "0"); panes.L.render(); panes.R.render(); };
-  const saved = localStorage.getItem("spojka.localDir");
+  $("#cmpToggle").onchange = (e) => { st.compare = e.target.checked; localStorage.setItem("tenaxfer.compare", st.compare ? "1" : "0"); panes.L.render(); panes.R.render(); };
+  const saved = localStorage.getItem("tenaxfer.localDir");
   if (saved) await panes.L.loadNearest(saved);
   if (!panes.L.dir) await panes.L.load(await A().LocalStart());
   setFocus("R");
