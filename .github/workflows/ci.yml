@@ -212,7 +212,7 @@ jobs:
           # latest.json = what the in-app updater reads (version, notes of this release, exe checksum)
           $tag = $env:GITHUB_REF_NAME
           $exe = Get-Item build/bin/Tenaxfer.exe
-          $notes = ((Get-Content CHANGELOG-release.md -Raw) -split "\r?\n\r?\n(?=\*\*)")[1].Trim()
+          $notes = (((Get-Content CHANGELOG-release.md -Raw) -replace "\r\n", "`n") -split "\n\n(?=\*\*)")[1].Trim()
           @{ version = $tag; notes = $notes; exe = @{ url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/Tenaxfer.exe"
              sha256 = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower(); size = $exe.Length } } |
             ConvertTo-Json -Depth 4 | Set-Content build/bin/latest.json -Encoding utf8NoBOM

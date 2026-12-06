@@ -1,5 +1,9 @@
 **Tenaxfer-Setup.exe** installs Tenaxfer for your Windows user (no admin rights needed) and keeps it up to date by itself. **Tenaxfer.exe** is the portable version: run it from any folder; its data is stored in the `Tenaxfer-data` folder next to it. Both update themselves from now on.
 
+**Fix in v0.6.1**
+- The “what is new” text in the update window is cleaned of Windows line endings.
+- This is also the first release that v0.6.0 installs by itself – the update path is verified on Windows against the real release before it is published to everyone.
+
 **New in v0.6.0 – installer and automatic updates**
 - **Updates itself:** Tenaxfer checks for a new version shortly after it starts and then once a day. When there is one, it shows what is new and offers **Update and restart** – it downloads the update, verifies its checksum, replaces itself and restarts. Transfers continue where they stopped; servers, passwords and settings stay as they are. Works the same for the installed and the portable version.
 - **Installer** (`Tenaxfer-Setup.exe`): installs for the current Windows user without admin rights, adds a Start menu shortcut (desktop icon optional) and an entry in Apps & features for uninstalling. The installed version keeps its data in `%APPDATA%\Tenaxfer`; uninstalling leaves the data there.

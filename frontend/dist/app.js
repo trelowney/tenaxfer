@@ -1376,7 +1376,7 @@ async function afterDoneCountdown(mode) {
 function notesHtml(md) {
   const inl = (x) => esc(x).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>");
   let html = "", list = false;
-  for (const line of String(md || "").split("\n")) {
+  for (const line of String(md || "").split(/\r?\n/)) {
     const li = line.match(/^\s*- (.*)/);
     if (li && !list) { html += "<ul>"; list = true; }
     if (!li && list) { html += "</ul>"; list = false; }
