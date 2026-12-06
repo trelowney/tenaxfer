@@ -1,5 +1,10 @@
 Portable – stačí spustit `Spojka.exe`, data se ukládají do složky `Spojka-data` vedle něj. Aktualizace: aplikaci ukonči (tray → Ukončit) a nový `Spojka.exe` dej na místo starého – fronta, servery i nastavení zůstanou.
 
+**Oprava ve v0.2.6 – kontrola dalšího souboru visela**
+- Opraveno: když se jeden soubor kontroloval a dostahoval další, kontrola toho dalšího se nespustila, dokud nedostahoval ještě další soubor (a tak pořád dokola; poslední soubor se nezkontroloval nikdy). Kontrola čekala na volné spojení, které ale pokaždé dřív obsadil běžící přenos. Teď má kontrola vlastní spojení a nečeká na přenosy (pořád se kontroluje jen jeden soubor na server).
+- Soubor, který čeká, až doběhne kontrola jiného, ukazuje „čeká na kontrolu“ místo „kontroluji“. U kontrolovaného souboru se už neukazuje stará rychlost ani počet spojení.
+- Počet spojení u přenosu odpovídá nastaveným segmentům (dřív mohl ukazovat např. 0/9 při 5 segmentech).
+
 **Novinky a opravy ve v0.2.5**
 - Spojka si pamatuje naposledy otevřenou složku na serveru (pro každý server zvlášť) a po připojení se do ní vrátí. Když už neexistuje, otevře nejbližší nadřazenou, která existuje (i přes víc smazaných úrovní). Stejně se chová i složka v počítači.
 - Lišta fronty (Fronta / Hotové / Chyby, souhrn, ovládání) už nepřeskakuje mezi jedním a dvěma řádky podle toho, co se zrovna přenáší. Na jeden řádek se dá, když se vejde; v užším okně je na dvou, a to stabilně – rozhoduje jen šířka okna.

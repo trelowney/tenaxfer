@@ -32,6 +32,7 @@ type runState struct {
 	segCancel context.CancelFunc
 	schedReq  bool
 	replanReq atomic.Bool
+	hashWait  atomic.Bool // hotovo, čeká, až doběhne kontrola jiného souboru (1 na server)
 }
 
 type Engine struct {
@@ -1163,7 +1164,14 @@ func (e *Engine) Snapshot() []ItemView {
 				v.NextTry = rs.nextTry.UnixMilli()
 			}
 		}
-		v.Total = len(it.Segments)
+		// kolik spojení soubor může mít: nedokončené segmenty, nejvýš podle nastavení
+		v.Total = min(unfinished(it.Segments), max(1, e.settings.Segments))
+		if it.Status == StVerifying {
+			v.Speed, v.Active, v.Total = 0, 0, 0 // přenos skončil; kontrola nemá rychlost ani segmenty
+			if rs := e.running[it.ID]; rs != nil {
+				v.HashWait = rs.hashWait.Load()
+			}
+		}
 		out = append(out, v)
 	}
 	return out

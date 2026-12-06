@@ -984,11 +984,13 @@ function fillRow(el, row, now) {
   if (!g && status === "retrying" && row.nextTry > now) lbl += ` za ${Math.ceil((row.nextTry - now) / 1000)} s`;
   if (!g && status === "done") lbl = { ok: "hotovo · SHA-256 sedí", md5: "hotovo · MD5 sedí", sample: "hotovo · velikost a vzorky sedí", skipped: "hotovo · bez kontroly" }[row.verified] || "hotovo";
   if (g && status === "retrying") lbl = `navazuji (${g.nRetry})`;
+  if (!g && status === "verifying" && row.hashWait) lbl = "čeká na kontrolu";
+  setA(b, "title", !g && status === "verifying" ? (row.hashWait ? "Na serveru se právě kontroluje jiný soubor. Kontroluje se vždy jen jeden najednou, aby se server nepřetížil; tenhle přijde na řadu hned po něm." : "Porovnává se kontrolní součet (SHA-256) souboru v počítači a na serveru.") : "");
   setT(b, lbl);
   let s = `${bytes(done)} z ${bytes(size)}`;
   if (size > 0 && status !== "done") s += ` · ${Math.floor(pct)} %`;
   const avg = g ? g.avg : itemAvg(row);
-  if (ACTIVE.includes(status) && (speed > 0 || avg > 0)) {
+  if (ACTIVE.includes(status) && status !== "verifying" && (speed > 0 || avg > 0)) {
     s += ` · ${bytes(speed)}/s`;
     if (avg > 0) s += ` (průměr ${bytes(avg)}/s) · zbývá ${dur((size - done) / avg)}`;
     if (!g && row.total > 1) s += ` · ${row.active}/${row.total} spojení`;

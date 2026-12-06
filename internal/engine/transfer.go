@@ -423,9 +423,14 @@ func (e *Engine) withConn(ctx context.Context, srv Server, fn func(c *Conn) erro
 // withConnT: krátká operace na spojení z poolu s navazováním. limit=0 → hlídač toku dat;
 // limit>0 → dlouhá operace (hash na serveru), kde data netečou – hlídá jen keepalive + tvrdý limit.
 func (e *Engine) withConnT(ctx context.Context, srv Server, limit time.Duration, fn func(c *Conn) error) error {
+	return e.withConnX(ctx, srv, limit, false, fn)
+}
+
+// withConnX: extra = spojení mimo strop přenosů (jen kontrola hashe, viz pool.getX).
+func (e *Engine) withConnX(ctx context.Context, srv Server, limit time.Duration, extra bool, fn func(c *Conn) error) error {
 	attempt := 0
 	for {
-		c, release, err := e.pool.get(ctx, srv, e.secrets, e.hk, e.dialOpts(srv))
+		c, release, err := e.pool.getX(ctx, srv, e.secrets, e.hk, e.dialOpts(srv), extra)
 		if err == nil {
 			stop := context.AfterFunc(ctx, c.Close)
 			if limit > 0 {

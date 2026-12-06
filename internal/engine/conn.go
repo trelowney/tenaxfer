@@ -473,7 +473,18 @@ func (p *pool) sem(m map[string]chan struct{}, id string, n int) chan struct{} {
 
 // get vrátí spojení; release MUSÍ být zavoláno (ok=false => spojení se zahodí).
 func (p *pool) get(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeouts) (*Conn, func(ok bool), error) {
-	slots := p.sem(p.slots, s.ID, p.limit())
+	return p.getX(ctx, s, sec, hk, tm, false)
+}
+
+// getX: extra = spojení MIMO strop přenosů (kontrola hashe – nejvýš jedna na server, viz
+// hashSlot). Jinak by kontrola čekala na volné místo, které drží běžící přenosy, a uvolněné
+// místo by pokaždé dřív obsadil čekající segment – kontrola by se nespustila, dokud
+// nedostahuje další soubor.
+func (p *pool) getX(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeouts, extra bool) (*Conn, func(ok bool), error) {
+	slots := make(chan struct{}, 1)
+	if !extra {
+		slots = p.sem(p.slots, s.ID, p.limit())
+	}
 	select {
 	case slots <- struct{}{}:
 	case <-ctx.Done():

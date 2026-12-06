@@ -186,8 +186,9 @@ type ItemView struct {
 	Done     int64   `json:"done"`
 	Speed    float64 `json:"speed"` // B/s
 	Active   int     `json:"active"`
-	Total    int     `json:"total"`             // segmentů
-	NextTry  int64   `json:"nextTry,omitempty"` // unix ms
+	Total    int     `json:"total"`              // segmentů
+	HashWait bool    `json:"hashWait,omitempty"` // čeká na kontrolu (běží kontrola jiného souboru)
+	NextTry  int64   `json:"nextTry,omitempty"`  // unix ms
 	Name     string  `json:"name"`
 	ServerNm string  `json:"serverName"`
 }

@@ -115,7 +115,7 @@ func (e *Engine) remoteHash(ctx context.Context, it *Item, srv Server, p string)
 		hc := hashCmds[i]
 		var out string
 		var xerr error
-		err := e.withConnT(ctx, srv, limit, func(c *Conn) error {
+		err := e.withConnX(ctx, srv, limit, true, func(c *Conn) error { // vlastní spojení – nečeká na přenosy
 			// na serveru tvrdý limit o chlup delší než náš – i bez spojení skončí sám
 			out, xerr = c.Exec(limit+time.Minute, append(append([]string{}, hc.cmd...), p)...)
 			// chyba příkazu ≠ „server ho neumí“, dokud se neověří, že spojení žije –
@@ -151,10 +151,28 @@ func (e *Engine) hashSlot(ctx context.Context, id string) (func(), error) {
 	}
 	e.mu.Unlock()
 	select {
+	case ch <- struct{}{}: // volno hned
+		return func() { <-ch }, nil
+	default:
+	}
+	e.markHashWait(ctx, true) // v UI „čeká na kontrolu“, ne falešné „kontroluji“
+	defer e.markHashWait(ctx, false)
+	select {
 	case ch <- struct{}{}:
 		return func() { <-ch }, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	}
+}
+
+func (e *Engine) markHashWait(ctx context.Context, on bool) {
+	id, _ := ctx.Value(ctxKey{}).(string)
+	e.mu.Lock()
+	rs := e.running[id]
+	e.mu.Unlock()
+	if rs != nil {
+		rs.hashWait.Store(on)
+		e.emit()
 	}
 }
 
@@ -190,7 +208,12 @@ func (e *Engine) verify(ctx context.Context, it *Item, srv Server) (string, erro
 		local, label = l.h.md5, "md5"
 	default:
 		// server hash neumí → aspoň velikost + vzorky dat (začátek, střed, konec)
-		ok, err := e.samplesMatch(ctx, srv, localPath, remotePath, it.Size, true)
+		release, err := e.hashSlot(ctx, srv.ID) // i vzorky jen jedna kontrola na server, vlastním spojením
+		if err != nil {
+			return "", err
+		}
+		ok, err := e.samplesMatchX(ctx, srv, localPath, remotePath, it.Size, true, true)
+		release()
 		if err != nil {
 			return "", err
 		}

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -150,5 +151,74 @@ func TestExecCommandCarriesLimit(t *testing.T) {
 	a := shUnquote(cmd[strings.Index(cmd, " spojka ")+len(" spojka "):])
 	if len(a) != 5 || a[0] != "90" || a[1] != "sha256sum -- /a b/c'd" || a[4] != "/a b/c'd" {
 		t.Fatalf("%q", a)
+	}
+}
+
+// Kontrola nesmí čekat na volné spojení, které drží běžící přenosy: dřív kontrola dalšího
+// souboru visela, dokud další soubor nedostahoval a neuvolnil spojení (na uvolněné místo
+// vždycky dřív skočil čekající segment přenosu).
+func TestVerifyNotStarvedByTransfers(t *testing.T) {
+	ev := newEnv(t)
+	randFile(t, filepath.Join(ev.rdir, "v.bin"), 64<<10)
+	s := settings(3, 1)
+	s.MaxConnsPerServer = 3
+	e := ev.engine(s)
+	defer e.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// všechna 3 spojení drží „přenos“ a další segment čeká na volné místo
+	hold := make(chan struct{})
+	defer close(hold)
+	got := make(chan struct{}, 8)
+	for i := 0; i < 4; i++ {
+		go e.withConnT(ctx, ev.sv, time.Minute, func(c *Conn) error { got <- struct{}{}; <-hold; return nil })
+	}
+	for i := 0; i < 3; i++ {
+		select {
+		case <-got:
+		case <-time.After(10 * time.Second):
+			t.Fatal("přenosová spojení se nenavázala")
+		}
+	}
+	it := &Item{ID: "x", ServerID: ev.sv.ID, Remote: ev.rp("v.bin"), Size: 64 << 10}
+	done := make(chan error, 1)
+	go func() { _, _, err := e.remoteHash(ctx, it, ev.sv, it.Remote); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("kontrola čeká na spojení, které drží přenosy – nikdy se nespustí")
+	}
+}
+
+// Soubor, který čeká, až doběhne kontrola jiného, se v UI hlásí jako „čeká na kontrolu“.
+func TestHashWaitShown(t *testing.T) {
+	ev := newEnv(t)
+	var paths []string
+	for i := 0; i < 2; i++ {
+		n := fmt.Sprintf("w%d.bin", i)
+		randFile(t, filepath.Join(ev.rdir, n), 64<<10)
+		paths = append(paths, ev.rp(n))
+	}
+	ev.srv.hashDelay.Store(int64(3 * time.Second))
+	e := ev.engine(settings(1, 2))
+	defer e.Close()
+	e.EnqueueDownload(ev.sv.ID, paths, ev.ldir, false)
+	waitFor(t, 15*time.Second, "jeden kontroluje, druhý čeká na kontrolu", func() bool {
+		a, b := item(e, 0), item(e, 1)
+		return a.Status == StVerifying && b.Status == StVerifying && a.HashWait != b.HashWait
+	})
+	for _, v := range e.Snapshot() {
+		if v.Total != 0 || v.Speed != 0 {
+			t.Fatalf("%s: při kontrole ukazuje spojení %d / rychlost %v", v.Name, v.Total, v.Speed)
+		}
+	}
+	waitDone(t, e, 30*time.Second)
+	for _, v := range e.Snapshot() {
+		if v.HashWait || v.Verified != "ok" {
+			t.Fatalf("%s: hashWait=%v ověření %q", v.Name, v.HashWait, v.Verified)
+		}
 	}
 }

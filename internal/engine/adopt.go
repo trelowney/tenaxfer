@@ -52,6 +52,11 @@ func readAtFull(r io.ReaderAt, off, n int64) ([]byte, error) {
 
 // samplesMatch: porovná úseky lokálního a vzdáleného souboru v rozsahu [0, n).
 func (e *Engine) samplesMatch(ctx context.Context, srv Server, local, remote string, n int64, full bool) (bool, error) {
+	return e.samplesMatchX(ctx, srv, local, remote, n, full, false)
+}
+
+// samplesMatchX: extra = vlastní spojení mimo strop přenosů (při kontrole po přenosu).
+func (e *Engine) samplesMatchX(ctx context.Context, srv Server, local, remote string, n int64, full, extra bool) (bool, error) {
 	lf, err := os.Open(local)
 	if err != nil {
 		return false, nil
@@ -68,7 +73,7 @@ func (e *Engine) samplesMatch(ctx context.Context, srv Server, local, remote str
 		lb = append(lb, b)
 	}
 	same := true
-	err = e.withConn(ctx, srv, func(c *Conn) error {
+	err = e.withConnX(ctx, srv, 0, extra, func(c *Conn) error {
 		rf, err := c.SFTP.Open(remote)
 		if err != nil {
 			return err
