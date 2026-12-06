@@ -107,14 +107,51 @@ func (c *Conn) Close() {
 func (c *Conn) Dead() bool { return c.dead.Load() }
 
 // Exec spustí příkaz na serveru (pro sha256sum). Vrací stdout.
-func (c *Conn) Exec(cmd string) (string, error) {
+//
+// Příkaz běží přes execWrapper: bez pty server proces po zavření spojení NEZABIJE (sha256sum
+// by dál četl celý soubor) – proto drží stdin otevřený a wrapper proces ukončí, jakmile stdin
+// skončí (spojení zavřené, timeout, Stop, pád aplikace). Navíc před startem ukončí osiřelý
+// stejný příkaz (např. z dřívější verze), jednou za 15 s pípne na stderr, aby se mrtvé TCP
+// spojení na serveru vůbec poznalo, a po maxRun příkaz ukončí sám – i kdyby se o výpadku
+// spojení nikdy nedozvěděl. Proces tak na serveru NIKDY nezůstane viset.
+func (c *Conn) Exec(maxRun time.Duration, args ...string) (string, error) {
 	s, err := c.ssh.NewSession()
 	if err != nil {
 		return "", err
 	}
 	defer s.Close()
-	out, err := s.Output(cmd)
+	stdin, err := s.StdinPipe() // nic nepíšeme; EOF až po výsledku (nil Stdin by poslal EOF hned)
+	if err != nil {
+		return "", err
+	}
+	defer stdin.Close()
+	out, err := s.Output(execCommand(maxRun, args))
 	return string(out), err
+}
+
+// execWrapper: POSIX sh, bez apostrofů a zpětných lomítek (bezpečně v '…' i pro jiné shelly).
+// $1 = nejdelší doba běhu v s, $2 = příkaz jako text (pro nalezení osiřelých kopií v ps),
+// zbytek = příkaz.
+const execWrapper = `t=$1; w=$2; shift 2
+ps -wweo pid=,args= 2>/dev/null | while read -r q a; do [ "$a" = "$w" ] && kill "$q" 2>/dev/null; done
+exec 3<&0
+"$@" </dev/null 3<&- &
+p=$!
+( cat <&3 >/dev/null 2>&1; kill $p 2>/dev/null ) >/dev/null 2>&1 &
+( n=0; while kill -0 $p 2>/dev/null; do sleep 1 </dev/null >/dev/null 2>&1; n=$((n+1)); [ $n -ge $t ] && kill $p 2>/dev/null; [ $((n%15)) -eq 0 ] && { echo >&2 || kill $p 2>/dev/null; }; done ) 3<&- </dev/null &
+h=$!
+exec 3<&-
+wait $p
+r=$?
+kill $h 2>/dev/null
+exit $r`
+
+func execCommand(maxRun time.Duration, args []string) string {
+	q := make([]string, len(args))
+	for i, a := range args {
+		q[i] = shQuote(a)
+	}
+	return "sh -c " + shQuote(execWrapper) + " spojka " + strconv.Itoa(max(1, int(maxRun/time.Second))) + " " + shQuote(strings.Join(args, " ")) + " " + strings.Join(q, " ")
 }
 
 // Alive: odpoví server hned teď? (rozliší „příkaz na serveru selhal“ od „spadlo spojení“)

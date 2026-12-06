@@ -51,7 +51,8 @@ type Engine struct {
 	wg       sync.WaitGroup
 	loopDone chan struct{}
 	kickCh   chan struct{}
-	hashIdx  map[string]int // server → index příkazu pro hash, který tam funguje
+	hashIdx  map[string]int           // server → index příkazu pro hash, který tam funguje
+	hashSem  map[string]chan struct{} // server → semafor: nejvýš 1 hash najednou
 	lastTick time.Time
 	noSave   bool // test: simulace pádu
 
@@ -84,7 +85,7 @@ func New(dir string, sec Secrets) (*Engine, error) {
 		return nil, err
 	}
 	e := &Engine{p: paths{dir}, byID: map[string]*Item{}, running: map[string]*runState{},
-		secrets: sec, browse: map[string]*Conn{}, unknown: map[string]*UnknownHostError{}, loopDone: make(chan struct{}), kickCh: make(chan struct{}, 1), hashIdx: map[string]int{}}
+		secrets: sec, browse: map[string]*Conn{}, unknown: map[string]*UnknownHostError{}, loopDone: make(chan struct{}), kickCh: make(chan struct{}, 1), hashIdx: map[string]int{}, hashSem: map[string]chan struct{}{}}
 	e.hk = &hostKeys{path: e.p.knownHosts()}
 	e.settings = DefaultSettings()
 	if err := readJSON(e.p.settings(), &e.settings); err != nil && !errors.Is(err, os.ErrNotExist) {

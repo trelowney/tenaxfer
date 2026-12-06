@@ -55,18 +55,18 @@ func hashLocal(ctx context.Context, p string) (localHashes, error) {
 // Příkazy pro hash na serveru, v pořadí. Linux: sha256sum; macOS/BSD: shasum / sha256;
 // cokoli s OpenSSL; nakonec MD5. Server bez shellu (jen SFTP) → vzorky dat.
 type hashCmd struct {
-	kind string // "sha256" | "md5"
-	cmd  func(q string) string
-	last bool // hash je na konci výstupu (openssl: "SHA2-256(cesta)= hash")
+	kind string   // "sha256" | "md5"
+	cmd  []string // cesta se přidá jako poslední argument
+	last bool     // hash je na konci výstupu (openssl: "SHA2-256(cesta)= hash")
 }
 
 var hashCmds = []hashCmd{
-	{"sha256", func(q string) string { return "sha256sum -- " + q }, false},
-	{"sha256", func(q string) string { return "shasum -a 256 -- " + q }, false},
-	{"sha256", func(q string) string { return "sha256 -q -- " + q }, false},
-	{"sha256", func(q string) string { return "openssl dgst -sha256 " + q }, true},
-	{"md5", func(q string) string { return "md5sum -- " + q }, false},
-	{"md5", func(q string) string { return "md5 -q -- " + q }, false},
+	{"sha256", []string{"sha256sum", "--"}, false},
+	{"sha256", []string{"shasum", "-a", "256", "--"}, false},
+	{"sha256", []string{"sha256", "-q", "--"}, false},
+	{"sha256", []string{"openssl", "dgst", "-sha256"}, true},
+	{"md5", []string{"md5sum", "--"}, false},
+	{"md5", []string{"md5", "-q", "--"}, false},
 }
 
 func parseHash(out string, kind string, last bool) string {
@@ -86,7 +86,16 @@ func parseHash(out string, kind string, last bool) string {
 
 // remoteHash: zkusí příkazy (nejdřív ten, který na tomhle serveru fungoval minule).
 // Vrací ("", "", nil), když server hash neumí vůbec.
+//
+// Na jednom serveru běží vždy nejvýš JEDEN hash (hashSlot): čtení celého souboru zatíží disk
+// serveru a víc souběžných hashů (každý dokončený soubor, opakování po výpadku…) by ho
+// zahltilo. Proces na serveru po zavření spojení skončí (execWrapper v Conn.Exec).
 func (e *Engine) remoteHash(ctx context.Context, it *Item, srv Server, p string) (kind, sum string, err error) {
+	release, err := e.hashSlot(ctx, srv.ID)
+	if err != nil {
+		return "", "", err
+	}
+	defer release()
 	e.mu.Lock()
 	first, known := e.hashIdx[srv.ID]
 	e.mu.Unlock()
@@ -99,13 +108,16 @@ func (e *Engine) remoteHash(ctx context.Context, it *Item, srv Server, p string)
 			order = append(order, i)
 		}
 	}
-	limit := 2*time.Minute + time.Duration(it.Size/(50<<20))*time.Second
+	// štědrý limit (10 min + 2 MB/s; 200 GB ≈ 28 h): skutečný výpadek pozná keepalive; po limitu se spojení
+	// zavře a hash na serveru tím skončí – nevzniká další souběžný
+	limit := 10*time.Minute + time.Duration(it.Size/(2<<20))*time.Second
 	for _, i := range order {
 		hc := hashCmds[i]
 		var out string
 		var xerr error
 		err := e.withConnT(ctx, srv, limit, func(c *Conn) error {
-			out, xerr = c.Exec(hc.cmd(shQuote(p)))
+			// na serveru tvrdý limit o chlup delší než náš – i bez spojení skončí sám
+			out, xerr = c.Exec(limit+time.Minute, append(append([]string{}, hc.cmd...), p)...)
 			// chyba příkazu ≠ „server ho neumí“, dokud se neověří, že spojení žije –
 			// jinak by výpadek během výpočtu potichu shodil kontrolu ze SHA-256 na vzorky
 			if xerr != nil && !c.Alive(c.tm.keepWait) {
@@ -127,6 +139,23 @@ func (e *Engine) remoteHash(ctx context.Context, it *Item, srv Server, p string)
 		}
 	}
 	return "", "", nil
+}
+
+// hashSlot: semafor 1 hash na server; čeká, dokud předchozí neskončí (nebo do zrušení ctx).
+func (e *Engine) hashSlot(ctx context.Context, id string) (func(), error) {
+	e.mu.Lock()
+	ch := e.hashSem[id]
+	if ch == nil {
+		ch = make(chan struct{}, 1)
+		e.hashSem[id] = ch
+	}
+	e.mu.Unlock()
+	select {
+	case ch <- struct{}{}:
+		return func() { <-ch }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // verify: porovná přenesený soubor se zdrojem. Výsledek "ok" (SHA-256), "md5", "sample" (server

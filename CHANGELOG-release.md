@@ -1,5 +1,12 @@
 Portable – stačí spustit `Spojka.exe`, data se ukládají do složky `Spojka-data` vedle něj. Aktualizace: aplikaci ukonči (tray → Ukončit) a nový `Spojka.exe` dej na místo starého – fronta, servery i nastavení zůstanou.
 
+**Důležitá oprava ve v0.2.3 – přetížení serveru kontrolou SHA-256**
+- Opraveno: kontrola hashe (`sha256sum`) mohla na serveru zůstat běžet i po přerušení spojení, časovém limitu nebo restartu aplikace, a každý další pokus spustil nový výpočet. Při delším výpadku se jich nahromadily desítky a server (disk i procesor) se zahltil.
+- Na jednom serveru se teď kontroluje vždy jen **jeden soubor najednou**.
+- Výpočet na serveru vždy skončí spolu se spojením (výpadek, Stop, zavření aplikace) – nikdy nezůstane viset.
+- Starý zapomenutý výpočet téhož souboru (třeba z předchozí verze) se před novou kontrolou ukončí.
+- Limit na kontrolu je mnohem štědřejší (10 min + 1 min na každých 120 MB, např. 200 GB ≈ 28 h), aby i obří soubory stihly doběhnout i na pomalém disku. Skutečný výpadek spojení se pozná zvlášť do pár sekund. Navíc tentýž limit hlídá i server sám – po něm výpočet ukončí, i kdyby se o výpadku spojení nedozvěděl.
+
 **Novinky a opravy ve v0.2.2**
 - Hotové soubory už nezůstávají dole ve frontě – jsou jen v záložce „Hotové“. Průběh a zbývající čas složky je pořád počítají.
 

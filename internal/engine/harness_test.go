@@ -28,6 +28,8 @@ type testServer struct {
 	// hashCmds: které hash příkazy "server" umí (nil = jen sha256sum, prázdná mapa = žádný)
 	hashCmds  map[string]bool
 	execs     atomic.Int32
+	execNow   atomic.Int32 // právě běžící hashe
+	execMax   atomic.Int32 // nejvíc souběžných hashů (musí zůstat 1)
 	killExec  atomic.Int32
 	hashDelay atomic.Int64 // ns: jak dlouho "server" počítá hash (velký soubor na pomalém disku) // tolik příštích hash příkazů "spadne" uprostřed: server zavře celé spojení
 }
@@ -106,33 +108,36 @@ func (s *testServer) handle(nc net.Conn, cfg *ssh.ServerConfig) {
 					r.Reply(true, nil)
 					n := binary.BigEndian.Uint32(r.Payload)
 					cmd := string(r.Payload[4 : 4+n])
-					// jen `sha256sum -- '<cesta>'` (to klient posílá); hash spočítá test sám → funguje i na Windows
+					// klient posílá `sh -c '<wrapper>' spojka <limit s> '<text>' 'sha256sum' '--' '<cesta>'`;
+					// hash spočítá test sám → funguje i na Windows
 					code := uint32(127)
 					s.execs.Add(1)
 					if s.killExec.Add(-1) >= 0 {
 						nc.Close() // výpadek přesně během výpočtu hashe
 						return
 					}
+					now := s.execNow.Add(1)
+					for m := s.execMax.Load(); now > m && !s.execMax.CompareAndSwap(m, now); m = s.execMax.Load() {
+					}
 					time.Sleep(time.Duration(s.hashDelay.Load()))
+					s.execNow.Add(-1)
 					allowed := s.hashCmds
 					if allowed == nil {
 						allowed = map[string]bool{"sha256sum": true}
 					}
-					for _, name := range []string{"sha256sum", "md5sum"} {
-						q, ok := strings.CutPrefix(cmd, name+" -- ")
-						if !ok || !allowed[name] || len(q) < 2 {
-							continue
-						}
-						p := strings.ReplaceAll(q[1:len(q)-1], `'\''`, "'")
-						if b, err := os.ReadFile(p); err == nil {
-							if name == "md5sum" {
-								fmt.Fprintf(ch, "%x  %s\n", md5.Sum(b), p)
+					if i := strings.Index(cmd, " spojka "); strings.HasPrefix(cmd, "sh -c ") && i > 0 {
+						if a := shUnquote(cmd[i+len(" spojka "):]); len(a) == 5 && a[3] == "--" && allowed[a[2]] && (a[2] == "sha256sum" || a[2] == "md5sum") {
+							a = a[1:] // bez limitu
+							if b, err := os.ReadFile(a[3]); err == nil {
+								if a[1] == "md5sum" {
+									fmt.Fprintf(ch, "%x  %s\n", md5.Sum(b), a[3])
+								} else {
+									fmt.Fprintf(ch, "%x  %s\n", sha256.Sum256(b), a[3])
+								}
+								code = 0
 							} else {
-								fmt.Fprintf(ch, "%x  %s\n", sha256.Sum256(b), p)
+								code = 1
 							}
-							code = 0
-						} else {
-							code = 1
 						}
 					}
 					st := make([]byte, 4)
@@ -267,4 +272,39 @@ func (p *proxy) open() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return len(p.conns)
+}
+
+// shUnquote: rozdělí řetězec slov v '…' (s '\” uvnitř) – přesně to, co tvoří shQuote.
+func shUnquote(s string) []string {
+	var out []string
+	var cur strings.Builder
+	in, have := false, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case in && c == '\'':
+			in = false
+		case in:
+			cur.WriteByte(c)
+		case c == '\'':
+			in, have = true, true
+		case c == '\\' && i+1 < len(s):
+			i++
+			cur.WriteByte(s[i])
+			have = true
+		case c == ' ':
+			if have {
+				out = append(out, cur.String())
+				cur.Reset()
+				have = false
+			}
+		default:
+			cur.WriteByte(c)
+			have = true
+		}
+	}
+	if have {
+		out = append(out, cur.String())
+	}
+	return out
 }
