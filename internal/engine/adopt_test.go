@@ -310,3 +310,51 @@ func TestHashSurvivesDropDuringExec(t *testing.T) {
 		t.Fatalf("po výpadku během kontroly verified=%q, čekal ok (SHA-256)", v)
 	}
 }
+
+// Soubor v počítači nejde navázat (jiný obsah / větší) → podle nastavení přepsat / nechat / vedle.
+func TestMismatchModes(t *testing.T) {
+	for _, mode := range []string{"overwrite", "keep", "rename"} {
+		t.Run(mode, func(t *testing.T) {
+			ev := newEnv(t)
+			ra := randFile(t, filepath.Join(ev.rdir, "a.bin"), 4<<20)
+			rb := randFile(t, filepath.Join(ev.rdir, "b.bin"), 2<<20)
+			la := randFile(t, filepath.Join(ev.ldir, "a.bin"), 4<<20) // stejná velikost, jiný obsah → rozhodne hash
+			lb := randFile(t, filepath.Join(ev.ldir, "b.bin"), 3<<20) // větší než na serveru
+			st := settings(2, 2)
+			st.Mismatch = mode
+			e := ev.engine(st)
+			defer e.Close()
+			e.EnqueueDownload(ev.sv.ID, []string{ev.rp("a.bin"), ev.rp("b.bin")}, ev.ldir, false)
+			waitFor(t, 60*time.Second, "konec", func() bool {
+				for _, v := range e.Snapshot() {
+					if v.Status != StDone && v.Status != StError {
+						return false
+					}
+				}
+				return true
+			})
+			want := map[string]Status{"overwrite": StDone, "keep": StError, "rename": StDone}[mode]
+			for _, v := range e.Snapshot() {
+				if v.Status != want {
+					t.Fatalf("%s: stav %s (%s), čekal %s", v.Name, v.Status, v.Error, want)
+				}
+			}
+			switch mode {
+			case "overwrite":
+				checkFile(t, filepath.Join(ev.ldir, "a.bin"), ra)
+				checkFile(t, filepath.Join(ev.ldir, "b.bin"), rb)
+			case "keep":
+				checkFile(t, filepath.Join(ev.ldir, "a.bin"), la)
+				checkFile(t, filepath.Join(ev.ldir, "b.bin"), lb)
+			case "rename":
+				checkFile(t, filepath.Join(ev.ldir, "a.bin"), la)
+				checkFile(t, filepath.Join(ev.ldir, "b.bin"), lb)
+				checkFile(t, filepath.Join(ev.ldir, "a (1).bin"), ra)
+				checkFile(t, filepath.Join(ev.ldir, "b (1).bin"), rb)
+			}
+			if m, _ := filepath.Glob(filepath.Join(ev.ldir, "*.spojka-part")); len(m) > 0 {
+				t.Fatalf("zůstaly rozdělané soubory: %v", m)
+			}
+		})
+	}
+}

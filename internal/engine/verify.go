@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -180,6 +181,21 @@ func (e *Engine) verify(ctx context.Context, it *Item, srv Server) (string, erro
 	logf("%s: kontrola NESEDÍ (%s) – lokálně %s, server %s", it.Remote, label, local, remote)
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	// převzatý soubor uživatele nesedí → podle nastavení ho nechat (vrátit pod původní jméno)
+	if mode := e.settings.Mismatch; it.Dir == Download && it.Adopted > 0 && mode != "overwrite" {
+		why := "soubor v počítači se liší od serveru (" + label + ")"
+		if !e.restoreOriginalLocked(it) {
+			return "", fatal(fmt.Errorf("%s a nejde vrátit pod původní jméno – leží jako %s", why, filepath.Base(it.TempLocal())))
+		}
+		it.Existing, it.Adopted, it.Segments = false, 0, nil
+		e.dirty = true
+		if mode == "keep" {
+			return "", fatal(fmt.Errorf("%s – nechávám ho, jak je (Nastavení → Přenosy; nebo „Přenést znovu“)", why))
+		}
+		it.Local = e.freeLocalLocked(it)
+		it.Note = fmt.Sprintf("%s – původní nechávám, stahuji jako %s", why, filepath.Base(it.Local))
+		return "", errRestart
+	}
 	if it.Restarts < 1 {
 		it.Restarts++
 		it.Note = "kontrola nesouhlasila – přenáším znovu od začátku"

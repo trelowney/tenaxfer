@@ -26,9 +26,10 @@ type testServer struct {
 	ln   net.Listener
 	addr string
 	// hashCmds: které hash příkazy "server" umí (nil = jen sha256sum, prázdná mapa = žádný)
-	hashCmds map[string]bool
-	execs    atomic.Int32
-	killExec atomic.Int32 // tolik příštích hash příkazů "spadne" uprostřed: server zavře celé spojení
+	hashCmds  map[string]bool
+	execs     atomic.Int32
+	killExec  atomic.Int32
+	hashDelay atomic.Int64 // ns: jak dlouho "server" počítá hash (velký soubor na pomalém disku) // tolik příštích hash příkazů "spadne" uprostřed: server zavře celé spojení
 }
 
 func startServer(t *testing.T, user, pass string) *testServer {
@@ -112,6 +113,7 @@ func (s *testServer) handle(nc net.Conn, cfg *ssh.ServerConfig) {
 						nc.Close() // výpadek přesně během výpočtu hashe
 						return
 					}
+					time.Sleep(time.Duration(s.hashDelay.Load()))
 					allowed := s.hashCmds
 					if allowed == nil {
 						allowed = map[string]bool{"sha256sum": true}
@@ -156,7 +158,12 @@ type proxy struct {
 	mu       sync.Mutex
 	conns    map[net.Conn]net.Conn
 	hole     atomic.Bool  // "hotspot ticho": nic neprojde, spojení zůstanou otevřená
-	rate     atomic.Int64 // B/s na směr (0 = bez limitu)
+	rate     atomic.Int64 // B/s na směr a SPOJENÍ (0 = bez limitu)
+	maxConns atomic.Int32 // >0: další spojení nad limit se hned zavře (přetížený server / pomalý handshake)
+	// link: B/s na směr SDÍLENÉ všemi spojeními – jako skutečný hotspot (jedna linka pro všechny)
+	link     atomic.Int64
+	linkMu   sync.Mutex
+	linkNext map[*atomic.Int64]time.Time
 	fromSrv  atomic.Int64 // bajtů ze serveru ke klientovi
 	toSrv    atomic.Int64
 	accepted atomic.Int64
@@ -191,6 +198,12 @@ func (p *proxy) serve(c net.Conn) {
 		return
 	}
 	p.mu.Lock()
+	if m := p.maxConns.Load(); m > 0 && len(p.conns) >= int(m) {
+		p.mu.Unlock()
+		c.Close()
+		s.Close()
+		return
+	}
 	p.conns[c] = s
 	p.mu.Unlock()
 	go p.pipe(s, c, &p.toSrv)
@@ -212,6 +225,20 @@ func (p *proxy) pipe(dst, src net.Conn, ctr *atomic.Int64) {
 			}
 			if r := p.rate.Load(); r > 0 {
 				time.Sleep(time.Duration(float64(n) / float64(r) * float64(time.Second)))
+			}
+			if r := p.link.Load(); r > 0 { // fronta na sdílené lince
+				p.linkMu.Lock()
+				if p.linkNext == nil {
+					p.linkNext = map[*atomic.Int64]time.Time{}
+				}
+				at := p.linkNext[ctr]
+				if now := time.Now(); at.Before(now) {
+					at = now
+				}
+				at = at.Add(time.Duration(float64(n) / float64(r) * float64(time.Second)))
+				p.linkNext[ctr] = at
+				p.linkMu.Unlock()
+				time.Sleep(time.Until(at))
 			}
 			if _, werr := dst.Write(buf[:n]); werr != nil {
 				return

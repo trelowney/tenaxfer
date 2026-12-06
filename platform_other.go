@@ -38,3 +38,4 @@ func newPlatform(a *App) *platform            { return &platform{} }
 func (p *platform) hasTray() bool             { return false }
 func (p *platform) tooltip([]engine.ItemView) {}
 func (p *platform) close()                    {}
+func (p *platform) applyTray()                {}

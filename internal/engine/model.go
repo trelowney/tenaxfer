@@ -97,10 +97,14 @@ type Settings struct {
 	Verify            bool   `json:"verify"`            // sha256 po dokončení
 	AutoResume        bool   `json:"autoResume"`        // po spuštění pokračovat v rozdělaných
 	Conflict          string `json:"conflict"`          // "resume" (navázat/ověřit) | "rename" | "overwrite" | "skip"
-	MaxRetries        int    `json:"maxRetries"`        // 0 = nekonečně
-	DownloadDir       string `json:"downloadDir"`
-	LimitDownKB       int    `json:"limitDownKB"` // KB/s, 0 = neomezeno (celkem za všechny přenosy)
-	LimitUpKB         int    `json:"limitUpKB"`
+	// Mismatch: soubor v počítači nejde navázat (liší se od serveru / je větší):
+	// "overwrite" = stáhnout znovu a po dokončení nahradit | "keep" = nechat a hlásit chybu |
+	// "rename" = nechat a nový uložit vedle jako „název (1)“
+	Mismatch    string `json:"mismatch"`
+	MaxRetries  int    `json:"maxRetries"` // 0 = nekonečně
+	DownloadDir string `json:"downloadDir"`
+	LimitDownKB int    `json:"limitDownKB"` // KB/s, 0 = neomezeno (celkem za všechny přenosy)
+	LimitUpKB   int    `json:"limitUpKB"`
 
 	DataLimitMB     int    `json:"dataLimitMB"`     // 0 = vypnuto
 	DataLimitPeriod string `json:"dataLimitPeriod"` // "day" | "month"
@@ -168,6 +172,11 @@ func (s *Settings) normalize() {
 	case "resume", "rename", "overwrite", "skip":
 	default:
 		s.Conflict = d.Conflict
+	}
+	switch s.Mismatch {
+	case "overwrite", "keep", "rename":
+	default:
+		s.Mismatch = "overwrite" // dosavadní chování – starým nastavením se nic nemění
 	}
 }
 

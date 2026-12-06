@@ -1,15 +1,14 @@
-Portable – stačí spustit `Spojka.exe`, data se ukládají do složky `Spojka-data` vedle něj.
+Portable – stačí spustit `Spojka.exe`, data se ukládají do složky `Spojka-data` vedle něj. Aktualizace: aplikaci ukonči (tray → Ukončit) a nový `Spojka.exe` dej na místo starého – fronta, servery i nastavení zůstanou.
 
-**Novinky ve v0.2.0**
-- **Znovu stažená složka se doplní, ne zdvojí:** soubory, které v cíli už jsou, se ověří (SHA-256 / MD5 / vzorky dat) – sedí → nic se nestahuje; rozstažené se navážou od konce (po kontrole, že konec sedí se serverem); nesedící se stáhnou znovu. Funguje i pro nahrávání.
-- Kontrolní součet i na serverech bez `sha256sum` (shasum, openssl, MD5, jinak velikost + vzorky dat)
-- Před stažením kontrola volného místa na disku a datového limitu
-- U souborů a složek počet výpadků a jejich celková délka; graf rychlosti za 5 minut (výpadky červeně)
-- Průběh na ikoně v hlavním panelu Windows a v titulku okna
-- Porovnání panelů (jen tady / jiná velikost / stejné), oblíbené a nedávné složky
-- Průměrná rychlost a zbývající čas z průměru (soubor, složka i celá fronta – jako JDownloader)
-- Šetrné k procesoru: okno se překresluje max. 1× za sekundu a jen to, co se změnilo; schované okno a nečinný program nedělají nic
-- Hledání ve frontě, „Spustit hned“, „Přenést znovu“
-- Oprava: rozbalená složka ve frontě nefungovala správně
-
-Pokud už máš v0.1.0: Nastavení → Přenosy → „Soubor už existuje“ přepni na „ověřit a navázat“.
+**Novinky a opravy ve v0.2.1**
+- Opraveno: pád aplikace zhruba po 25 minutách běhu (sledování okna a ukazatel průběhu na hlavním panelu vyčerpaly systémový limit Windows).
+- Ikona v liště je jen při zapnutém „zavírat do lišty“; po vypnutí hned zmizí.
+- Opraveno: zavření zaseknutého spojení se v logu hlásilo zavádějícím „soubor na serveru je kratší, než byl“.
+- Opraveno: „výpadky N×“ a „navazuji“ se hlásily, i když data tekla – když se nepřipojil jen jeden ze segmentů. Teď je výpadek jen tehdy, když netečou žádná data; nepřipojený segment se tiše zkouší dál (vidět jako „3/5 spojení“).
+- Opraveno: během ověřování hashe (u velkých souborů i minuty) se stahovalo o soubor méně – ověřování už místo nezabírá.
+- Opraveno: složky „jedna po druhé“ – když první složce dobíhají poslední soubory, volná místa doplní další složka.
+- Opraveno: dvojklik na složku ji občas neotevřel.
+- Nové: šipka nahoru z disku vede na „Tento počítač“ (disky a známé složky).
+- Nové: Nastavení → Přenosy → „Když nejde navázat“ – přepsat / nechat původní a nový uložit jako „název (1)“ / nechat a nahlásit.
+- Kompaktnější vzhled: řádek fronty na jeden řádek, menší okraje, méně barev; hotové soubory zůstávají ve frontě dole; prázdný pruh u čekajících souborů se neukazuje.
+- Opraveno: výpadek spojení přesně během výpočtu hashe už nesníží kontrolu ze SHA-256 na vzorky.

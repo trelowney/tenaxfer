@@ -327,7 +327,7 @@ func TestParallelLimit(t *testing.T) {
 	waitFor(t, 60*time.Second, "vše hotovo", func() bool {
 		run, done := 0, 0
 		for _, v := range e.Snapshot() {
-			if v.Status == StRunning || v.Status == StRetrying || v.Status == StVerifying {
+			if v.Status == StRunning || v.Status == StRetrying { // ověřování místo nezabírá
 				run++
 			}
 			if v.Status == StDone {
@@ -577,4 +577,102 @@ func TestStopResumeCyclesAndRestart(t *testing.T) {
 		t.Fatalf("po navázání staženo %d MB, chybělo jen %d MB", got>>20, (int64(len(data))-d1)>>20)
 	}
 	t.Logf("po restartu dostaženo %d MB (chybělo %d MB), celkem ze serveru %d MB", (ev.px.fromSrv.Load()-before)>>20, (int64(len(data))-d1)>>20, ev.px.fromSrv.Load()>>20)
+}
+
+// Skutečný hotspot: JEDNA linka ~200 kB/s sdílená všemi spojeními (výchozí 3 soubory × 4 segmenty
+// = 12 spojení), produkční časy (data netečou 30 s, keepalive 5 s / 15 s). Nesmí to navazovat dokola.
+func TestSharedSlowLinkNoReconnects(t *testing.T) {
+	if testing.Short() {
+		t.Skip("dlouhý test")
+	}
+	defer func(s, k time.Duration) { StallOverride, KeepaliveTimeout = s, k }(StallOverride, KeepaliveTimeout)
+	StallOverride, KeepaliveTimeout = 0, 0
+	ev := newEnv(t)
+	want := map[string][]byte{}
+	var paths []string
+	for i := 0; i < 3; i++ {
+		n := fmt.Sprintf("s%d.bin", i)
+		want[n] = randFile(t, filepath.Join(ev.rdir, n), 3<<20)
+		paths = append(paths, ev.rp(n))
+	}
+	s := DefaultSettings()
+	s.Verify = true
+	e := ev.engine(s)
+	defer e.Close()
+	ev.px.link.Store(200 << 10)
+	start := time.Now()
+	e.EnqueueDownload(ev.sv.ID, paths, ev.ldir, false)
+	waitDone(t, e, 180*time.Second)
+	for n, d := range want {
+		checkFile(t, filepath.Join(ev.ldir, n), d)
+	}
+	att := 0
+	for _, it := range e.Snapshot() {
+		att += it.Attempts
+	}
+	t.Logf("9 MB přes sdílenou linku 200 kB/s za %v, ze serveru %d MB, navazování %d×", time.Since(start).Round(time.Second), ev.px.fromSrv.Load()>>20, att)
+	if att != 0 {
+		t.Fatalf("na pomalé, ale živé lince se navazovalo %d× (falešné výpadky)", att)
+	}
+}
+
+func TestAppLimitSlowNoReconnects(t *testing.T) {
+	if testing.Short() {
+		t.Skip("dlouhý test")
+	}
+	defer func(s, k time.Duration) { StallOverride, KeepaliveTimeout = s, k }(StallOverride, KeepaliveTimeout)
+	StallOverride, KeepaliveTimeout = 0, 0
+	ev := newEnv(t)
+	want := map[string][]byte{}
+	var paths []string
+	for i := 0; i < 3; i++ {
+		n := fmt.Sprintf("s%d.bin", i)
+		want[n] = randFile(t, filepath.Join(ev.rdir, n), 3<<20)
+		paths = append(paths, ev.rp(n))
+	}
+	s := DefaultSettings()
+	s.Verify = true
+	s.LimitDownKB = 200
+	e := ev.engine(s)
+	defer e.Close()
+
+	start := time.Now()
+	e.EnqueueDownload(ev.sv.ID, paths, ev.ldir, false)
+	waitDone(t, e, 180*time.Second)
+	for n, d := range want {
+		checkFile(t, filepath.Join(ev.ldir, n), d)
+	}
+	att := 0
+	for _, it := range e.Snapshot() {
+		att += it.Attempts
+	}
+	t.Logf("9 MB s limitem v aplikaci 200 kB/s za %v, ze serveru %d MB, navazování %d×", time.Since(start).Round(time.Second), ev.px.fromSrv.Load()>>20, att)
+	if att != 0 {
+		t.Fatalf("na pomalé, ale živé lince se navazovalo %d× (falešné výpadky)", att)
+	}
+}
+
+// Část segmentů se nepřipojí (server/linka víc spojení nepustí), ostatní stahují:
+// to NENÍ výpadek – žádné „výpadky N×“, stav zůstává „přenáší se“, soubor dojede celý.
+func TestPartialSegmentsNotOutage(t *testing.T) {
+	ev := newEnv(t)
+	data := randFile(t, filepath.Join(ev.rdir, "p.bin"), 16<<20)
+	ev.px.maxConns.Store(3)
+	ev.px.rate.Store(2 << 20)
+	e := ev.engine(settings(5, 1))
+	defer e.Close()
+	e.EnqueueDownload(ev.sv.ID, []string{ev.rp("p.bin")}, ev.ldir, false)
+	sawRetry := false
+	waitFor(t, 60*time.Second, "hotovo", func() bool {
+		v := item(e, 0)
+		if v.Status == StRetrying {
+			sawRetry = true
+		}
+		return v.Status == StDone || v.Status == StError
+	})
+	checkFile(t, filepath.Join(ev.ldir, "p.bin"), data)
+	v := item(e, 0)
+	if v.Outages != 0 || sawRetry {
+		t.Fatalf("data tekla, ale hlásilo se výpadků %d× (navazuji: %v)", v.Outages, sawRetry)
+	}
 }

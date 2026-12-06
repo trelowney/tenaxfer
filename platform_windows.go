@@ -217,6 +217,7 @@ type platform struct {
 	tb        chan tbState
 	pending   []engine.ItemView
 	timerOn   bool
+	trayHide  atomic.Bool
 }
 
 func newPlatform(a *App) *platform {
@@ -246,6 +247,70 @@ func (p *platform) onReady() {
 	quit := systray.AddMenuItem("Ukončit", "Ukončit Spojku (přenosy naváží po dalším spuštění)")
 	quit.Click(p.a.Quit)
 	p.ready.Store(true)
+	p.applyTray()
+}
+
+// applyTray: ikona v liště jen při zapnutém „zavírat do lišty“ – bez něj by v liště
+// visela ikona, která nic nenabízí (okno se křížkem stejně ukončí).
+func (p *platform) applyTray() {
+	p.trayHide.Store(!p.a.eng.Settings().CloseToTray)
+	setTrayHidden(p.trayHide.Load())
+}
+
+var (
+	procShellNotifyIcon = shell32.NewProc("Shell_NotifyIconW")
+	procFindWindowExW   = user32.NewProc("FindWindowExW")
+	systrayClassName, _ = windows.UTF16PtrFromString("SystrayClass")
+)
+
+// nidState: NOTIFYICONDATAW (stejné rozložení jako v knihovně systray) jen pro NIF_STATE.
+type nidState struct {
+	Size                       uint32
+	Wnd                        windows.HWND
+	ID, Flags, CallbackMessage uint32
+	Icon                       windows.Handle
+	Tip                        [128]uint16
+	State, StateMask           uint32
+	Info                       [256]uint16
+	Timeout, Version           uint32
+	InfoTitle                  [64]uint16
+	InfoFlags                  uint32
+	GuidItem                   windows.GUID
+	BalloonIcon                windows.Handle
+}
+
+// trayWindow: okno knihovny systray v tomto procesu (třída „SystrayClass“).
+func trayWindow() windows.HWND {
+	pid := uint32(os.Getpid())
+	var h uintptr
+	for i := 0; i < 1000; i++ {
+		h, _, _ = procFindWindowExW.Call(0, h, uintptr(unsafe.Pointer(systrayClassName)), 0)
+		if h == 0 {
+			return 0
+		}
+		var p uint32
+		windows.GetWindowThreadProcessId(windows.HWND(h), &p)
+		if p == pid {
+			return windows.HWND(h)
+		}
+	}
+	return 0
+}
+
+// setTrayHidden: schová/ukáže ikonu (NIS_HIDDEN) – knihovna systray to neumí a znovu
+// spustit po Quit nejde. Ikona i menu zůstávají připravené, jen nejsou vidět.
+func setTrayHidden(hide bool) {
+	h := trayWindow()
+	if h == 0 {
+		return
+	}
+	const nimModify, nifState, nisHidden = 0x1, 0x8, 0x1
+	n := nidState{Wnd: h, ID: 100, Flags: nifState, StateMask: nisHidden}
+	if hide {
+		n.State = nisHidden
+	}
+	n.Size = uint32(unsafe.Sizeof(n))
+	procShellNotifyIcon.Call(nimModify, uintptr(unsafe.Pointer(&n)))
 }
 
 func (p *platform) hasTray() bool { return p.ready.Load() }
@@ -323,6 +388,9 @@ func (p *platform) tooltip(v []engine.ItemView) {
 	}
 	if p.ready.Load() {
 		systray.SetTooltip(tip)
+		if p.trayHide.Load() {
+			setTrayHidden(true) // i po restartu Průzkumníka, který ikonu přidá znovu
+		}
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"time"
 )
@@ -104,15 +105,14 @@ func (e *Engine) adoptDownload(ctx context.Context, it *Item, srv Server, size, 
 		return nil
 	}
 	ls := fi.Size()
-	if ls == 0 || ls > size {
+	if ls == 0 {
 		e.mu.Lock()
-		if ls > size {
-			e.noteLocked(it, "soubor v počítači je větší než na serveru – stahuji znovu")
-		} else {
-			it.Existing = false
-		}
+		it.Existing = false
 		e.mu.Unlock()
 		return nil
+	}
+	if ls > size {
+		return e.mismatchDownload(it, "soubor v počítači je větší než na serveru")
 	}
 	whole := ls == size
 	verify := e.Settings().Verify
@@ -123,10 +123,7 @@ func (e *Engine) adoptDownload(ctx context.Context, it *Item, srv Server, size, 
 			return err // síť → navazování jako u přenosu
 		}
 		if !ok {
-			e.mu.Lock()
-			e.noteLocked(it, "soubor v počítači se liší od serveru – stahuji znovu")
-			e.mu.Unlock()
-			return nil
+			return e.mismatchDownload(it, "soubor v počítači se liší od serveru")
 		}
 	}
 	if err := os.Rename(it.Local, it.TempLocal()); err != nil {
@@ -282,4 +279,53 @@ func prefixDone(segs []Segment) int64 {
 		end = max(end, g.Start+g.Done)
 	}
 	return end
+}
+
+// mismatchDownload: existující soubor (ještě pod svým jménem) nejde navázat. Podle nastavení
+// ho přepsat (stáhnout znovu, nahradit až po dokončení), nechat (chyba), nebo stáhnout vedle.
+func (e *Engine) mismatchDownload(it *Item, why string) error {
+	mode := e.Settings().Mismatch
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	it.Existing = false
+	e.dirty = true
+	switch mode {
+	case "keep":
+		return fatal(fmt.Errorf("%s – nechávám ho, jak je (Nastavení → Přenosy; nebo „Přenést znovu“)", why))
+	case "rename":
+		it.Local = e.freeLocalLocked(it)
+		it.Note = fmt.Sprintf("%s – původní nechávám, stahuji jako %s", why, filepath.Base(it.Local))
+	default:
+		it.Note = why + " – stahuji znovu (po dokončení nahradí původní)"
+	}
+	return nil
+}
+
+// freeLocalLocked: „název (1).ext“, který neexistuje a nedrží ho jiná položka.
+func (e *Engine) freeLocalLocked(it *Item) string {
+	claimed := e.claimedLocked(Download)
+	return uniqueName(filepath.Dir(it.Local), filepath.Base(it.Local), func(p string) bool {
+		if o := claimed[p]; o != nil && o != it {
+			return true
+		}
+		_, err := os.Stat(p)
+		_, err2 := os.Stat(p + ".spojka-part")
+		return err == nil || err2 == nil
+	}, filepath.Join)
+}
+
+// restoreOriginalLocked: převzatý soubor (teď .spojka-part) vrátit pod původní jméno přesně tak,
+// jak ho uživatel měl (prvních Adopted bajtů). true = podařilo se.
+func (e *Engine) restoreOriginalLocked(it *Item) bool {
+	if it.Dir != Download || it.Adopted <= 0 {
+		return false
+	}
+	if _, err := os.Stat(it.Local); err == nil {
+		return false
+	}
+	if os.Rename(it.TempLocal(), it.Local) != nil {
+		return false
+	}
+	os.Truncate(it.Local, it.Adopted)
+	return true
 }

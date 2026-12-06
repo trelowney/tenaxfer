@@ -347,6 +347,10 @@ func (r *segRun) download(ctx context.Context, c *Conn) error {
 		if rerr != nil {
 			if errors.Is(rerr, io.EOF) && pos < seg.End {
 				flush()
+				// EOF vrací i spojení, které právě zavřel hlídač toku – soubor se ověří znovu
+				if fi, serr := rf.Stat(); serr != nil || fi.Size() >= seg.End {
+					return fmt.Errorf("čtení přerušeno (spojení zavřeno)")
+				}
 				return fmt.Errorf("soubor na serveru je kratší, než byl (%d < %d)", pos, seg.End)
 			}
 			if !errors.Is(rerr, io.EOF) {
@@ -584,6 +588,7 @@ func (e *Engine) finish(ctx context.Context, it *Item, srv Server) error {
 	verify := e.Settings().Verify
 	if verify {
 		e.setStatus(it.ID, StVerifying, "")
+		e.kick() // data jsou stažená → místo pro další soubor hned
 		res, err := e.verify(ctx, it, srv)
 		if err != nil {
 			return err

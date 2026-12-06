@@ -4,6 +4,7 @@ package main
 
 import (
 	"os"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -31,40 +32,60 @@ type monitorInfo struct {
 	flags   uint32
 }
 
-// ourWindow: hlavní okno Wails tohoto procesu (třída "wailsWindow").
-func ourWindow() windows.HWND {
-	pid := uint32(os.Getpid())
-	var found windows.HWND
-	cb := syscall.NewCallback(func(h windows.HWND, _ uintptr) uintptr {
+// Windows callbacky (syscall.NewCallback) se nikdy neuvolňují a proces jich smí mít jen ~2000.
+// Proto vznikají jednou při startu a stav si předávají přes proměnné pod zámkem –
+// dřív se tvořil nový callback při každém volání (každé 2 s + při každé změně průběhu
+// na hlavním panelu) a aplikace po ~25 minutách spadla.
+var (
+	enumMu      sync.Mutex
+	enumPid     = uint32(os.Getpid())
+	enumFound   windows.HWND
+	enumWorks   []rect
+	enumPrimary rect
+
+	enumWindowsCb = syscall.NewCallback(func(h windows.HWND, _ uintptr) uintptr {
 		var p uint32
 		windows.GetWindowThreadProcessId(h, &p)
-		if p != pid {
+		if p != enumPid {
 			return 1
 		}
 		buf := make([]uint16, 64)
 		n, _ := windows.GetClassName(h, &buf[0], int32(len(buf)))
 		if n > 0 && windows.UTF16ToString(buf[:n]) == "wailsWindow" {
-			found = h
+			enumFound = h
 			return 0
 		}
 		return 1
 	})
-	windows.EnumWindows(cb, nil)
-	return found
-}
 
-func monitors() (works []rect, primary rect) {
-	cb := syscall.NewCallback(func(hm uintptr, _ uintptr, _ uintptr, _ uintptr) uintptr {
+	enumMonitorsCb = syscall.NewCallback(func(hm uintptr, _ uintptr, _ uintptr, _ uintptr) uintptr {
 		mi := monitorInfo{size: uint32(unsafe.Sizeof(monitorInfo{}))}
 		if r, _, _ := procGetMonitorInfo.Call(hm, uintptr(unsafe.Pointer(&mi))); r != 0 {
-			works = append(works, mi.work)
+			enumWorks = append(enumWorks, mi.work)
 			if mi.flags&1 != 0 { // MONITORINFOF_PRIMARY
-				primary = mi.work
+				enumPrimary = mi.work
 			}
 		}
 		return 1
 	})
-	procEnumDisplayMonitors.Call(0, 0, cb, 0)
+)
+
+// ourWindow: hlavní okno Wails tohoto procesu (třída "wailsWindow").
+func ourWindow() windows.HWND {
+	enumMu.Lock()
+	defer enumMu.Unlock()
+	enumFound = 0
+	windows.EnumWindows(enumWindowsCb, nil)
+	return enumFound
+}
+
+func monitors() (works []rect, primary rect) {
+	enumMu.Lock()
+	enumWorks, enumPrimary = nil, rect{}
+	procEnumDisplayMonitors.Call(0, 0, enumMonitorsCb, 0)
+	works, primary = enumWorks, enumPrimary
+	enumWorks = nil
+	enumMu.Unlock()
 	if primary.w() == 0 && len(works) > 0 {
 		primary = works[0]
 	}

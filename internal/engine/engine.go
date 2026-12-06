@@ -321,6 +321,13 @@ func (e *Engine) noteRetry(ctx context.Context, attempt int, err error) {
 	id, _ := ctx.Value(ctxKey{}).(string)
 	e.mu.Lock()
 	if it := e.byID[id]; it != nil {
+		// Jen jedno spojení (segment) se nepřipojilo / spadlo, ale ostatní dál stahují → to není
+		// výpadek: nepočítat, neukazovat „navazuji“; segment to zkouší tiše znovu (vidět je to na „3/5 spojení“).
+		if rs := e.running[id]; rs != nil && it.Status == StRunning && rs.active.Load() > 0 &&
+			time.Since(time.Unix(0, rs.prog.last.Load())) < 3*time.Second {
+			e.mu.Unlock()
+			return
+		}
 		if it.Status != StRetrying {
 			it.Outages++
 		}
@@ -957,13 +964,20 @@ func (e *Engine) schedule() {
 	if e.ctx.Err() != nil || e.schedPaused {
 		return
 	}
-	n := len(e.running)
+	// ověřování hashe (server čte celý soubor – u velkých i minuty) nezabírá místo pro stahování
+	n := 0
+	for id := range e.running {
+		if it := e.byID[id]; it == nil || it.Status != StVerifying {
+			n++
+		}
+	}
 	// Složky jedna po druhé: soubor ze složky se spustí, jen když žádná dřívější složka
-	// (podle pořadí ve frontě) nemá nic čekajícího ani běžícího. Samostatné soubory se neblokují.
+	// (podle pořadí ve frontě) nemá nic ČEKAJÍCÍHO. Když předchozí složce dobíhají poslední
+	// soubory, volná místa už doplní další složka (jinak by místa zůstala ležet ladem).
 	openGroup := ""
 	if !e.settings.ParallelFolders {
 		for _, it := range e.items {
-			if it.GroupID != "" && (it.Status == StQueued || e.running[it.ID] != nil) {
+			if it.GroupID != "" && it.Status == StQueued && e.running[it.ID] == nil {
 				openGroup = it.GroupID
 				break
 			}

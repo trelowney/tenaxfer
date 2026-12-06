@@ -151,7 +151,6 @@ class Pane {
     }));
     this.tb.addEventListener("mousedown", (e) => this.onRowDown(e));
     this.tb.addEventListener("click", (e) => this.onRowClick(e));
-    this.tb.addEventListener("dblclick", (e) => { const tr = e.target.closest("tr"); if (tr) this.activate(this.entry(tr.dataset.p)); });
     this.tb.addEventListener("contextmenu", (e) => { e.preventDefault(); if (e.target.closest("tr")) this.rowMenu(e); });
     this.wrap.addEventListener("contextmenu", (e) => { if (e.target.closest("tr")) return; e.preventDefault(); this.bgMenu(e); });
     this.wrap.addEventListener("mousedown", (e) => { if (!e.target.closest("tr") && e.target.closest(".listwrap") && !e.target.closest("thead")) { this.sel.clear(); this.render(); } });
@@ -191,18 +190,19 @@ class Pane {
       this.sel = new Set([...this.sel].filter((p) => names.has(p)));
       if (!same) { this.filter = ""; $(".filter", this.el).value = ""; this.wrap.scrollTop = 0; }
       $(".path", this.el).value = dir;
-      this.pushHistory(dir);
+      if (dir) this.pushHistory(dir);
       this.render();
       if (st.compare) other(this).render();
-      if (this.local) rememberLocal(dir);
+      if (this.local && dir) rememberLocal(dir);
     } catch (e) {
       fail(e);
       $(".path", this.el).value = this.dir;
     }
   }
+  get root() { return this.local && this.dir === ""; } // „Tento počítač“: disky a známé složky
   async up() {
     if (!this.ready) return;
-    if (this.local) { const p = await A().LocalParent(this.dir); if (p && p !== this.dir) this.load(p); }
+    if (this.local) { if (this.root) return; const p = await A().LocalParent(this.dir); this.load(p); }
     else this.load(rparent(this.dir));
   }
 
@@ -254,7 +254,7 @@ class Pane {
     const on = this.ready && favs.includes(this.dir);
     fav.textContent = on ? "★" : "☆";
     fav.classList.toggle("on", on);
-    fav.disabled = !this.ready;
+    fav.disabled = !this.ready || !this.dir;
     pl.disabled = !this.ready;
     const opt = (p, label) => `<option value="${esc(p)}">${esc(label || p)}</option>`;
     let html = `<option value="">${this.local ? "Přejít…" : "Oblíbené…"}</option>`;
@@ -333,17 +333,35 @@ class Pane {
     const can = this.ready && other(this).ready;
     $$(".pane-actions [data-act]", this.el).forEach((b) => {
       const a = b.dataset.act;
-      if (a === "upload" || a === "download") b.disabled = !can || !this.sel.size;
+      if (a === "download") b.disabled = !can || !this.sel.size || other(this).root;
+      else if (a === "upload") b.disabled = !can || !this.sel.size;
+      else if (a === "sync" && this.root) b.disabled = true;
+      else if (a === "mkdir" && this.root) b.disabled = true;
       else if (a === "downloadTo") b.disabled = !this.ready || !this.sel.size;
       else if (a === "sync") b.disabled = !can;
       else b.disabled = !this.ready;
     });
   }
 
+  // jen přebarvit výběr – NEpřestavovat řádky (nový řádek pod myší = dvojklik se nespáruje)
+  paintSel() {
+    for (const tr of this.tb.rows) {
+      const p = tr.dataset.p;
+      tr.classList.toggle("sel", this.sel.has(p));
+      tr.classList.toggle("cur", this.anchor === p);
+    }
+    this.foot();
+    this.updateActions();
+  }
   onRowDown(e) {
     const tr = e.target.closest("tr");
     if (!tr) return;
     const p = tr.dataset.p;
+    if (e.button === 0 && e.detail === 2 && !e.ctrlKey && !e.shiftKey) { // dvojklik = otevřít
+      this.pendingSingle = null;
+      this.sel = new Set([p]); this.anchor = p;
+      return this.activate(this.entry(p));
+    }
     if (e.button === 2 && this.sel.has(p)) return;
     // klik na už vybraný řádek bez modifikátorů: výběr se upraví až na "click" (aby šlo táhnout víc souborů)
     if (e.button === 0 && this.sel.has(p) && !e.ctrlKey && !e.shiftKey) { this.pendingSingle = p; return; }
@@ -360,14 +378,14 @@ class Pane {
       this.sel = new Set([p]);
       this.anchor = p;
     }
-    this.render();
+    this.paintSel();
   }
   onRowClick(e) {
     const tr = e.target.closest("tr");
     if (tr && this.pendingSingle === tr.dataset.p) {
       this.sel = new Set([tr.dataset.p]);
       this.anchor = tr.dataset.p;
-      this.render();
+      this.paintSel();
     }
     this.pendingSingle = null;
   }
@@ -391,6 +409,7 @@ class Pane {
   }
 
   async mkdir() {
+    if (this.root) return;
     const n = await promptBox("Nová složka", "Název");
     if (!n) return;
     try {
@@ -401,6 +420,7 @@ class Pane {
     } catch (e) { fail(e); }
   }
   async rename(en) {
+    if (this.root) return;
     const n = await promptBox("Přejmenovat", "Nový název", en.name);
     if (!n || n === en.name) return;
     try {
@@ -409,7 +429,7 @@ class Pane {
     } catch (e) { fail(e); }
   }
   async del(sel) {
-    if (!sel.length) return;
+    if (!sel.length || this.root) return;
     const dirs = sel.filter((x) => x.isDir).length;
     const what = sel.length === 1 ? `<b>${esc(sel[0].name)}</b>` : `${sel.length} položek`;
     const ok = this.local
@@ -428,7 +448,10 @@ class Pane {
     const one = sel.length === 1 ? sel[0] : null;
     const can = other(this).ready;
     const copy = () => { A().CopyText(sel.map((x) => x.path).join("\n")); toast("Zkopírováno"); };
-    const items = this.local ? [
+    const items = this.root ? [
+      one && { label: "Otevřít", key: "Enter", run: () => this.activate(one) },
+      { label: "Ukázat v Průzkumníku", run: () => A().OpenLocal(sel[0].path) },
+    ] : this.local ? [
       one && { label: "Otevřít", key: "Enter", run: () => this.activate(one) },
       { label: "Nahrát na server →", disabled: !can, run: () => upload(sel.map((x) => x.path), panes.R.dir) },
       "-",
@@ -454,7 +477,7 @@ class Pane {
     showMenu(e.clientX, e.clientY, items);
   }
   bgMenu(e) {
-    if (!this.ready) return;
+    if (!this.ready || this.root) return;
     showMenu(e.clientX, e.clientY, [
       { label: "Nová složka…", key: "F7", run: () => this.mkdir() },
       !this.local && { label: "Nahrát soubory…", run: async () => { const f = await A().PickFiles("Nahrát soubory"); if (f?.length) upload(f, this.dir); } },
@@ -475,7 +498,7 @@ class Pane {
       i = Math.max(0, Math.min(rows.length - 1, i));
       if (extend) this.sel.add(rows[i]); else this.sel = new Set([rows[i]]);
       this.anchor = rows[i];
-      this.render();
+      this.paintSel();
       $(`tr[data-p="${CSS.escape(rows[i])}"]`, this.tb)?.scrollIntoView({ block: "nearest" });
     };
     const cur = rows.indexOf(this.anchor);
@@ -492,10 +515,10 @@ class Pane {
       case "End": e.preventDefault(); return move(rows.length - 1, false);
       case "PageDown": e.preventDefault(); return move(cur + 15, false);
       case "PageUp": e.preventDefault(); return move(cur - 15, false);
-      case "Escape": this.sel.clear(); return this.render();
+      case "Escape": this.sel.clear(); return this.paintSel();
       case "Tab": e.preventDefault(); return setFocus(e.shiftKey ? (this.local ? "Q" : "L") : (this.local ? "R" : "Q"));
     }
-    if (e.ctrlKey && (e.key === "a" || e.key === "A")) { e.preventDefault(); this.sel = new Set(rows); this.render(); }
+    if (e.ctrlKey && (e.key === "a" || e.key === "A")) { e.preventDefault(); this.sel = new Set(rows); this.paintSel(); }
     else if (e.ctrlKey && (e.key === "c" || e.key === "C") && sel.length) { A().CopyText(sel.map((x) => x.path).join("\n")); toast("Cesta zkopírována"); }
     else if (e.key.length === 1 && !e.ctrlKey && !e.altKey && e.key !== " ") { // skok na položku začínající písmenem
       const ch = e.key.toLowerCase();
@@ -548,6 +571,7 @@ async function enqueueChecked(call, what) {
 }
 function download(paths, localDir) {
   if (!paths.length || !st.connected) return;
+  if (!localDir) return toast("V levém panelu nejdřív otevři složku, kam se má stahovat", true);
   const id = st.cur;
   return enqueueChecked((force) => A().Download(id, paths, localDir, force), "ke stažení");
 }
@@ -791,7 +815,8 @@ async function editServer(s) {
 const statusLabel = { queued: "čeká", running: "", retrying: "navazuji", verifying: "kontroluji", paused: "zastaveno", done: "hotovo", error: "chyba" };
 const ACTIVE = ["running", "retrying", "verifying"];
 const STOPPABLE = ["running", "retrying", "verifying", "queued"];
-const inTab = (it, tab) => (tab === "done" ? it.status === "done" : tab === "error" ? it.status === "error" : !["done", "error"].includes(it.status));
+// Fronta ukazuje i hotové (spadnou dolů), ať soubor po dokončení nezmizí z očí; chyby mají svou záložku
+const inTab = (it, tab) => (tab === "done" ? it.status === "done" : tab === "error" ? it.status === "error" : it.status !== "error");
 
 $$(".tab").forEach((t) => (t.onclick = () => {
   st.tab = t.dataset.tab;
@@ -818,13 +843,15 @@ function buildRows() {
       g.items.push(it);
     } else rows.push(it);
   }
+  const fin = (r) => (r.isGroup ? r.items.every((x) => x.status === "done") : r.status === "done") ? 1 : 0;
+  const doneLast = (a) => a.map((r, i) => [r, i]).sort((x, y) => fin(x[0]) - fin(y[0]) || x[1] - y[1]).map((x) => x[0]);
   const out = [];
-  for (const r of rows) {
+  for (const r of doneLast(rows)) {
     if (r.isGroup && r.items.length === 1) { out.push(r.items[0]); continue; }
     out.push(r);
     if (r.isGroup && st.expanded.has(r.gid)) {
       const MAX = 400;
-      r.items.slice(0, MAX).forEach((it) => out.push({ ...it, child: true, id: it.id }));
+      doneLast(r.items).slice(0, MAX).forEach((it) => out.push({ ...it, child: true, id: it.id }));
       if (r.items.length > MAX) out.push({ more: true, id: "m:" + r.gid, n: r.items.length - MAX });
     }
   }
@@ -912,7 +939,8 @@ function fillRow(el, row, now) {
   const size = g ? g.size : row.size, done = g ? g.done : row.done, speed = g ? g.speed : row.speed || 0;
   const ids = qIds(row);
   const selected = ids.length > 0 && ids.every((id) => st.qsel.has(id));
-  setA(el, "className", `tr ${status}${row.child ? " child" : ""}${selected ? " sel" : ""}`);
+  const nobar = done <= 0 && !ACTIVE.includes(status); // čekající bez staženého kusu: prázdný pruh nemá smysl
+  setA(el, "className", `tr ${status}${row.child ? " child" : ""}${selected ? " sel" : ""}${nobar ? " nobar" : ""}`);
   setT($(".tw", el), row.isGroup ? (st.expanded.has(row.gid) ? "▾" : "▸") : "");
   setA($(".tw", el), "title", row.isGroup ? "Rozbalit / sbalit (Enter, šipky ← →)" : "");
   setT($(".dir", el), row.dir === "down" ? "↓" : "↑");
@@ -922,7 +950,7 @@ function fillRow(el, row, now) {
     ? `${esc(row.name)}<small>složka · ${g.nDone}/${g.n} souborů${g.nErr ? ` · ${g.nErr} s chybou` : ""} · ${esc(row.serverName || "")}</small>`
     : `${esc(row.name)}${row.child ? "" : `<small>${esc(row.serverName || "")}</small>`}`;
   if (nm.innerHTML !== nmHtml) nm.innerHTML = nmHtml;
-  setA(nm, "title", row.isGroup ? row.name : row.dir === "down" ? `${row.remote}\n→ ${row.local}` : `${row.local}\n→ ${row.remote}`);
+  setA(nm, "title", (!g && row.note ? row.note + "\n" : "") + (row.isGroup ? row.name : row.dir === "down" ? `${row.remote}\n→ ${row.local}` : `${row.local}\n→ ${row.remote}`));
   const pct = size > 0 ? (done / size) * 100 : status === "done" ? 100 : 0;
   const bar = $(".bar > div", el), tf = `scaleX(${(pct / 100).toFixed(3)})`;
   if (bar.style.transform !== tf) bar.style.transform = tf; // jen kompozice, žádný přepočet layoutu
@@ -949,7 +977,7 @@ function fillRow(el, row, now) {
   if (!g) {
     if (status === "retrying") msg = row.error ? `${row.error} (pokus ${row.attempts})` : "";
     else if (status === "error") msg = row.error || "";
-    else if (row.note) { msg = row.note; note = true; }
+    else if (row.note) { note = true; }
   } else if (g.nErr && st.tab !== "done") msg = `${g.nErr} soubor(ů) s chybou – detail v záložce Chyby`;
   setT(msgEl, msg);
   msgEl.classList.toggle("note", note);
@@ -958,10 +986,10 @@ function fillRow(el, row, now) {
   if (btns.dataset.k !== key) {
     btns.dataset.k = key;
     const bs = [];
-    if (STOPPABLE.includes(status)) bs.push(`<button class="ghost" data-a="stop" title="Zastavit a odpojit (mezerník)">Stop</button>`);
-    if (["paused", "error"].includes(status)) bs.push(`<button data-a="resume" title="Pokračovat tam, kde přestal (mezerník)">Navázat</button>`);
-    if (status === "done" && row.dir === "down" && !row.isGroup) bs.push(`<button class="ghost" data-a="show" title="Ukázat ve složce">Složka</button>`);
-    bs.push(`<button class="icon" data-a="remove" title="${status === "done" ? "Odebrat ze seznamu" : "Vyřadit z fronty"} (Delete)">✕</button>`);
+    if (STOPPABLE.includes(status)) bs.push(`<button class="mini" data-a="stop" title="Zastavit a odpojit (mezerník)">Stop</button>`);
+    if (["paused", "error"].includes(status)) bs.push(`<button class="mini" data-a="resume" title="Pokračovat tam, kde přestal (mezerník)">Navázat</button>`);
+    if (status === "done" && row.dir === "down" && !row.isGroup) bs.push(`<button class="mini" data-a="show" title="Ukázat ve složce">Složka</button>`);
+    bs.push(`<button class="mini x" data-a="remove" title="${status === "done" ? "Odebrat ze seznamu" : "Vyřadit z fronty"} (Delete)">✕</button>`);
     btns.innerHTML = bs.join("");
   }
   el._row = row;
@@ -1300,6 +1328,10 @@ async function openSettings(tab = "transfer") {
         <option value="rename" ${s.conflict === "rename" ? "selected" : ""}>uložit jako „název (1)“</option>
         <option value="overwrite" ${s.conflict === "overwrite" ? "selected" : ""}>přepsat</option>
         <option value="skip" ${s.conflict === "skip" ? "selected" : ""}>přeskočit</option></select></div>
+      <div class="row"><label title="Platí pro „ověřit a navázat“: soubor v počítači se liší od serveru nebo je větší">Když nejde navázat</label><select id="s-mism">
+        <option value="overwrite" ${s.mismatch !== "keep" && s.mismatch !== "rename" ? "selected" : ""}>stáhnout znovu a přepsat (až po dokončení)</option>
+        <option value="rename" ${s.mismatch === "rename" ? "selected" : ""}>nechat původní, nový uložit jako „název (1)“</option>
+        <option value="keep" ${s.mismatch === "keep" ? "selected" : ""}>nechat původní a nahlásit (záložka Chyby)</option></select></div>
     </div>
     <div class="mtab" data-t="net" hidden>
       <div class="row"><label>Síťové rozhraní</label><select id="s-if">${ifMain}</select>
@@ -1370,7 +1402,7 @@ async function openSettings(tab = "transfer") {
         close({
           ...s, maxFiles: +$("#s-files", m).value, parallelFolders: !$("#s-pfold", m).checked, segments: +$("#s-segs", m).value, minSegmentMB: +$("#s-minseg", m).value,
           maxConnsPerServer: +$("#s-conns", m).value, limitDownKB: mbToKB($("#s-ldown", m).value), limitUpKB: mbToKB($("#s-lup", m).value),
-          verify: $("#s-verify", m).checked, conflict: $("#s-conf", m).value,
+          verify: $("#s-verify", m).checked, conflict: $("#s-conf", m).value, mismatch: $("#s-mism", m).value,
           interface: ifn, interfaceDesc: ifd, fallbackIface: fbn, fallbackIfaceDesc: fbd, fallbackAfterSec: +$("#s-fbafter", m).value,
           stallTimeoutSec: +$("#s-stall", m).value, keepaliveSec: +$("#s-ka", m).value, keepaliveWaitSec: +$("#s-kaw", m).value,
           connectTimeoutSec: +$("#s-conn", m).value, maxRetries: +$("#s-retries", m).value, retryMaxDelaySec: +$("#s-delay", m).value,

@@ -265,22 +265,39 @@ func TestFoldersOneByOne(t *testing.T) {
 	}
 	deadline := time.Now().Add(60 * time.Second)
 	sawB := false
+	var lowSince time.Time
 	for time.Now().Before(deadline) {
-		aOpen, bRun, all := false, false, true
+		aOpen, bRun, all, bWait, nAct := false, false, true, false, 0
 		for _, v := range e.Snapshot() {
 			if v.Status != StDone {
 				all = false
 			}
 			active := v.Status == StRunning || v.Status == StRetrying || v.Status == StVerifying
-			if v.Group == "A" && (active || v.Status == StQueued) {
+			if v.Group == "A" && v.Status == StQueued {
 				aOpen = true
+			}
+			if active {
+				nAct++
+			}
+			if v.Group == "B" && v.Status == StQueued {
+				bWait = true
 			}
 			if v.Group == "B" && active {
 				bRun = true
 			}
 		}
 		if aOpen && bRun {
-			t.Fatal("složka B běží, i když A ještě není hotová")
+			t.Fatal("složka B běží, i když v A ještě čekají soubory")
+		}
+		if !aOpen && bWait && nAct > 0 && nAct < 3 {
+			if lowSince.IsZero() { // místo volné, B čeká → musí se doplnit (tolerance < 1 tik plánovače)
+				lowSince = time.Now()
+			}
+			if time.Since(lowSince) > 700*time.Millisecond {
+				t.Fatalf("běží jen %d souborů ze 3, i když složka B čeká", nAct)
+			}
+		} else {
+			lowSince = time.Time{}
 		}
 		sawB = sawB || bRun
 		if all {
@@ -292,4 +309,42 @@ func TestFoldersOneByOne(t *testing.T) {
 		time.Sleep(2 * time.Millisecond)
 	}
 	t.Fatal("nedoběhlo")
+}
+
+// Dlouhé ověřování hashe na serveru nesmí blokovat místo: zatímco se jeden soubor ověřuje,
+// stahuje se plný počet dalších.
+func TestVerifyDoesNotHoldSlot(t *testing.T) {
+	ev := newEnv(t)
+	var paths []string
+	for i := 0; i < 4; i++ {
+		n := fmt.Sprintf("v%d.bin", i)
+		randFile(t, filepath.Join(ev.rdir, n), (1+3*i)<<20) // v0 malý → dojede první a ověřuje se
+		paths = append(paths, ev.rp(n))
+	}
+	ev.srv.hashDelay.Store(int64(4 * time.Second))
+	st := settings(1, 2)
+	st.LimitDownKB = 2 << 10
+	e := ev.engine(st)
+	defer e.Close()
+	e.EnqueueDownload(ev.sv.ID, paths, ev.ldir, false)
+	ok := false
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) && !ok {
+		ver, run := 0, 0
+		for _, v := range e.Snapshot() {
+			switch v.Status {
+			case StVerifying:
+				ver++
+			case StRunning, StRetrying:
+				run++
+			}
+		}
+		if ver >= 1 && run >= 2 {
+			ok = true
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !ok {
+		t.Fatal("během ověřování se nestahoval plný počet souborů")
+	}
 }

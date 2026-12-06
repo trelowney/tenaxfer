@@ -440,7 +440,22 @@ func dirExists(p string) bool {
 	return err == nil && fi.IsDir()
 }
 
+// ListLocal("") = „Tento počítač“: známé složky a disky (úroveň nad kořenem disku).
 func (a *App) ListLocal(dir string) ([]engine.Entry, error) {
+	if dir == "" {
+		out := []engine.Entry{}
+		for _, p := range a.LocalPlaces() {
+			name := p.Name
+			if p.Kind == "drive" {
+				name = "Disk " + strings.TrimRight(p.Name, `\/`)
+				if p.Path == "/" {
+					name = "/"
+				}
+			}
+			out = append(out, engine.Entry{Name: name, Path: p.Path, IsDir: true})
+		}
+		return out, nil
+	}
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, wrap(err)
@@ -556,25 +571,31 @@ func (a *App) SetBookmarks(id string, list []string) error {
 	return errors.New("server nenalezen")
 }
 
-func (a *App) Queue() []engine.ItemView                               { return a.eng.Snapshot() }
-func (a *App) Stop(ids []string)                                      { go a.eng.Pause(ids) }
-func (a *App) Resume(ids []string)                                    { a.eng.Resume(ids) }
-func (a *App) StopAll()                                               { go a.eng.StopAll() }
-func (a *App) ResumeAll()                                             { a.eng.ResumeAll() }
-func (a *App) Remove(ids []string)                                    { go a.eng.Remove(ids) }
-func (a *App) ClearDone()                                             { a.eng.ClearDone() }
-func (a *App) Move(ids []string, where string)                        { a.eng.Move(ids, where) }
-func (a *App) Usage() []engine.UsageView                              { return a.eng.Usage() }
-func (a *App) ResetUsage(iface string)                                { a.eng.ResetUsage(iface) }
-func (a *App) OverrideDataLimit()                                     { a.eng.OverrideDataLimit(); a.eng.ResumeAll() }
-func (a *App) Interfaces() []engine.NetIface                          { return engine.ListInterfaces() }
-func (a *App) FallbackActive() bool                                   { return a.eng.FallbackActive() }
-func (a *App) GetSettings() engine.Settings                           { return a.eng.Settings() }
-func (a *App) Version() string                                        { return version }
-func (a *App) CopyText(s string)                                      { runtime.ClipboardSetText(a.ctx, s) }
-func (a *App) OpenDataDir()                                           { openFile(a.dataDir) }
-func (a *App) OpenLog()                                               { openFile(filepath.Join(a.dataDir, "spojka.log")) }
-func (a *App) SetSettings(s engine.Settings) (engine.Settings, error) { return a.eng.SetSettings(s) }
+func (a *App) Queue() []engine.ItemView        { return a.eng.Snapshot() }
+func (a *App) Stop(ids []string)               { go a.eng.Pause(ids) }
+func (a *App) Resume(ids []string)             { a.eng.Resume(ids) }
+func (a *App) StopAll()                        { go a.eng.StopAll() }
+func (a *App) ResumeAll()                      { a.eng.ResumeAll() }
+func (a *App) Remove(ids []string)             { go a.eng.Remove(ids) }
+func (a *App) ClearDone()                      { a.eng.ClearDone() }
+func (a *App) Move(ids []string, where string) { a.eng.Move(ids, where) }
+func (a *App) Usage() []engine.UsageView       { return a.eng.Usage() }
+func (a *App) ResetUsage(iface string)         { a.eng.ResetUsage(iface) }
+func (a *App) OverrideDataLimit()              { a.eng.OverrideDataLimit(); a.eng.ResumeAll() }
+func (a *App) Interfaces() []engine.NetIface   { return engine.ListInterfaces() }
+func (a *App) FallbackActive() bool            { return a.eng.FallbackActive() }
+func (a *App) GetSettings() engine.Settings    { return a.eng.Settings() }
+func (a *App) Version() string                 { return version }
+func (a *App) CopyText(s string)               { runtime.ClipboardSetText(a.ctx, s) }
+func (a *App) OpenDataDir()                    { openFile(a.dataDir) }
+func (a *App) OpenLog()                        { openFile(filepath.Join(a.dataDir, "spojka.log")) }
+func (a *App) SetSettings(s engine.Settings) (engine.Settings, error) {
+	r, err := a.eng.SetSettings(s)
+	if err == nil && a.plat != nil {
+		a.plat.applyTray()
+	}
+	return r, err
+}
 
 type StatusInfo struct {
 	SchedPaused bool   `json:"schedPaused"`
