@@ -72,9 +72,6 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
       - name: Build (+ installer, + two test versions for the update test)
         shell: pwsh
         run: |
@@ -244,9 +241,6 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
       - name: Previous release → this one, through the real window and GitHub
         shell: pwsh
         env:

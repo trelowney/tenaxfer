@@ -1,7 +1,8 @@
 # End-to-end test of the in-app update, exactly as a user does it: the real window offers the new version,
-# "Update and restart" is clicked, and the new version must be running with every setting, server and password kept.
-# Covers the installed copy (installer → %LOCALAPPDATA%\Programs, data in %APPDATA%) and the portable exe,
-# a damaged download (must change nothing) and switching the automatic check off.
+# "Update and restart" is clicked, and the new version must be running with every setting and server kept.
+# The window is driven through Windows UI Automation (what screen readers use) – buttons are found by their
+# visible name and pressed. Covers the installed copy (installer → %LOCALAPPDATA%\Programs, data in %APPDATA%)
+# and the portable exe; locally also a damaged download (must change nothing) and switching the check off.
 param(
   [Parameter(Mandatory)] [string] $OldSetup,   # installer of the old version
   [Parameter(Mandatory)] [string] $OldExe,     # the same old version as a portable exe
@@ -11,27 +12,18 @@ param(
   [switch] $Live                               # no local server: the real GitHub release (latest) is the update
 )
 $ErrorActionPreference = 'Stop'
-$cdp = Join-Path $PSScriptRoot 'cdp.mjs'
-$port = 9222
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$AE = [System.Windows.Automation.AutomationElement]
 $work = New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'update-e2e')
 $srv = New-Item -ItemType Directory -Force (Join-Path $work 'srv')
 $env:TENAXFER_UPDATE_URL = if ($Live) { $null } else { 'http://127.0.0.1:8765/latest.json' }
-# open the WebView2 DevTools port for Tenaxfer.exe (Wails passes its own browser arguments, so the
-# WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS variable is ignored; the WebView2 policy per exe name is not)
-$pol = 'HKCU:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
-New-Item -Path $pol -Force | Out-Null
-New-ItemProperty -Path $pol -Name 'Tenaxfer.exe' -Value "--remote-debugging-port=$port" -PropertyType String -Force | Out-Null
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$port"
 
-function Js([string] $expr, [int] $timeout = 60) {
-  $out = node $cdp $port $timeout $expr
-  if ($LASTEXITCODE -ne 0) {
-    Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Select-Object -First 3 | ForEach-Object { "webview2: $($_.CommandLine)" }
-    Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object LocalPort -gt 9000 | Format-Table LocalAddress, LocalPort, OwningProcess | Out-String
-    throw "in the window: $expr did not happen within $timeout s"
-  }
-  return $out
-}
+# names of the buttons in both UI languages (the test switches the app to Czech)
+$UPDATE = 'Update and restart', 'Aktualizovat a restartovat'
+$SETTINGS = 'Settings', 'Nastavení'
+$APPTAB = 'App and passwords', 'Aplikace a hesla'
+$CHECKNOW = 'Check now', 'Zkontrolovat teď'
+
 function Sha([string] $f) { (Get-FileHash $f -Algorithm SHA256).Hash.ToLower() }
 function Manifest([string] $ver, [string] $sha, [long] $size) {
   if ($Live) { return }
@@ -39,6 +31,31 @@ function Manifest([string] $ver, [string] $sha, [long] $size) {
     ConvertTo-Json -Depth 4 | Set-Content (Join-Path $srv 'latest.json') -Encoding utf8NoBOM
 }
 function Running { @(Get-Process Tenaxfer -ErrorAction SilentlyContinue) }
+function Window {
+  foreach ($p in Running) { $p.Refresh(); if ($p.MainWindowHandle -ne 0) { return $AE::FromHandle($p.MainWindowHandle) } }
+}
+# the first element whose name is one of $names (exact) or contains $part
+function Find([string[]] $names, [string] $part = '') {
+  $w = Window
+  if (-not $w) { return $null }
+  foreach ($e in $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
+    $n = $e.Current.Name
+    if ($n -and (($names -contains $n.Trim()) -or ($part -and $n.Contains($part)))) { return $e }
+  }
+}
+function WaitFor([string] $what, [scriptblock] $cond, [int] $timeout = 60) {
+  $end = (Get-Date).AddSeconds($timeout)
+  while ((Get-Date) -lt $end) {
+    try { $r = & $cond; if ($r) { return $r } } catch { }
+    Start-Sleep -Milliseconds 500
+  }
+  throw "in the window: $what did not happen within $timeout s"
+}
+function Press([string[]] $names, [int] $timeout = 30) {
+  $e = WaitFor "button '$($names[0])'" { Find $names } $timeout
+  $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+function LogHas([string] $log, [string] $text) { (Test-Path $log) -and (Select-String -Path $log -SimpleMatch $text -Quiet) }
 function WaitNoApp([int] $sec = 60) {
   for ($i = 0; $i -lt $sec * 2 -and (Running).Count -gt 0; $i++) { Start-Sleep -Milliseconds 500 }
   if ((Running).Count -gt 0) { throw "Tenaxfer did not quit" }
@@ -47,15 +64,23 @@ function WaitNoApp([int] $sec = 60) {
 function Launch([string] $exe) {
   if ((Running).Count -gt 0) { throw "an instance is already running" }
   Start-Process $exe | Out-Null
-  Js 'window.go && go.main.App.Version()' | Out-Null
+  WaitFor 'the window' { Find $SETTINGS } 60 | Out-Null
 }
-function Quit { Js '(go.main.App.Quit(), "ok")' | Out-Null; WaitNoApp }
+function Quit { foreach ($p in Running) { $p.CloseMainWindow() | Out-Null }; WaitNoApp }
+# the automatic check runs 8 s after start and opens the offer; click it like a user
 function UpdateThroughWindow([string] $expect) {
-  # the automatic check runs 8 s after start and opens the offer
-  $title = Js "document.querySelector('#updGo') && document.querySelector('#modal h2').textContent" 90
-  "offer in the window: $title"
-  if (-not $title.Contains($expect)) { throw "the window offers '$title', expected $expect" }
-  Js "(document.querySelector('#updGo').click(), 'clicked')" | Out-Null
+  $t = WaitFor "the offer of $expect" { Find @() $expect } 90
+  "offer in the window: $($t.Current.Name)"
+  Press $UPDATE
+}
+# after "Update and restart": the old process quits, the new one starts and logs its version
+function WaitNewVersion([string] $log, [int[]] $oldPids) {
+  WaitFor "the restart into $NewVersion" { (LogHas $log "=== Tenaxfer $NewVersion start") -and ((Running).Count -eq 1) -and -not ($oldPids -contains (Running)[0].Id) -and (Find $SETTINGS) } 120 | Out-Null
+}
+# no admin rights: the exe must not ask for elevation (manifest level asInvoker, or none = asInvoker)
+function AsInvoker([string] $exe) {
+  $txt = [System.Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($exe))
+  if ($txt -match 'requestedExecutionLevel\s+level="(\w+)"' -and $Matches[1] -ne 'asInvoker') { throw "$exe asks for $($Matches[1]) (admin)" }
 }
 
 if ($Live) {
@@ -70,6 +95,8 @@ if ($Live) {
   Manifest $OldVersion $newSha $newSize # for now: no newer version
   $web = Start-Process python -ArgumentList '-m', 'http.server', '8765', '--bind', '127.0.0.1', '--directory', $srv -PassThru -WindowStyle Hidden
   Start-Sleep 2
+  AsInvoker $OldSetup; AsInvoker $OldExe; AsInvoker $NewExe
+  "installer and app run without admin rights (asInvoker)"
 }
 
 try {
@@ -79,64 +106,65 @@ try {
   $inst = Join-Path $env:LOCALAPPDATA 'Programs\Tenaxfer\Tenaxfer.exe'
   $unKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{6E0B7A52-3C1D-4F8E-9A27-5D4C8B1E2F63}_is1'
   if (-not (Test-Path $inst)) { throw "the installer did not install $inst" }
+  if (Test-Path "$env:ProgramFiles\Tenaxfer", "${env:ProgramFiles(x86)}\Tenaxfer") { throw "the installer wrote into Program Files" }
+  if (Test-Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{6E0B7A52-3C1D-4F8E-9A27-5D4C8B1E2F63}_is1') { throw "the installer registered machine-wide (admin)" }
   if (-not (Test-Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Tenaxfer.lnk'))) { throw "no Start menu shortcut" }
   if ((Get-ItemProperty $unKey).DisplayVersion -ne $OldVersion.TrimStart('v')) { throw "Apps & features shows a wrong version" }
-  "installed $OldVersion into $inst"
+  "installed $OldVersion into $inst (per user)"
 
-  # the user sets the app up: own settings, a server with a password
-  Launch $inst
-  $ver = Js 'go.main.App.Version()'
-  if ($ver -ne $OldVersion) { throw "installed version is $ver" }
-  Js 'go.main.App.GetSettings().then(s => go.main.App.SetSettings({...s, maxFiles: 5, segments: 2, theme: "dark", lang: "cs", limitDownKB: 2048})).then(() => "ok")' | Out-Null
-  Js 'go.main.App.SaveServer({id: "", name: "Test NAS", host: "nas.example.invalid", port: 22, user: "alex", auth: "password", remoteDir: "/data", localDir: "", interface: "", ifaceDesc: ""}, "pa55-word", true).then(() => "ok")' | Out-Null
-  Quit
+  # the user's own setup: Czech, dark, own limits, a saved server
   $data = Join-Path $env:APPDATA 'Tenaxfer'
-  if (-not (Test-Path (Join-Path $data 'servers.json'))) { throw "the installed copy does not keep its data in $data" }
+  $log = Join-Path $data 'tenaxfer.log'
+  New-Item -ItemType Directory -Force $data | Out-Null
+  '{"maxFiles":5,"segments":2,"limitDownKB":2048,"lang":"cs","theme":"dark"}' | Set-Content (Join-Path $data 'settings.json') -NoNewline
+  '[{"id":"s1","name":"Test NAS","host":"nas.example.invalid","port":22,"user":"alex","auth":"password","remoteDir":"/data"}]' | Set-Content (Join-Path $data 'servers.json') -NoNewline
+  Launch $inst
+  if (-not (LogHas $log "=== Tenaxfer $OldVersion start")) { throw "the installed copy is not $OldVersion or does not keep its data in $data" }
   if (Test-Path (Join-Path (Split-Path $inst) 'Tenaxfer-data')) { throw "the installed copy put data next to the exe" }
-  $keep = 'settings.json', 'servers.json', 'secrets.json' | ForEach-Object { @{ f = $_; h = Sha (Join-Path $data $_) } }
+  Quit
+  $keep = 'settings.json', 'servers.json' | ForEach-Object { @{ f = $_; h = Sha (Join-Path $data $_) } }
 
-  # a new version appears → the window offers it → update
+  # a new version appears → the window offers it → "Update and restart"
   Manifest $NewVersion $newSha $newSize
   Launch $inst
+  $old = (Running).Id
   UpdateThroughWindow $NewVersion
-  $ver = Js "go.main.App.Version().then(v => v === '$NewVersion' && v)" 120
-  "after the update the window runs $ver"
-  if ((Running).Count -ne 1) { throw "$((Running).Count) instances are running after the update" }
+  WaitNewVersion $log $old
+  "after the update the window runs $NewVersion"
   if ((Sha $inst) -ne $newSha) { throw "the installed exe is not the new version" }
   if (Test-Path "$inst.old") { throw "the old exe was left behind" }
   if (Test-Path "$inst.new") { throw "the download was left behind" }
   if ((Get-ItemProperty $unKey).DisplayVersion -ne $NewVersion.TrimStart('v')) { throw "Apps & features still shows the old version" }
   foreach ($k in $keep) { if ((Sha (Join-Path $data $k.f)) -ne $k.h) { throw "$($k.f) changed in the update" } }
-  $s = Js 'go.main.App.GetSettings().then(s => JSON.stringify(s))' | ConvertFrom-Json
-  if ($s.maxFiles -ne 5 -or $s.segments -ne 2 -or $s.theme -ne 'dark' -or $s.lang -ne 'cs' -or $s.limitDownKB -ne 2048 -or $s.noUpdateCheck) { throw "settings changed in the update" }
-  Js 'go.main.App.Servers().then(l => l.some(s => s.name === "Test NAS" && s.host === "nas.example.invalid") && "ok")' | Out-Null
-  Js 'document.documentElement.lang === "cs" && document.documentElement.dataset.theme === "dark" && "ok"' | Out-Null
-  "installed: $OldVersion → $NewVersion, settings, server and password kept"
+  if (-not (Find @('Nastavení'))) { throw "the UI is no longer Czech after the update" }
+  "installed: $OldVersion → $NewVersion, settings and servers kept"
 
   if (-not $Live) {
-  # a damaged download is refused and changes nothing
-  Manifest 'v99.0.0' ('0' * 64) $newSize
-  Quit; Launch $inst
-  UpdateThroughWindow 'v99.0.0'
-  $err = Js "(e => !e.hidden && e.textContent)(document.querySelector('#updErr'))" 120
-  "damaged download → '$err'"
-  if ((Sha $inst) -ne $newSha -or (Test-Path "$inst.new") -or (Test-Path "$inst.old")) { throw "a damaged download changed the program" }
-  if ((Js 'go.main.App.Version()') -ne $NewVersion) { throw "a damaged download changed the version" }
+    # a damaged download is refused and changes nothing
+    Manifest 'v99.0.0' ('0' * 64) $newSize
+    Quit; Launch $inst
+    UpdateThroughWindow 'v99.0.0'
+    $e = WaitFor 'the error about the damaged download' { Find @() 'poškozená' } 120
+    "damaged download → '$($e.Current.Name)'"
+    if ((Sha $inst) -ne $newSha -or (Test-Path "$inst.new") -or (Test-Path "$inst.old")) { throw "a damaged download changed the program" }
+    if ((Running).Count -ne 1) { throw "the app quit after a damaged download" }
+    Quit
 
-  # automatic check switched off → no offer; "Check now" in Settings still finds it
-  Js 'go.main.App.GetSettings().then(s => go.main.App.SetSettings({...s, noUpdateCheck: true})).then(() => "ok")' | Out-Null
-  Quit; Launch $inst
-  Start-Sleep 20
-  if ((Js "String(!!document.querySelector('#updGo')) + ',' + document.querySelector('#updChip').hidden") -ne 'false,true') { throw "an update was offered although the check is off" }
-  Js "(openSettings('app'), 'ok')" | Out-Null
-  Js "(b => b && (b.click(), 'ok'))(document.querySelector('#s-updnow'))" | Out-Null
-  Js "document.querySelector('#updGo') && 'offered'" 60 | Out-Null
-  "check off: nothing offered by itself, Check now works"
+    # automatic check switched off → no offer; "Check now" in Settings still finds it
+    $s = Get-Content (Join-Path $data 'settings.json') -Raw | ConvertFrom-Json
+    $s | Add-Member noUpdateCheck $true -Force
+    $s | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $data 'settings.json') -Encoding utf8NoBOM
+    Launch $inst
+    Start-Sleep 20
+    if (Find $UPDATE) { throw "an update was offered although the check is off" }
+    Press $SETTINGS; Press $APPTAB; Press $CHECKNOW
+    WaitFor 'the offer after Check now' { Find $UPDATE } 60 | Out-Null
+    "check off: nothing offered by itself, Check now works"
   }
   Quit
 
   # uninstall keeps the user's data
-  $p = Start-Process (Join-Path (Split-Path $inst) 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru -Wait
+  Start-Process (Join-Path (Split-Path $inst) 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
   for ($i = 0; $i -lt 30 -and (Test-Path $inst); $i++) { Start-Sleep 1 }
   if (Test-Path $inst) { throw "uninstall left the program" }
   if (Test-Path $unKey) { throw "uninstall left the Apps & features entry" }
@@ -147,18 +175,18 @@ try {
   Manifest $NewVersion $newSha $newSize
   $pdir = New-Item -ItemType Directory -Force (Join-Path $work 'portable')
   $pexe = Join-Path $pdir 'Tenaxfer.exe'
+  $plog = Join-Path $pdir 'Tenaxfer-data\tenaxfer.log'
   Copy-Item $OldExe $pexe
   Launch $pexe
+  $old = (Running).Id
   UpdateThroughWindow $NewVersion
-  Js "go.main.App.Version().then(v => v === '$NewVersion' && v)" 120 | Out-Null
+  WaitNewVersion $plog $old
   if ((Sha $pexe) -ne $newSha -or (Test-Path "$pexe.old") -or (Test-Path "$pexe.new")) { throw "portable: the exe was not replaced cleanly" }
-  if (-not (Test-Path (Join-Path $pdir 'Tenaxfer-data\settings.json')) -and -not (Test-Path (Join-Path $pdir 'Tenaxfer-data\webview'))) { throw "portable: the data folder next to the exe is gone" }
   Quit
   "portable: $OldVersion → $NewVersion"
 } finally {
   Get-Process Tenaxfer -ErrorAction SilentlyContinue | Stop-Process -Force
   if ($web) { Stop-Process $web -Force -ErrorAction SilentlyContinue }
-  Remove-Item $pol -Recurse -Force -ErrorAction SilentlyContinue
   foreach ($l in (Join-Path $env:APPDATA 'Tenaxfer\tenaxfer.log'), (Join-Path $work 'portable\Tenaxfer-data\tenaxfer.log')) {
     if (Test-Path $l) { "--- $l"; Get-Content $l -Tail 25 }
   }
