@@ -13,6 +13,17 @@ permissions:
 jobs:
   test-linux:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: protocols
+            args: -run '^Test(FTP|DAV|S3|SMB)'
+          - shard: chaos
+            args: -run '^Test(SharedSlowLink|AppLimitSlow|DownloadSurvives|ServerDownThenBack|StopResumeCycles|UploadSurvives|SilenceDetected|PartialSegments)'
+          - shard: rest
+            args: -skip '^Test(FTP|DAV|S3|SMB|SharedSlowLink|AppLimitSlow|DownloadSurvives|ServerDownThenBack|StopResumeCycles|UploadSurvives|SilenceDetected|PartialSegments)'
+    name: test-linux (${{ matrix.shard }})
     steps:
       - run: git config --global init.defaultBranch main
       - uses: actions/checkout@v7
@@ -22,6 +33,7 @@ jobs:
           cache: false
       - run: go vet ./internal/...
       - name: Samba for SMB tests
+        if: matrix.shard == 'protocols'
         run: |
           sudo apt-get -qq update >/dev/null
           sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y samba >/dev/null
@@ -34,7 +46,7 @@ jobs:
           sudo smbd -s /etc/samba/spojka.conf -D
           for i in $(seq 20); do ss -ltn | grep -q ':4450 ' && break; sleep 0.5; done
           ss -ltn | grep ':4450 ' || { sudo sh -c 'cat /srv/smbstate/log.smbd'; exit 1; }
-      - run: go test -race -count=2 -timeout 30m ./internal/...
+      - run: go test -race -count=2 -timeout 30m ${{ matrix.args }} ./internal/...
         env:
           SPOJKA_SMB: 127.0.0.1:4450
           SPOJKA_SMB_DIR: /srv/smbdata
