@@ -719,7 +719,7 @@ function syncDialog(remoteDir) {
 }
 
 /* =========================================================
-   Servery
+   Servers
    ========================================================= */
 async function loadServers() {
   st.servers = (await A().Servers()) || [];

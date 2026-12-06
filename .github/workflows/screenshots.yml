@@ -1,0 +1,44 @@
+# README screenshots: the real UI rendered by Edge (same engine as WebView2) with invented demo data.
+# Run manually; download the artifact, commit the PNGs to docs/screenshots, then delete the artifact.
+name: screenshots
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  shoot:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Render scenes
+        shell: pwsh
+        run: |
+          $site = Join-Path $env:RUNNER_TEMP 'site'
+          New-Item -ItemType Directory -Force $site | Out-Null
+          Copy-Item frontend/dist/* $site -Recurse
+          Copy-Item docs/screenshots/demo.js $site
+          $idx = Join-Path $site 'index.html'
+          (Get-Content $idx -Raw).Replace('<head>', '<head><script src="demo.js"></script>') | Set-Content $idx -Encoding utf8
+          $out = Join-Path $env:RUNNER_TEMP 'shots'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+          $shots = @(
+            @('main-light','main','light'), @('main-dark','main','dark'),
+            @('settings','settings','light'), @('network','network','light'),
+            @('server','server','light'), @('main-cs','main','light','cs')
+          )
+          foreach ($s in $shots) {
+            $lang = if ($s.Count -gt 3) { $s[3] } else { 'en' }
+            $url = "file:///$($idx -replace '\\','/')?lang=$lang&theme=$($s[2])&scene=$($s[1])"
+            $png = Join-Path $out "$($s[0]).png"
+            $prof = Join-Path $env:RUNNER_TEMP "prof-$($s[0])"
+            & $edge --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=1 --user-data-dir=$prof `
+              --window-size=1440,860 --virtual-time-budget=12000 --screenshot=$png $url 2>&1 | Out-Null
+            Start-Sleep 2
+            if (-not (Test-Path $png)) { throw "no screenshot for $($s[0])" }
+            "$($s[0]): $((Get-Item $png).Length) bytes"
+          }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: screenshots
+          path: ${{ runner.temp }}/shots/*.png
+          retention-days: 1
