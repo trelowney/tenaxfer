@@ -16,7 +16,10 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 /* ---------- formatting ---------- */
-const nf1 = new Intl.NumberFormat("cs-CZ", { maximumFractionDigits: 1 });
+// number/date formats follow the UI language (Czech → cs-CZ, English → the Windows regional format)
+const LOCALE = () => (LANG === "cs" ? "cs-CZ" : undefined);
+let nf1_, dtf_;
+const nf1 = { format: (n) => (nf1_ ||= new Intl.NumberFormat(LOCALE(), { maximumFractionDigits: 1 })).format(n) };
 // free space in the panels: during transfers refresh at most once per 10 s, right away when they finish
 let freeAt = 0, freeBusy = false;
 function freeTick() {
@@ -43,9 +46,10 @@ function dur(s) {
   if (s < 3600) return Math.floor(s / 60) + " min " + (s % 60) + " s";
   return Math.floor(s / 3600) + " h " + Math.floor((s % 3600) / 60) + " min";
 }
-const dtf = new Intl.DateTimeFormat("cs-CZ", { day: "numeric", month: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" });
+const dtf = { format: (d) => (dtf_ ||= new Intl.DateTimeFormat(LOCALE(), { day: "numeric", month: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" })).format(d) };
 const date = (u) => (u ? dtf.format(new Date(u * 1000)) : "");
-const coll = new Intl.Collator("cs", { numeric: true, sensitivity: "base" });
+let coll_;
+const coll = { compare: (a, b) => (coll_ ||= new Intl.Collator(LOCALE(), { numeric: true, sensitivity: "base" })).compare(a, b) };
 const rjoin = (d, n) => (d.endsWith("/") ? d : d + "/") + n;
 const rparent = (p) => { if (p === "/" || !p.includes("/")) return p; const x = p.replace(/\/+$/, "").split("/"); x.pop(); return x.join("/") || "/"; };
 const mbToKB = (v) => { const f = parseFloat(String(v).replace(",", ".")); return f > 0 ? Math.max(10, Math.round(f * 1024)) : 0; };
@@ -677,7 +681,7 @@ function info(en) {
   modal(`<h2>${esc(en.name)}</h2>
     <div class="row"><label>${t("Path")}</label><code>${esc(en.path)}</code></div>
     <div class="row"><label>${t("Type")}</label><span>${en.isDir ? t("folder") : t("file")}${en.isLink ? " (" + t("link") + ")" : ""}</span></div>
-    ${en.isDir ? "" : `<div class="row"><label>${t("Size")}</label><span>${bytes(en.size)} (${en.size.toLocaleString("cs-CZ")} B)</span></div>`}
+    ${en.isDir ? "" : `<div class="row"><label>${t("Size")}</label><span>${bytes(en.size)} (${en.size.toLocaleString(LOCALE())} B)</span></div>`}
     <div class="row"><label>${t("Modified")}</label><span>${date(en.mtime)}</span></div>
     <div class="row"><label>${t("Permissions")}</label><code>${esc(en.mode)} (${(en.perm & 0o7777).toString(8)})</code></div>
     <div class="foot"><button data-x="1" autofocus>${t("Close")}</button></div>`,
@@ -1063,14 +1067,14 @@ function fillRow(el, row, now) {
   const b = $(".badge", el);
   setA(b, "className", "badge " + status);
   let lbl = statusLabel[status] ?? status;
-  if (!g && status === "retrying" && row.nextTry > now) lbl += ` za ${Math.ceil((row.nextTry - now) / 1000)} s`;
+  if (!g && status === "retrying" && row.nextTry > now) lbl += " " + t("in {0} s", Math.ceil((row.nextTry - now) / 1000));
   if (!g && status === "done") lbl = { ok: t("done · SHA-256 matches"), md5: t("done · MD5 matches"), sample: t("done · size and samples match"), skipped: t("done · not verified") }[row.verified] || t("done");
   if (g && status === "retrying") lbl = t("resuming ({0})", g.nRetry);
   if (!g && status === "verifying" && row.hashWait) lbl = t("waiting for verification");
   setA(b, "title", !g && status === "verifying" ? (row.hashWait ? t("Another file is being verified on the server right now. Only one at a time is verified so the server is not overloaded; this one is next.") : t("Comparing the SHA-256 checksum of the file on this PC and on the server.")) : "");
   setT(b, lbl);
-  let s = `${bytes(done)} z ${bytes(size)}`;
-  if (size > 0 && status !== "done") s += ` · ${Math.floor(pct)} %`;
+  let s = t("{0} of {1}", bytes(done), bytes(size));
+  if (size > 0 && status !== "done") s += " · " + t("{0}%", Math.floor(pct));
   const avg = g ? g.avg : itemAvg(row);
   if (ACTIVE.includes(status) && status !== "verifying" && (speed > 0 || avg > 0)) {
     s += ` · ${bytes(speed)}/s`;

@@ -32,7 +32,7 @@ jobs:
             $png = Join-Path $out "$($s[0]).png"
             $prof = Join-Path $env:RUNNER_TEMP "prof-$($s[0])"
             & $edge --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=1 --user-data-dir=$prof `
-              --window-size=1440,860 --virtual-time-budget=12000 --screenshot=$png $url 2>&1 | Out-Null
+              --window-size=1440,800 --virtual-time-budget=12000 --screenshot=$png $url 2>&1 | Out-Null
             Start-Sleep 2
             if (-not (Test-Path $png)) { throw "no screenshot for $($s[0])" }
             "$($s[0]): $((Get-Item $png).Length) bytes"

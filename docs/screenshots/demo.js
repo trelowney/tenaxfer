@@ -60,8 +60,7 @@
     item({ id: "6", name: "2026-05-14 Lake flight.mp4", size: 4.21 * GB, status: "done", done: 4.21 * GB, verified: "ok", note: "already complete – nothing was transferred", finished: new Date().toISOString() }),
     item({ id: "7", name: "2026-05-21 Old quarry.mp4", size: 3.07 * GB, status: "done", done: 3.07 * GB, verified: "ok", finished: new Date().toISOString() }),
     item({ id: "8", name: "2026-05-28 Forest canopy.mp4", size: 5.52 * GB, status: "done", done: 5.52 * GB, verified: "ok", finished: new Date().toISOString() }),
-    item({ id: "9", dir: "up", group: "", name: "site-backup-2026-12.zip", size: 1.38 * GB, status: "retrying", done: 0.61 * GB, attempts: 2, outages: 2, downMs: 9000,
-      error: "no data for 30 s – reconnecting", nextTry: Date.now() + 4000 }),
+    item({ id: "9", dir: "up", group: "", name: "site-backup-2026-12.zip", size: 1.38 * GB, status: "running", done: 0.61 * GB, speed: 1.2 * MB, active: 1, total: 1, outages: 2, downMs: 9000 }),
   ];
   base[8].serverId = "web"; base[8].serverName = "Web hosting";
   base[8].remote = "/backups/site-backup-2026-12.zip"; base[8].local = "C:\\Users\\alex\\Documents\\Backups\\site-backup-2026-12.zip";
@@ -111,6 +110,17 @@
   window.__demoScene = async () => {
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     await wait(1500);
+    if (scene === "main") {
+      // expand the folder in the queue and give the speed graph 5 minutes of history with two short outages
+      st.expanded.add(grp);
+      speedPts.length = 0;
+      for (let i = 0; i < 300; i++) {
+        const out = (i > 70 && i < 82) || (i > 205 && i < 211);
+        speedPts.push({ v: out ? 0 : (16 + 3 * Math.sin(i / 9) + 2 * Math.sin(i / 3.7)) * MB, out, act: true });
+      }
+      renderQueue();
+      drawGraph();
+    }
     if (scene === "settings") { openSettings("transfer"); }
     if (scene === "network") { openSettings("net"); }
     if (scene === "server") { editServer(servers[0]); }
