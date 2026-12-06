@@ -212,7 +212,11 @@ jobs:
           # latest.json = what the in-app updater reads (version, notes of this release, exe checksum)
           $tag = $env:GITHUB_REF_NAME
           $exe = Get-Item build/bin/Tenaxfer.exe
-          $notes = (((Get-Content CHANGELOG-release.md -Raw) -replace "\r\n", "`n") -split "\n\n(?=\*\*)")[1].Trim()
+          # CHANGELOG-release.md = download line + sections of every version (newest first); a release shows only its own
+          $parts = ((Get-Content CHANGELOG-release.md -Raw) -replace "\r\n", "`n") -split "\n\n(?=\*\*)"
+          $notes = $parts[1].Trim()
+          if (-not $tag.Contains("-") -and $notes -notmatch [regex]::Escape($tag)) { throw "CHANGELOG-release.md: the first section is not about $tag" }
+          "$($parts[0].Trim())`n`n$notes`n" | Set-Content build/bin/release-notes.md -Encoding utf8NoBOM
           @{ version = $tag; notes = $notes; exe = @{ url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/Tenaxfer.exe"
              sha256 = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower(); size = $exe.Length } } |
             ConvertTo-Json -Depth 4 | Set-Content build/bin/latest.json -Encoding utf8NoBOM
@@ -221,7 +225,7 @@ jobs:
           if ($tag.Contains("-")) {
             gh release create $tag @files smoke.png --draft --prerelease --title "Tenaxfer $tag (test)" --notes "Test build."
           } else {
-            gh release create $tag @files --draft --title "Tenaxfer $tag" --notes-file CHANGELOG-release.md
+            gh release create $tag @files --draft --title "Tenaxfer $tag" --notes-file build/bin/release-notes.md
           }
 
   publish:
