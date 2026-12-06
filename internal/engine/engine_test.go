@@ -534,3 +534,47 @@ func TestReplan(t *testing.T) {
 		t.Fatalf("replan nesouvislé: %+v", r3)
 	}
 }
+
+// 6b) Opakované Stop/Navázat rychle za sebou + Stop → zavření programu → nové spuštění:
+// zůstane zastavené (nerozjede se samo), po Navázat dojede a nic se nestahuje dvakrát.
+func TestStopResumeCyclesAndRestart(t *testing.T) {
+	ev := newEnv(t)
+	data := randFile(t, filepath.Join(ev.rdir, "d.bin"), 64<<20)
+	e := ev.engine(settings(4, 1))
+	ev.px.rate.Store(1 << 20)
+	e.EnqueueDownload(ev.sv.ID, []string{ev.rp("d.bin")}, ev.ldir, false)
+	waitFor(t, 30*time.Second, "rozjetí", func() bool { return item(e, 0).Done > 4<<20 })
+	id := item(e, 0).ID
+	for i := 0; i < 8; i++ {
+		e.StopAll()
+		time.Sleep(time.Duration(50+i*40) * time.Millisecond)
+		e.Resume([]string{id})
+		time.Sleep(time.Duration(100+i*60) * time.Millisecond)
+	}
+	waitFor(t, 30*time.Second, "pokrok po cyklech", func() bool { return item(e, 0).Done > 8<<20 })
+	e.StopAll()
+	waitFor(t, 3*time.Second, "zavřená spojení", func() bool { return ev.px.open() == 0 })
+	d1 := item(e, 0).Done
+	if d1 >= int64(len(data)) {
+		t.Fatal("test je moc rychlý – soubor dojel před Stopem")
+	}
+	e.Close()
+
+	e2 := ev.engine(settings(4, 1))
+	defer e2.Close()
+	if st := item(e2, 0).Status; st != StPaused {
+		t.Fatalf("po restartu má být zastavené, je %s", st)
+	}
+	time.Sleep(1500 * time.Millisecond)
+	if d := item(e2, 0).Done; d != d1 || ev.px.open() != 0 {
+		t.Fatalf("zastavená položka se po restartu sama rozjela (%d → %d, spojení %d)", d1, d, ev.px.open())
+	}
+	before := ev.px.fromSrv.Load()
+	e2.Resume([]string{id})
+	waitDone(t, e2, 60*time.Second)
+	checkFile(t, filepath.Join(ev.ldir, "d.bin"), data)
+	if got := ev.px.fromSrv.Load() - before; got > int64(len(data))-d1+(8<<20) {
+		t.Fatalf("po navázání staženo %d MB, chybělo jen %d MB", got>>20, (int64(len(data))-d1)>>20)
+	}
+	t.Logf("po restartu dostaženo %d MB (chybělo %d MB), celkem ze serveru %d MB", (ev.px.fromSrv.Load()-before)>>20, (int64(len(data))-d1)>>20, ev.px.fromSrv.Load()>>20)
+}

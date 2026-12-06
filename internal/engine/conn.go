@@ -117,6 +117,24 @@ func (c *Conn) Exec(cmd string) (string, error) {
 	return string(out), err
 }
 
+// Alive: odpoví server hned teď? (rozliší „příkaz na serveru selhal“ od „spadlo spojení“)
+func (c *Conn) Alive(wait time.Duration) bool {
+	if c.Dead() {
+		return false
+	}
+	res := make(chan error, 1)
+	go func() {
+		_, _, err := c.ssh.SendRequest("keepalive@openssh.com", true, nil)
+		res <- err
+	}()
+	select {
+	case err := <-res:
+		return err == nil && !c.Dead()
+	case <-time.After(wait):
+		return false
+	}
+}
+
 func (c *Conn) keepalive() {
 	t := time.NewTicker(c.tm.keepEvery)
 	defer t.Stop()

@@ -294,3 +294,19 @@ func TestStartNowAndRedo(t *testing.T) {
 		t.Fatalf("Přenést znovu nic nestáhlo (%d B)", d)
 	}
 }
+
+// Výpadek přesně během výpočtu hashe na serveru nesmí kontrolu potichu shodit na „vzorky“:
+// spojení se naváže a SHA-256 se spočítá znovu.
+func TestHashSurvivesDropDuringExec(t *testing.T) {
+	ev := newEnv(t)
+	data := randFile(t, filepath.Join(ev.rdir, "h.bin"), 6<<20)
+	ev.srv.killExec.Store(3)
+	e := ev.engine(settings(2, 1))
+	defer e.Close()
+	e.EnqueueDownload(ev.sv.ID, []string{ev.rp("h.bin")}, ev.ldir, false)
+	waitDone(t, e, 60*time.Second)
+	checkFile(t, filepath.Join(ev.ldir, "h.bin"), data)
+	if v := item(e, 0).Verified; v != "ok" {
+		t.Fatalf("po výpadku během kontroly verified=%q, čekal ok (SHA-256)", v)
+	}
+}

@@ -105,6 +105,11 @@ func (e *Engine) remoteHash(ctx context.Context, it *Item, srv Server, p string)
 		var xerr error
 		err := e.withConnT(ctx, srv, limit, func(c *Conn) error {
 			out, xerr = c.Exec(hc.cmd(shQuote(p)))
+			// chyba příkazu ≠ „server ho neumí“, dokud se neověří, že spojení žije –
+			// jinak by výpadek během výpočtu potichu shodil kontrolu ze SHA-256 na vzorky
+			if xerr != nil && !c.Alive(c.tm.keepWait) {
+				c.Close()
+			}
 			if c.Dead() {
 				return fmt.Errorf("spojení přerušeno při kontrole: %w", xerr)
 			}

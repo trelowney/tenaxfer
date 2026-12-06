@@ -28,6 +28,7 @@ type testServer struct {
 	// hashCmds: které hash příkazy "server" umí (nil = jen sha256sum, prázdná mapa = žádný)
 	hashCmds map[string]bool
 	execs    atomic.Int32
+	killExec atomic.Int32 // tolik příštích hash příkazů "spadne" uprostřed: server zavře celé spojení
 }
 
 func startServer(t *testing.T, user, pass string) *testServer {
@@ -107,6 +108,10 @@ func (s *testServer) handle(nc net.Conn, cfg *ssh.ServerConfig) {
 					// jen `sha256sum -- '<cesta>'` (to klient posílá); hash spočítá test sám → funguje i na Windows
 					code := uint32(127)
 					s.execs.Add(1)
+					if s.killExec.Add(-1) >= 0 {
+						nc.Close() // výpadek přesně během výpočtu hashe
+						return
+					}
 					allowed := s.hashCmds
 					if allowed == nil {
 						allowed = map[string]bool{"sha256sum": true}
