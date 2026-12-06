@@ -165,7 +165,8 @@ try {
 
   # uninstall keeps the user's data
   Start-Process (Join-Path (Split-Path $inst) 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
-  for ($i = 0; $i -lt 30 -and (Test-Path $inst); $i++) { Start-Sleep 1 }
+  # the uninstaller copies itself to %TEMP% and the started process ends at once → wait for the real result
+  for ($i = 0; $i -lt 60 -and ((Test-Path $inst) -or (Test-Path $unKey)); $i++) { Start-Sleep 1 }
   if (Test-Path $inst) { throw "uninstall left the program" }
   if (Test-Path $unKey) { throw "uninstall left the Apps & features entry" }
   if (-not (Test-Path (Join-Path $data 'servers.json'))) { throw "uninstall deleted the user's data" }
