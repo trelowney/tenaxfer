@@ -87,7 +87,8 @@ jobs:
           function Build($ver) {
             wails build -s -clean -trimpath -platform windows/amd64 -ldflags "-X main.version=$ver"
             if ($LASTEXITCODE -ne 0) { throw "wails build failed" }
-            & $iscc /Q "/DMyVersion=$($ver.TrimStart('v'))" build/installer/tenaxfer.iss
+            $num = if ($ver -match '^v?(\d+\.\d+\.\d+)') { $Matches[1] } else { '0.0.0' }
+            & $iscc /Q "/DMyVersion=$($ver.TrimStart('v'))" "/DMyVersionInfo=$num" build/installer/tenaxfer.iss
             if ($LASTEXITCODE -ne 0) { throw "installer build failed" }
           }
           Build 'v0.0.1'; Copy-Item build/bin/Tenaxfer.exe "$t/old.exe"; Copy-Item build/bin/Tenaxfer-Setup.exe "$t/old-setup.exe"

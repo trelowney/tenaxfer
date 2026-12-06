@@ -3,6 +3,10 @@
 #ifndef MyVersion
   #define MyVersion "0.0.0"
 #endif
+; numeric only (file properties); MyVersion may be e.g. "dev-1a2b3c4" or "0.6.0-rc1"
+#ifndef MyVersionInfo
+  #define MyVersionInfo "0.0.0"
+#endif
 
 [Setup]
 ; never change the AppId – the app updates "Apps & features" through it (update_windows.go)
@@ -13,7 +17,7 @@ AppPublisher=trelowney
 AppPublisherURL=https://github.com/trelowney/tenaxfer
 AppSupportURL=https://github.com/trelowney/tenaxfer/issues
 AppUpdatesURL=https://github.com/trelowney/tenaxfer/releases
-VersionInfoVersion={#MyVersion}
+VersionInfoVersion={#MyVersionInfo}
 PrivilegesRequired=lowest
 DefaultDirName={localappdata}\Programs\Tenaxfer
 DisableDirPage=yes
