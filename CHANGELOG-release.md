@@ -7,6 +7,8 @@ Portable – stačí spustit `Spojka.exe`, data se ukládají do složky `Spojka
 - U souborů a složek počet výpadků a jejich celková délka; graf rychlosti za 5 minut (výpadky červeně)
 - Průběh na ikoně v hlavním panelu Windows a v titulku okna
 - Porovnání panelů (jen tady / jiná velikost / stejné), oblíbené a nedávné složky
+- Průměrná rychlost a zbývající čas z průměru (soubor, složka i celá fronta – jako JDownloader)
+- Šetrné k procesoru: okno se překresluje max. 1× za sekundu a jen to, co se změnilo; schované okno a nečinný program nedělají nic
 - Hledání ve frontě, „Spustit hned“, „Přenést znovu“
 - Oprava: rozbalená složka ve frontě nefungovala správně
 

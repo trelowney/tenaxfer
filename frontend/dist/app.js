@@ -834,15 +834,29 @@ function buildRows() {
 function groupAgg(g) {
   let outages = 0, downMs = 0;
   for (const it of g.items) { outages += it.outages || 0; downMs += it.downMs || 0; }
-  let size = 0, done = 0, speed = 0, nDone = 0, nErr = 0, nRetry = 0, nRun = 0, nPause = 0, nQueue = 0;
+  let size = 0, done = 0, speed = 0, avg = 0, nDone = 0, nErr = 0, nRetry = 0, nRun = 0, nPause = 0, nQueue = 0;
   for (const it of g.items) {
     size += it.size; done += it.done; speed += it.speed || 0;
+    if (ACTIVE.includes(it.status)) avg += itemAvg(it);
     if (it.status === "done") nDone++; else if (it.status === "error") nErr++; else if (it.status === "retrying") nRetry++;
     else if (ACTIVE.includes(it.status)) nRun++; else if (it.status === "paused") nPause++; else nQueue++;
   }
   const status = nRetry ? "retrying" : nRun ? "running" : nQueue ? "queued" : nPause ? "paused" : nErr ? "error" : "done";
-  return { size, done, speed, status, nDone, nErr, nRun, nRetry, n: g.items.length, outages, downMs };
+  return { size, done, speed, avg, status, nDone, nErr, nRun, nRetry, n: g.items.length, outages, downMs };
 }
+
+const avgSpeed = new Map(); // id → klouzavý průměr rychlosti
+function updateAvg(q) {
+  const seen = new Set();
+  for (const it of q) {
+    if (!ACTIVE.includes(it.status)) continue;
+    seen.add(it.id);
+    const v = it.speed || 0, a = avgSpeed.get(it.id);
+    avgSpeed.set(it.id, a == null ? v : a * 0.96 + v * 0.04);
+  }
+  for (const id of avgSpeed.keys()) if (!seen.has(id)) avgSpeed.delete(id);
+}
+const itemAvg = (it) => avgSpeed.get(it.id) ?? (it.speed || 0);
 
 const qIds = (row) => (row.isGroup ? row.items.map((x) => x.id) : [row.id]);
 
@@ -890,41 +904,46 @@ function renderQueue() {
   $$("[data-id]", box).forEach((r) => { if (!seen.has(r.dataset.id)) r.remove(); });
 }
 
+const setT = (e, v) => { if (e.textContent !== v) e.textContent = v; };
+const setA = (e, k, v) => { if (e[k] !== v) e[k] = v; };
 function fillRow(el, row, now) {
   const g = row.isGroup ? groupAgg(row) : null;
   const status = g ? g.status : row.status;
   const size = g ? g.size : row.size, done = g ? g.done : row.done, speed = g ? g.speed : row.speed || 0;
   const ids = qIds(row);
   const selected = ids.length > 0 && ids.every((id) => st.qsel.has(id));
-  el.className = `tr ${status}${row.child ? " child" : ""}${selected ? " sel" : ""}`;
-  $(".tw", el).textContent = row.isGroup ? (st.expanded.has(row.gid) ? "▾" : "▸") : "";
-  $(".tw", el).title = row.isGroup ? "Rozbalit / sbalit (Enter, šipky ← →)" : "";
-  $(".dir", el).textContent = row.dir === "down" ? "↓" : "↑";
-  $(".dir", el).title = row.dir === "down" ? "stahování" : "nahrávání";
+  setA(el, "className", `tr ${status}${row.child ? " child" : ""}${selected ? " sel" : ""}`);
+  setT($(".tw", el), row.isGroup ? (st.expanded.has(row.gid) ? "▾" : "▸") : "");
+  setA($(".tw", el), "title", row.isGroup ? "Rozbalit / sbalit (Enter, šipky ← →)" : "");
+  setT($(".dir", el), row.dir === "down" ? "↓" : "↑");
+  setA($(".dir", el), "title", row.dir === "down" ? "stahování" : "nahrávání");
   const nm = $(".name", el);
   const nmHtml = row.isGroup
     ? `${esc(row.name)}<small>složka · ${g.nDone}/${g.n} souborů${g.nErr ? ` · ${g.nErr} s chybou` : ""} · ${esc(row.serverName || "")}</small>`
     : `${esc(row.name)}${row.child ? "" : `<small>${esc(row.serverName || "")}</small>`}`;
   if (nm.innerHTML !== nmHtml) nm.innerHTML = nmHtml;
-  nm.title = row.isGroup ? row.name : row.dir === "down" ? `${row.remote}\n→ ${row.local}` : `${row.local}\n→ ${row.remote}`;
+  setA(nm, "title", row.isGroup ? row.name : row.dir === "down" ? `${row.remote}\n→ ${row.local}` : `${row.local}\n→ ${row.remote}`);
   const pct = size > 0 ? (done / size) * 100 : status === "done" ? 100 : 0;
-  $(".bar > div", el).style.width = pct.toFixed(1) + "%";
+  const bar = $(".bar > div", el), tf = `scaleX(${(pct / 100).toFixed(3)})`;
+  if (bar.style.transform !== tf) bar.style.transform = tf; // jen kompozice, žádný přepočet layoutu
   const b = $(".badge", el);
-  b.className = "badge " + status;
+  setA(b, "className", "badge " + status);
   let lbl = statusLabel[status] ?? status;
   if (!g && status === "retrying" && row.nextTry > now) lbl += ` za ${Math.ceil((row.nextTry - now) / 1000)} s`;
   if (!g && status === "done") lbl = { ok: "hotovo · SHA-256 sedí", md5: "hotovo · MD5 sedí", sample: "hotovo · velikost a vzorky sedí", skipped: "hotovo · bez kontroly" }[row.verified] || "hotovo";
   if (g && status === "retrying") lbl = `navazuji (${g.nRetry})`;
-  b.textContent = lbl;
+  setT(b, lbl);
   let s = `${bytes(done)} z ${bytes(size)}`;
   if (size > 0 && status !== "done") s += ` · ${Math.floor(pct)} %`;
-  if (ACTIVE.includes(status) && speed > 0) {
-    s += ` · ${bytes(speed)}/s · zbývá ${dur((size - done) / speed)}`;
+  const avg = g ? g.avg : itemAvg(row);
+  if (ACTIVE.includes(status) && (speed > 0 || avg > 0)) {
+    s += ` · ${bytes(speed)}/s`;
+    if (avg > 0) s += ` (průměr ${bytes(avg)}/s) · zbývá ${dur((size - done) / avg)}`;
     if (!g && row.total > 1) s += ` · ${row.active}/${row.total} spojení`;
   }
   const outN = g ? g.outages : row.outages || 0, outMs = g ? g.downMs : row.downMs || 0;
   if (outN) s += ` · výpadky ${outN}× (${dur(outMs / 1000) || "0 s"})`;
-  $(".stat", el).textContent = s;
+  setT($(".stat", el), s);
   const msgEl = $(".msg", el);
   let msg = "", note = false;
   if (!g) {
@@ -932,7 +951,7 @@ function fillRow(el, row, now) {
     else if (status === "error") msg = row.error || "";
     else if (row.note) { msg = row.note; note = true; }
   } else if (g.nErr && st.tab !== "done") msg = `${g.nErr} soubor(ů) s chybou – detail v záložce Chyby`;
-  msgEl.textContent = msg;
+  setT(msgEl, msg);
   msgEl.classList.toggle("note", note);
   const key = `${status}|${row.isGroup ? "g" : ""}|${row.dir}`;
   const btns = $(".btns", el);
@@ -948,6 +967,11 @@ function fillRow(el, row, now) {
   el._row = row;
 }
 
+// průměr celkové rychlosti za posledních 5 minut přenosu (z grafu) – jako JDownloader
+function avgTotal() {
+  const p = speedPts.filter((x) => x.act);
+  return p.length ? p.reduce((a, x) => a + x.v, 0) / p.length : 0;
+}
 function summary() {
   let speed = 0, act = 0, left = 0, waiting = 0;
   for (const it of st.queue) {
@@ -955,9 +979,12 @@ function summary() {
     if (it.status === "queued") waiting++;
     if (!["done", "error", "paused"].includes(it.status)) left += Math.max(0, it.size - it.done);
   }
-  $("#trSummary").textContent = act || waiting
-    ? `běží ${act}${waiting ? `, čeká ${waiting}` : ""} · ${bytes(speed)}/s${speed > 0 ? " · zbývá " + dur(left / speed) : ""}`
-    : "";
+  const avg = avgTotal();
+  const el = $("#trSummary");
+  if (!act && !waiting) { el.textContent = ""; return; }
+  el.textContent = `běží ${act}${waiting ? `, čeká ${waiting}` : ""} · teď ${bytes(speed)}/s` +
+    (avg > 0 ? ` · průměr ${bytes(avg)}/s · zbývá celkem ${dur(left / avg)}` : "");
+  el.title = `Zbývá přenést ${bytes(left)} (fronta bez zastavených)\nZbývající čas je podle průměrné rychlosti za posledních 5 minut, včetně výpadků.`;
 }
 
 const toggleGroup = (row) => { st.expanded.has(row.gid) ? st.expanded.delete(row.gid) : st.expanded.add(row.gid); renderQueue(); };
@@ -1117,14 +1144,16 @@ $("#clearDone").onclick = () => A().ClearDone();
 
 /* graf rychlosti za posledních 5 minut (červeně = výpadek) */
 const speedPts = [];
+let graphColors = null;
 function sampleSpeed() {
   let v = 0, out = false, act = false;
   for (const it of st.queue) {
     if (ACTIVE.includes(it.status)) { act = true; v += it.speed || 0; if (it.status === "retrying") out = true; }
   }
+  if (!act && !speedPts.some((p) => p.act)) return; // v klidu nic nedělat
   speedPts.push({ v, out, act });
   if (speedPts.length > 300) speedPts.shift();
-  drawGraph();
+  if (!document.hidden) drawGraph();
 }
 function drawGraph() {
   const c = $("#speedGraph");
@@ -1136,7 +1165,7 @@ function drawGraph() {
   const g = c.getContext("2d");
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, W, H);
-  const cs = getComputedStyle(document.documentElement);
+  const cs = graphColors ||= getComputedStyle(document.documentElement);
   const maxV = Math.max(...speedPts.map((p) => p.v), 1);
   const n = 300, step = W / (n - 1), off = n - speedPts.length;
   g.fillStyle = cs.getPropertyValue("--err").trim();
@@ -1441,13 +1470,13 @@ async function boot() {
   const qh = parseFloat(localStorage.getItem("spojka.qh"));
   if (qh) $("#transfers").style.height = Math.min(qh, innerHeight - 220) + "px";
 
-  window.runtime.EventsOn("queue", (q) => { st.queue = q || []; renderQueue(); });
+  window.runtime.EventsOn("queue", (q) => { st.queue = q || []; updateAvg(st.queue); if (!document.hidden) renderQueue(); });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { renderQueue(); drawGraph(); } });
   window.runtime.EventsOn("edits", (l) => { st.edits = l || []; renderQueue(); });
   window.runtime.EventsOn("drop", onOsDrop);
   window.runtime.EventsOn("afterdone", afterDoneCountdown);
   window.runtime.EventsOn("event", (ev) => { toast(ev.msg, ev.kind === "datalimit"); refreshStatus(); });
-  setInterval(() => { if (st.queue.some((x) => x.status === "retrying")) renderQueue(); }, 1000);
-  setInterval(refreshStatus, 4000);
+  setInterval(() => { if (!document.hidden) refreshStatus(); }, 4000);
   setInterval(sampleSpeed, 1000);
 
   fillQuick(await A().GetSettings());

@@ -156,7 +156,7 @@ td.c-date { color: var(--muted); font-size: 12.5px; }
 .tr .l2 { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .tr .btns { display: flex; gap: 4px; }
 .bar { flex: 1; height: 5px; background: var(--bar); border-radius: 3px; overflow: hidden; min-width: 60px; }
-.bar > div { height: 100%; background: var(--accent); border-radius: 3px; transition: width .3s linear; }
+.bar > div { height: 100%; width: 100%; background: var(--accent); border-radius: 3px; transform-origin: left; transform: scaleX(0); }
 .tr.retrying .bar > div { background: var(--warn); }
 .tr.error .bar > div { background: var(--err); }
 .tr.done .bar > div { background: var(--ok); }
@@ -234,7 +234,6 @@ td.c-date { color: var(--muted); font-size: 12.5px; }
 ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 5px; border: 2px solid transparent; background-clip: padding-box; }
 
 @media (max-width: 1250px) { #trSummary { display: none; } .tr-ctl { gap: 6px; } }
-@media (prefers-reduced-motion: reduce) { .bar > div { transition: none; } }
 
 /* úzký panel: méně častá tlačítka jen v kontextovém menu (pravé tlačítko) */
 @container (max-width: 620px) { .pane-actions [data-act=sync] { display: none; } }

@@ -160,7 +160,7 @@ func (a *App) onChange(v []engine.ItemView) {
 	if a.timer != nil {
 		return
 	}
-	wait := 200*time.Millisecond - time.Since(a.lastEmit)
+	wait := time.Second - time.Since(a.lastEmit) // okno se překresluje max. 1× za sekundu
 	if wait < 0 {
 		wait = 0
 	}

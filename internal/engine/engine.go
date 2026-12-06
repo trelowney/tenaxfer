@@ -879,6 +879,7 @@ func (e *Engine) loop() {
 	lastSave := time.Now()
 	lastUsage := time.Now()
 	lastProbe := time.Now()
+	usageDirty := false
 	e.lastTick = time.Now()
 	e.applySchedule(time.Now())
 	for {
@@ -893,10 +894,13 @@ func (e *Engine) loop() {
 		e.tick()
 		now := time.Now()
 		e.applySchedule(now)
-		e.usage.flush(now)
-		e.checkDataLimit() // každý tik – na rychlé lince nesmí limit přestřelit o moc
-		if now.Sub(lastUsage) > 10*time.Second {
+		if e.usage.flush(now) {
+			usageDirty = true
+			e.checkDataLimit() // každý tik s přenosem – na rychlé lince nesmí limit přestřelit o moc
+		}
+		if usageDirty && now.Sub(lastUsage) > 10*time.Second {
 			lastUsage = now
+			usageDirty = false
 			e.usage.mu.Lock()
 			writeJSON(e.p.usage(), e.usage)
 			e.usage.mu.Unlock()
@@ -906,12 +910,16 @@ func (e *Engine) loop() {
 			e.probeFallback()
 		}
 		e.mu.Lock()
+		// v klidu (nic neběží, nic se nezměnilo) se nic neposílá ani nezapisuje → nulová zátěž přes noc
+		busy := len(e.running) > 0 || e.dirty
 		if e.dirty && time.Since(lastSave) > 2*time.Second {
 			e.saveLocked()
 			lastSave = time.Now()
 		}
 		e.mu.Unlock()
-		e.emit()
+		if busy {
+			e.emit()
+		}
 	}
 }
 
