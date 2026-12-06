@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/xml"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -17,13 +16,13 @@ import (
 	"time"
 )
 
-// WebDAV (Nextcloud, ownCloud, NAS, Apache/nginx dav). Čtení s Range → segmenty a navázání
-// stahování fungují jako u SFTP. Nahrávání je jeden proud (PUT) bez navázání: po výpadku od
-// začátku. Kontrola: server hash neposkytuje → velikost + vzorky dat.
+// WebDAV (Nextcloud, ownCloud, NAS, Apache/nginx dav). Reads with Range → segments and resumable
+// downloads work like SFTP. Uploads are one stream (PUT) without resuming: after an outage they start
+// over. Verification: the server provides no hash → size + data samples.
 
 type davFS struct {
-	base   string // scheme://host:port + kořen (bez / na konci)
-	root   string // kořenová cesta na serveru (url, bez / na konci)
+	base   string // scheme://host:port + root (no trailing /)
+	root   string // root path on the server (url, no trailing /)
 	user   string
 	pass   string
 	cl     *http.Client
@@ -54,19 +53,19 @@ func dialDAV(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeou
 		TLSHandshakeTimeout: tm.dial,
 		MaxIdleConnsPerHost: 4,
 		IdleConnTimeout:     30 * time.Second,
-		DisableCompression:  true, // Range a počítání bajtů musí sedět se souborem
+		DisableCompression:  true, // Range and byte counting must match the file
 	}
 	root := strings.TrimRight("/"+strings.Trim(s.Path, "/"), "/")
 	cctx, cancel := context.WithCancel(context.Background())
 	f := &davFS{base: scheme + "://" + hostport, root: root, user: s.User, pass: pass, cl: &http.Client{Transport: tr,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, ctx: cctx, cancel: cancel}
-	// přihlášení ověří PROPFIND kořene (s tvrdým limitem – na mrtvé síti by visel)
+	// login is checked by PROPFIND on the root (with a hard limit – on a dead network it would hang)
 	t := time.AfterFunc(tm.dial+5*time.Second, k.closeAll)
 	stop := context.AfterFunc(ctx, k.closeAll)
 	_, err = f.Stat("/")
 	stop()
 	if !t.Stop() && err != nil {
-		err = fmt.Errorf("server neodpověděl do %v: %w", tm.dial+5*time.Second, err)
+		err = Errf("the server did not answer within %v: %w", tm.dial+5*time.Second, err)
 	}
 	if err != nil {
 		cancel()
@@ -77,10 +76,10 @@ func dialDAV(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeou
 			return nil, uh
 		}
 		if errors.Is(err, os.ErrPermission) {
-			return nil, fatal(errors.New("přihlášení odmítnuto – špatné jméno nebo heslo"))
+			return nil, fatal(Err("login rejected – wrong user name or password"))
 		}
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, fatal(fmt.Errorf("kořenová složka %s na serveru neexistuje", s.Path))
+			return nil, fatal(Errf("the root folder %s does not exist on the server", s.Path))
 		}
 		if ctx.Err() == nil {
 			logf("WebDAV k %s selhalo: %v", label, err)
@@ -90,7 +89,7 @@ func dialDAV(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeou
 	if tm.primary && tm.result != nil {
 		tm.result(nil)
 	}
-	logf("připojeno %s (WebDAV)", label)
+	logf("connected %s (WebDAV)", label)
 	c := newConn(s, label, tm, k)
 	c.FS = f
 	return c, nil
@@ -116,7 +115,7 @@ func (f *davFS) do(method, p string, hdr map[string]string, body io.Reader) (*ht
 	return f.cl.Do(req)
 }
 
-// statusErr převede HTTP stav na chybu (404 → neexistuje, 401/403 → práva = fatální).
+// statusErr turns an HTTP status into an error (404 → not found, 401/403 → permissions = fatal).
 func statusErr(op, p string, r *http.Response) error {
 	switch {
 	case r.StatusCode < 300:
@@ -126,7 +125,7 @@ func statusErr(op, p string, r *http.Response) error {
 	case r.StatusCode == 401 || r.StatusCode == 403:
 		return denied(op, p)
 	case r.StatusCode == 507:
-		return fatal(fmt.Errorf("%s %s: na serveru došlo místo", op, p))
+		return fatal(Errf("%s %s: the server is out of space", op, p))
 	}
 	b, _ := io.ReadAll(io.LimitReader(r.Body, 300))
 	msg := strings.TrimSpace(string(b))
@@ -135,7 +134,7 @@ func statusErr(op, p string, r *http.Response) error {
 	} else if len(msg) > 120 || strings.HasPrefix(msg, "<") {
 		msg = ""
 	}
-	return fmt.Errorf("%s %s: server vrátil %s %s", op, p, r.Status, msg)
+	return Errf("%s %s: the server returned %s %s", op, p, r.Status, msg)
 }
 
 func drain(r *http.Response) {
@@ -175,20 +174,20 @@ func (f *davFS) propfind(p, depth string) ([]davEntry, error) {
 	}
 	defer drain(r)
 	if r.StatusCode != 207 {
-		if err := statusErr("výpis", p, r); err != nil {
+		if err := statusErr(T("list"), p, r); err != nil {
 			return nil, err
 		}
-		return nil, fmt.Errorf("výpis %s: server neumí WebDAV (%s)", p, r.Status)
+		return nil, Errf("list %s: the server does not speak WebDAV (%s)", p, r.Status)
 	}
 	var ms davMS
 	if err := xml.NewDecoder(io.LimitReader(r.Body, 64<<20)).Decode(&ms); err != nil {
-		return nil, fmt.Errorf("výpis %s: %w", p, err)
+		return nil, Errf("list %s: %w", p, err)
 	}
 	var out []davEntry
 	for _, rs := range ms.Resp {
 		hp := rs.Href
 		if u, err := url.Parse(hp); err == nil {
-			hp = u.Path // i absolutní URL v href
+			hp = u.Path // absolute URLs in href too
 		}
 		hp = strings.TrimPrefix(path.Clean("/"+hp), f.root)
 		hp = path.Clean("/" + hp)
@@ -277,9 +276,9 @@ func (f *davFS) move(from, to string, overwrite bool) error {
 	}
 	defer drain(r)
 	if r.StatusCode == 412 {
-		return fmt.Errorf("%s už existuje", path.Base(to))
+		return Errf("%s already exists", path.Base(to))
 	}
-	return statusErr("přejmenování", from, r)
+	return statusErr(T("rename"), from, r)
 }
 
 func (f *davFS) Rename(from, to string) error      { return f.move(from, to, false) }
@@ -287,7 +286,7 @@ func (f *davFS) PosixRename(from, to string) error { return f.move(from, to, tru
 func (f *davFS) Chmod(string, os.FileMode) error   { return ErrUnsupported }
 func (f *davFS) Truncate(string, int64) error      { return ErrUnsupported }
 
-// Chtimes: Nextcloud/ownCloud umí PROPPATCH lastmodified; jinde se tiše nic nestane.
+// Chtimes: Nextcloud/ownCloud support PROPPATCH lastmodified; elsewhere nothing happens silently.
 func (f *davFS) Chtimes(p string, _, mt time.Time) error {
 	body := `<?xml version="1.0"?><d:propertyupdate xmlns:d="DAV:"><d:set><d:prop><d:lastmodified>` + strconv.FormatInt(mt.Unix(), 10) + `</d:lastmodified></d:prop></d:set></d:propertyupdate>`
 	r, err := f.do("PROPPATCH", p, map[string]string{"Content-Type": "application/xml; charset=utf-8"}, strings.NewReader(body))
@@ -304,11 +303,11 @@ func (f *davFS) Remove(p string) error {
 		return err
 	}
 	defer drain(r)
-	return statusErr("mazání", p, r)
+	return statusErr(T("delete"), p, r)
 }
 
 func (f *davFS) RemoveAll(p string) error {
-	err := f.Remove(p) // DELETE na složce maže celý obsah
+	err := f.Remove(p) // DELETE on a folder removes all of its contents
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -342,7 +341,7 @@ func (f *davFS) Open(p string) (RFile, error) {
 		return nil, err
 	}
 	if fi.IsDir() {
-		return nil, fmt.Errorf("%s je složka", p)
+		return nil, Errf("%s is a folder", p)
 	}
 	return &rangeFile{fi: fi, open: func(off int64) (io.ReadCloser, error) {
 		r, err := f.do("GET", p, map[string]string{"Range": "bytes=" + strconv.FormatInt(off, 10) + "-", "Accept-Encoding": "identity"}, nil)
@@ -351,13 +350,13 @@ func (f *davFS) Open(p string) (RFile, error) {
 		}
 		if r.StatusCode == 416 {
 			drain(r)
-			return io.NopCloser(strings.NewReader("")), nil // za koncem souboru
+			return io.NopCloser(strings.NewReader("")), nil // past the end of the file
 		}
-		if err := statusErr("čtení", p, r); err != nil {
+		if err := statusErr(T("read"), p, r); err != nil {
 			drain(r)
 			return nil, err
 		}
-		if r.StatusCode == 200 && off > 0 { // server Range ignoruje → přeskočit začátek
+		if r.StatusCode == 200 && off > 0 { // the server ignores Range → skip the beginning
 			if _, err := io.CopyN(io.Discard, r.Body, off); err != nil {
 				r.Body.Close()
 				return nil, err
@@ -375,13 +374,13 @@ func (f *davFS) Create(p string, _ bool) (WFile, error) {
 		}
 		defer drain(r)
 		if r.StatusCode == 409 {
-			return notExist("nahrávání", path.Dir(p))
+			return notExist(T("upload"), path.Dir(p))
 		}
-		return statusErr("nahrávání", p, r)
+		return statusErr(T("upload"), p, r)
 	}), nil
 }
 
-// --- čtení po proudech: ReadAt drží otevřený proud od offsetu; skok jinam = nový proud ---
+// --- streamed reads: ReadAt keeps a stream open from an offset; a jump elsewhere = a new stream ---
 
 type rangeFile struct {
 	fi   os.FileInfo
@@ -429,7 +428,7 @@ func (r *rangeFile) Close() error {
 	return nil
 }
 
-// --- zápis jedním proudem: WriteAt jen navazuje na předchozí; výsledek až Close ---
+// --- single-stream writes: WriteAt only appends to the previous one; the result arrives on Close ---
 
 type pipeWriter struct {
 	pw   *io.PipeWriter
@@ -451,7 +450,7 @@ func newPipeWriter(send func(io.Reader) error) *pipeWriter {
 
 func (w *pipeWriter) WriteAt(b []byte, off int64) (int, error) {
 	if off != w.pos {
-		return 0, fmt.Errorf("zápis od %d: %w", off, ErrUnsupported)
+		return 0, Errf("write from %d: %w", off, ErrUnsupported)
 	}
 	if w.done == nil {
 		return 0, w.err
@@ -461,18 +460,18 @@ func (w *pipeWriter) WriteAt(b []byte, off int64) (int, error) {
 	if err != nil {
 		w.pw.Close()
 		if e := <-w.done; e != nil {
-			err = e // skutečná chyba od serveru, ne „zavřená roura“
+			err = e // the real error from the server, not "closed pipe"
 		}
 		w.done, w.err = nil, err
 	}
 	return n, err
 }
 
-// Close dokončí nahrávání a vrátí výsledek od serveru.
+// Close finishes the upload and returns the server's result.
 func (w *pipeWriter) Close() error {
 	if w.done == nil {
 		if w.err == nil {
-			return errors.New("nahrávání už skončilo")
+			return Err("the upload has already finished")
 		}
 		return w.err
 	}

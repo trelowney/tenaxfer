@@ -11,7 +11,7 @@ import (
 	"spojka/internal/engine"
 )
 
-// Jen aby šlo kompilovat/testovat mimo Windows; aplikace je pro Windows 11.
+// Only so it compiles/tests outside Windows; the app is for Windows 11.
 
 func keepAwake() func(bool) { return func(bool) {} }
 func openFile(p string)     { exec.Command("xdg-open", p).Start() }
@@ -28,8 +28,8 @@ func toRecycleBin(paths []string) error {
 	}
 	return nil
 }
-func powerCaps() PowerCaps          { return PowerCaps{Why: "jen Windows"} }
-func powerAction(mode string) error { return errors.New("jen Windows") }
+func powerCaps() PowerCaps          { return PowerCaps{Why: "Windows only"} }
+func powerAction(mode string) error { return errors.New("Windows only") }
 func notifyOS(dataDir, t, b string) {}
 
 type platform struct{}

@@ -597,7 +597,7 @@ func (c *ServerConn) openDataConn() (net.Conn, error) {
 		if err != nil {
 			return nil, err
 		}
-		if c.options.tlsConfig != nil { // Spojka: i datové spojení přes vlastní dial musí být TLS
+		if c.options.tlsConfig != nil { // Spojka: the data connection over a custom dial must be TLS too
 			return tls.Client(conn, c.options.tlsConfig), nil
 		}
 		return conn, nil

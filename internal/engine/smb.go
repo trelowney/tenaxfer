@@ -15,9 +15,9 @@ import (
 	"github.com/hirochachacha/go-smb2"
 )
 
-// SMB2/3 (sdílené složky Windows, Samba, NAS). Cesta = /sdílení/složka/soubor. Umí čtení i zápis
-// na libovolné místo → segmenty a navázání v obou směrech jako u SFTP. Kontrola: hash protokol
-// nemá → velikost + vzorky dat.
+// SMB2/3 (Windows shared folders, Samba, NAS). Path = /share/folder/file. Reads and writes at
+// any offset → segments and resuming in both directions like SFTP. Verification: the protocol has
+// no hash → size + data samples.
 
 type smbFS struct {
 	s      *smb2.Session
@@ -38,7 +38,7 @@ func dialSMB(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeou
 	}
 	hostport := net.JoinHostPort(s.Host, strconv.Itoa(port))
 	user, domain := s.User, ""
-	if d, u, ok := strings.Cut(user, `\`); ok { // DOMÉNA\uživatel
+	if d, u, ok := strings.Cut(user, `\`); ok { // DOMAIN\user
 		domain, user = d, u
 	}
 	label := s.User + "@" + hostport
@@ -53,8 +53,8 @@ func dialSMB(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeou
 	sess, err := d.DialContext(dctx, nc)
 	if err != nil {
 		k.closeAll()
-		if e := smbErr("přihlášení", "", err); errors.Is(e, os.ErrPermission) {
-			return nil, fatal(errors.New("přihlášení odmítnuto – špatné jméno nebo heslo"))
+		if e := smbErr(T("login"), "", err); errors.Is(e, os.ErrPermission) {
+			return nil, fatal(Err("login rejected – wrong user name or password"))
 		}
 		if ctx.Err() == nil {
 			logf("SMB k %s selhalo: %v", label, err)
@@ -66,7 +66,7 @@ func dialSMB(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeou
 	}
 	cctx, cancel := context.WithCancel(context.Background())
 	f := &smbFS{s: sess, shares: map[string]*smb2.Share{}, ctx: cctx, cancel: cancel}
-	logf("připojeno %s (SMB)", label)
+	logf("connected %s (SMB)", label)
 	c := newConn(s, label, tm, k)
 	c.FS = f
 	c.ping = func() error {
@@ -88,7 +88,7 @@ func dialSMB(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeou
 	return c, nil
 }
 
-// NTSTATUS → chyby jádra.
+// NTSTATUS → engine errors.
 func smbErr(op, p string, err error) error {
 	if err == nil {
 		return nil
@@ -98,19 +98,19 @@ func smbErr(op, p string, err error) error {
 		return err
 	}
 	switch re.Code {
-	case 0xC0000034, 0xC000003A, 0xC000000F, 0xC00000CC, 0xC0000033: // nenalezeno / špatná cesta / sdílení
+	case 0xC0000034, 0xC000003A, 0xC000000F, 0xC00000CC, 0xC0000033: // not found / bad path / share
 		return notExist(op, p)
-	case 0xC0000022, 0xC000006D, 0xC000006E, 0xC0000072, 0xC0000234, 0xC0000071, 0xC0000064: // přístup / přihlášení
+	case 0xC0000022, 0xC000006D, 0xC000006E, 0xC0000072, 0xC0000234, 0xC0000071, 0xC0000064: // access / login
 		return denied(op, p)
-	case 0xC0000035: // jméno už existuje
+	case 0xC0000035: // name already exists
 		return &os.PathError{Op: op, Path: p, Err: os.ErrExist}
-	case 0xC000007F, 0xC0000044: // plný disk / kvóta
-		return fatal(fmt.Errorf("%s %s: na serveru došlo místo", op, p))
+	case 0xC000007F, 0xC0000044: // disk full / quota
+		return fatal(Errf("%s %s: the server is out of space", op, p))
 	}
 	return fmt.Errorf("%s %s: %w", op, p, err)
 }
 
-// split: /sdílení/cesta → sdílení, cesta (Windows tvar, bez úvodního \).
+// split: /share/path → share, path (Windows form, without a leading \).
 func smbSplit(p string) (share, rel string) {
 	p = strings.TrimPrefix(path.Clean("/"+p), "/")
 	share, rel, _ = strings.Cut(p, "/")
@@ -125,17 +125,17 @@ func (f *smbFS) share(name string) (*smb2.Share, error) {
 	}
 	sh, err := f.s.Mount(name)
 	if err != nil {
-		return nil, smbErr("sdílení", "/"+name, err)
+		return nil, smbErr(T("share"), "/"+name, err)
 	}
 	f.shares[name] = sh
 	return sh, nil
 }
 
-// at: sdílení + relativní cesta; kořen „/“ sdílení nemá.
+// at: share + relative path; the root "/" has no share.
 func (f *smbFS) at(op, p string) (*smb2.Share, string, error) {
 	name, rel := smbSplit(p)
 	if name == "" {
-		return nil, "", fmt.Errorf("%s: v kořeni jsou jen sdílené složky: %w", op, ErrUnsupported)
+		return nil, "", Errf("%s: the root contains only shared folders: %w", op, ErrUnsupported)
 	}
 	sh, err := f.share(name)
 	return sh, rel, err
@@ -147,23 +147,23 @@ func (f *smbFS) ReadDir(p string) ([]os.FileInfo, error) {
 	if name, _ := smbSplit(p); name == "" {
 		l, err := f.s.ListSharenames()
 		if err != nil {
-			return nil, smbErr("výpis", p, err)
+			return nil, smbErr(T("list"), p, err)
 		}
 		var out []os.FileInfo
 		for _, n := range l {
-			if strings.HasSuffix(n, "$") { // skrytá/administrativní (IPC$, C$…)
+			if strings.HasSuffix(n, "$") { // hidden/administrative (IPC$, C$…)
 				continue
 			}
 			out = append(out, &finfo{name: n, dir: true})
 		}
 		return out, nil
 	}
-	sh, rel, err := f.at("výpis", p)
+	sh, rel, err := f.at(T("list"), p)
 	if err != nil {
 		return nil, err
 	}
 	l, err := sh.ReadDir(rel)
-	return l, smbErr("výpis", p, err)
+	return l, smbErr(T("list"), p, err)
 }
 
 func (f *smbFS) Stat(p string) (os.FileInfo, error) {
@@ -208,7 +208,7 @@ func (f *smbFS) MkdirAll(p string) error {
 
 func (f *smbFS) Rename(from, to string) error {
 	if _, err := f.Stat(to); err == nil {
-		return fmt.Errorf("%s už existuje", path.Base(to))
+		return Errf("%s already exists", path.Base(to))
 	}
 	return f.rename(from, to)
 }
@@ -217,16 +217,16 @@ func (f *smbFS) rename(from, to string) error {
 	fs, fr := smbSplit(from)
 	ts, tr := smbSplit(to)
 	if fs != ts {
-		return fmt.Errorf("přesun mezi sdílenými složkami: %w", ErrUnsupported)
+		return Errf("moving between shared folders: %w", ErrUnsupported)
 	}
 	sh, err := f.share(fs)
 	if err != nil {
 		return err
 	}
-	return smbErr("přejmenování", from, sh.Rename(fr, tr))
+	return smbErr(T("rename"), from, sh.Rename(fr, tr))
 }
 
-// PosixRename: SMB rename cíl nepřepíše → smazat a přejmenovat.
+// PosixRename: SMB rename does not overwrite the destination → delete and rename.
 func (f *smbFS) PosixRename(from, to string) error {
 	err := f.rename(from, to)
 	if errors.Is(err, os.ErrExist) {
@@ -239,60 +239,60 @@ func (f *smbFS) PosixRename(from, to string) error {
 }
 
 func (f *smbFS) Chmod(p string, m os.FileMode) error {
-	sh, rel, err := f.at("práva", p)
+	sh, rel, err := f.at(T("permissions"), p)
 	if err != nil {
 		return err
 	}
-	return smbErr("práva", p, sh.Chmod(rel, m)) // SMB zná jen „jen pro čtení“
+	return smbErr(T("permissions"), p, sh.Chmod(rel, m)) // SMB only knows "read-only"
 }
 
 func (f *smbFS) Chtimes(p string, a, m time.Time) error {
-	sh, rel, err := f.at("čas", p)
+	sh, rel, err := f.at(T("time"), p)
 	if err != nil {
 		return err
 	}
-	return smbErr("čas", p, sh.Chtimes(rel, a, m))
+	return smbErr(T("time"), p, sh.Chtimes(rel, a, m))
 }
 
 func (f *smbFS) Remove(p string) error {
-	sh, rel, err := f.at("mazání", p)
+	sh, rel, err := f.at(T("delete"), p)
 	if err != nil {
 		return err
 	}
-	return smbErr("mazání", p, sh.Remove(rel))
+	return smbErr(T("delete"), p, sh.Remove(rel))
 }
 
 func (f *smbFS) RemoveAll(p string) error {
-	sh, rel, err := f.at("mazání", p)
+	sh, rel, err := f.at(T("delete"), p)
 	if err != nil {
 		return err
 	}
 	if rel == "" {
-		return fmt.Errorf("celé sdílení nejde smazat: %w", ErrUnsupported)
+		return Errf("a whole share cannot be deleted: %w", ErrUnsupported)
 	}
-	return smbErr("mazání", p, sh.RemoveAll(rel))
+	return smbErr(T("delete"), p, sh.RemoveAll(rel))
 }
 
 func (f *smbFS) Truncate(p string, n int64) error {
-	sh, rel, err := f.at("zkrácení", p)
+	sh, rel, err := f.at(T("truncate"), p)
 	if err != nil {
 		return err
 	}
-	return smbErr("zkrácení", p, sh.Truncate(rel, n))
+	return smbErr(T("truncate"), p, sh.Truncate(rel, n))
 }
 
 func (f *smbFS) Walk(root string) Walker { return newWalker(f, root) }
 
 func (f *smbFS) FreeSpace(p string) (int64, error) {
-	sh, rel, err := f.at("volné místo", p)
+	sh, rel, err := f.at(T("free space"), p)
 	if err != nil {
 		return 0, err
 	}
 	st, err := sh.Statfs(rel)
 	if err != nil {
-		return 0, smbErr("volné místo", p, err)
+		return 0, smbErr(T("free space"), p, err)
 	}
-	// jednotky alokace × sektorů na jednotku × bajtů na sektor
+	// allocation units × sectors per unit × bytes per sector
 	return int64(st.AvailableBlockCount() * max(1, st.FragmentSize()) * st.BlockSize()), nil
 }
 
@@ -300,24 +300,24 @@ func (f *smbFS) Caps() Caps { return protoCaps("smb") }
 
 func (f *smbFS) Close() error {
 	f.cancel()
-	go f.s.Logoff() // sockety už zavřel Conn.Close – jen uvolnit stav knihovny
+	go f.s.Logoff() // Conn.Close already closed the sockets – just release the library state
 	return nil
 }
 
 func (f *smbFS) Open(p string) (RFile, error) {
-	sh, rel, err := f.at("čtení", p)
+	sh, rel, err := f.at(T("read"), p)
 	if err != nil {
 		return nil, err
 	}
 	h, err := sh.Open(rel)
 	if err != nil {
-		return nil, smbErr("čtení", p, err)
+		return nil, smbErr(T("read"), p, err)
 	}
 	return h, nil
 }
 
 func (f *smbFS) Create(p string, trunc bool) (WFile, error) {
-	sh, rel, err := f.at("zápis", p)
+	sh, rel, err := f.at(T("write"), p)
 	if err != nil {
 		return nil, err
 	}
@@ -327,7 +327,7 @@ func (f *smbFS) Create(p string, trunc bool) (WFile, error) {
 	}
 	h, err := sh.OpenFile(rel, fl, 0o644)
 	if err != nil {
-		return nil, smbErr("zápis", p, err)
+		return nil, smbErr(T("write"), p, err)
 	}
 	return h, nil
 }

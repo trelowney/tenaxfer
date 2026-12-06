@@ -28,7 +28,7 @@ func newS3Env(t *testing.T) *s3Env {
 		t.Fatal(err)
 	}
 	srv := httptest.NewUnstartedServer(gofakes3.New(be).Server())
-	srv.Config.ErrorLog = log.New(io.Discard, "", 0) // gofakes3 hlásí „superfluous WriteHeader“
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0) // gofakes3 reports "superfluous WriteHeader"
 	srv.Start()
 	t.Cleanup(srv.Close)
 	ev.px = startProxy(t, strings.TrimPrefix(srv.URL, "http://"))
@@ -59,7 +59,7 @@ func TestS3Browse(t *testing.T) {
 	se := newS3Env(t)
 	e := se.engine(settings(1, 1))
 	defer e.Close()
-	se.put("a/x.txt", []byte("ahoj"))
+	se.put("a/x.txt", []byte("data"))
 	se.put("a/b/c.bin", []byte("123"))
 	l, err := e.ListDir(se.sv.ID, "/")
 	if err != nil || len(l) != 1 || l[0].Name != "data" || !l[0].IsDir {
@@ -70,9 +70,9 @@ func TestS3Browse(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(l) != 2 || !l[0].IsDir || l[0].Name != "b" || l[1].Name != "x.txt" || l[1].Size != 4 {
-		t.Fatalf("výpis: %+v", l)
+		t.Fatalf("list: %+v", l)
 	}
-	if err := e.Mkdir(se.sv.ID, "/data/a/nova"); err != nil {
+	if err := e.Mkdir(se.sv.ID, "/data/a/new"); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.Rename(se.sv.ID, "/data/a/x.txt", "/data/a/y.txt"); err != nil {
@@ -81,18 +81,18 @@ func TestS3Browse(t *testing.T) {
 	if err := e.Rename(se.sv.ID, "/data/a/b", "/data/a/bb"); err != nil {
 		t.Fatal(err)
 	}
-	if string(se.get("a/bb/c.bin")) != "123" || string(se.get("a/y.txt")) != "ahoj" {
-		t.Fatal("obsah po přejmenování")
+	if string(se.get("a/bb/c.bin")) != "123" || string(se.get("a/y.txt")) != "data" {
+		t.Fatal("content after renaming")
 	}
 	if err := e.Delete(se.sv.ID, []string{"/data/a/bb", "/data/a/y.txt"}); err != nil {
 		t.Fatal(err)
 	}
 	l, _ = e.ListDir(se.sv.ID, "/data/a")
-	if len(l) != 1 || l[0].Name != "nova" {
-		t.Fatalf("po změnách: %+v", l)
+	if len(l) != 1 || l[0].Name != "new" {
+		t.Fatalf("after changes: %+v", l)
 	}
-	if _, err := e.ListDir(se.sv.ID, "/data/neni"); err == nil {
-		t.Fatal("neexistující složka bez chyby")
+	if _, err := e.ListDir(se.sv.ID, "/data/missing"); err == nil {
+		t.Fatal("a non-existent folder without an error")
 	}
 }
 
@@ -113,17 +113,17 @@ func TestS3DownloadChaos(t *testing.T) {
 	checkFile(t, filepath.Join(se.ldir, "film.mkv"), data)
 	v := item(e, 0)
 	if v.Attempts == 0 {
-		t.Fatal("chaos nic nezpůsobil")
+		t.Fatal("chaos did nothing")
 	}
 	if v.Verified != "md5" {
 		t.Fatalf("verified=%q (ETag = MD5)", v.Verified)
 	}
-	t.Logf("navázání %d, ze serveru prošlo %d MB (soubor 48 MB)", v.Attempts, se.px.fromSrv.Load()>>20)
+	t.Logf("reconnects %d, from the server %d MB (file 48 MB)", v.Attempts, se.px.fromSrv.Load()>>20)
 }
 
 func TestS3UploadRestartsAfterKill(t *testing.T) {
 	se := newS3Env(t)
-	src := filepath.Join(se.ldir, "zaloha.bin")
+	src := filepath.Join(se.ldir, "backup.bin")
 	data := randFile(t, src, 40<<20)
 	e := se.engine(settings(4, 1))
 	defer e.Close()
@@ -135,13 +135,13 @@ func TestS3UploadRestartsAfterKill(t *testing.T) {
 	go onlyKills(se.px, 900*time.Millisecond, 2, stop)
 	waitDone(t, e, 120*time.Second)
 	close(stop)
-	if !bytes.Equal(se.get("up/zaloha.bin"), data) {
-		t.Fatal("obsah na serveru nesedí")
+	if !bytes.Equal(se.get("up/backup.bin"), data) {
+		t.Fatal("content on the server does not match")
 	}
 	if item(e, 0).Attempts == 0 {
-		t.Fatal("výpadek nic nezpůsobil")
+		t.Fatal("the outage did nothing")
 	}
-	if _, err := se.be.HeadObject("data", "up/zaloha.bin.spojka-part"); err == nil {
-		t.Fatal("zůstal .spojka-part")
+	if _, err := se.be.HeadObject("data", "up/backup.bin.spojka-part"); err == nil {
+		t.Fatal(".spojka-part left behind")
 	}
 }

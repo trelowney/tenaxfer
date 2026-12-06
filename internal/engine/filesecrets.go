@@ -14,29 +14,30 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-// FileSecrets: hesla k serverům v Spojka-data/secrets.json (portable, jako FileZilla).
-//   - bez hlavního hesla: AES-GCM s klíčem zabudovaným v programu = ochrana jen proti pohledu do souboru
-//   - s hlavním heslem: klíč z Argon2id(hlavní heslo) – bez něj hesla přečíst nejdou
+// FileSecrets: server passwords in Spojka-data/secrets.json (portable, like FileZilla).
+//   - without a master password: AES-GCM with a key built into the program = protection only against a glance into the file
+//   - with a master password: key from Argon2id(master password) – the passwords cannot be read without it
 type FileSecrets struct {
 	mu     sync.Mutex
 	path   string
 	data   secretsFile
-	key    []byte // nil = zamčeno (hlavní heslo nezadáno)
+	key    []byte // nil = locked (master password not entered)
 	loaded bool
 }
 
 type secretsFile struct {
 	Master bool              `json:"master"`
 	Salt   string            `json:"salt,omitempty"`
-	Check  string            `json:"check,omitempty"` // zašifrovaný známý text → ověření hlavního hesla
+	Check  string            `json:"check,omitempty"` // encrypted known text → verifies the master password
 	Items  map[string]string `json:"items"`
 }
 
-var ErrLocked = errors.New("hesla jsou zamčená – zadej hlavní heslo")
-var ErrBadMaster = errors.New("špatné hlavní heslo")
+var ErrLocked error = tErr("passwords are locked – enter the master password")
+var ErrBadMaster error = tErr("wrong master password")
 
 const checkText = "spojka-ok"
 
+// The seed text is a fixed constant (in Czech): changing it would make existing secrets.json files unreadable.
 func builtinKey() []byte {
 	k := sha256.Sum256([]byte("spojka/secrets/v1 – bez hlavního hesla jen zamlžení"))
 	return k[:]
@@ -82,7 +83,7 @@ func open(key []byte, enc string) (string, error) {
 	}
 	g, _ := cipher.NewGCM(b)
 	if len(raw) < g.NonceSize() {
-		return "", errors.New("poškozené heslo")
+		return "", Err("corrupted password")
 	}
 	p, err := g.Open(nil, raw[:g.NonceSize()], raw[g.NonceSize():], nil)
 	return string(p), err
@@ -117,7 +118,7 @@ func (s *FileSecrets) Unlock(pw string) error {
 	return nil
 }
 
-// SetMaster: změna/zrušení hlavního hesla (new == "" → bez hlavního hesla). Vše se přešifruje.
+// SetMaster: change/remove the master password (new == "" → no master password). Everything is re-encrypted.
 func (s *FileSecrets) SetMaster(old, new string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

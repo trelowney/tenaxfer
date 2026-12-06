@@ -13,15 +13,15 @@ import (
 	"spojka/internal/engine"
 )
 
-// Upravit v editoru (jako Cyberduck): stáhnout do dočasné složky, otevřít výchozím programem,
-// hlídat uložení a každou uloženou verzi nahrát zpět (přes .spojka-part + přejmenování = atomicky).
+// Edit in editor (like Cyberduck): download into a temp folder, open with the default program,
+// watch for saves and upload every saved version back (via .spojka-part + rename = atomic).
 
 type EditView struct {
 	ServerID   string `json:"serverId"`
 	Remote     string `json:"remote"`
 	Local      string `json:"local"`
 	Name       string `json:"name"`
-	State      string `json:"state"` // "stahuji" | "hlídám" | "nahrávám"
+	State      string `json:"state"` // "downloading" | "watching" (the UI translates it)
 	Uploads    int    `json:"uploads"`
 	LastUpload int64  `json:"lastUpload"`
 }
@@ -37,7 +37,7 @@ type editEntry struct {
 type editWatcher struct {
 	a  *App
 	mu sync.Mutex
-	m  map[string]*editEntry // podle lokální cesty
+	m  map[string]*editEntry // by local path
 }
 
 func newEditWatcher(a *App) *editWatcher { return &editWatcher{a: a, m: map[string]*editEntry{}} }
@@ -50,12 +50,12 @@ func (w *editWatcher) start(serverID, remote string) error {
 		return err
 	}
 	w.mu.Lock()
-	if e := w.m[local]; e != nil && e.State == "hlídám" {
+	if e := w.m[local]; e != nil && e.State == "watching" {
 		w.mu.Unlock()
-		openFile(local) // už se upravuje → jen znovu otevřít
+		openFile(local) // already being edited → just open it again
 		return nil
 	}
-	w.m[local] = &editEntry{EditView: EditView{ServerID: serverID, Remote: remote, Local: local, Name: path.Base(remote), State: "stahuji"},
+	w.m[local] = &editEntry{EditView: EditView{ServerID: serverID, Remote: remote, Local: local, Name: path.Base(remote), State: "downloading"},
 		stop: make(chan struct{})}
 	w.mu.Unlock()
 	os.MkdirAll(filepath.Dir(local), 0o755)
@@ -75,8 +75,8 @@ func (w *editWatcher) downloaded(it engine.Item) {
 	if fi, err := os.Stat(it.Local); err == nil {
 		e.mtime, e.size = fi.ModTime(), fi.Size()
 	}
-	first := e.State == "stahuji"
-	e.State = "hlídám"
+	first := e.State == "downloading"
+	e.State = "watching"
 	w.mu.Unlock()
 	if first {
 		openFile(it.Local)
@@ -86,7 +86,7 @@ func (w *editWatcher) downloaded(it engine.Item) {
 }
 
 func (w *editWatcher) watch(e *editEntry) {
-	engine.Log.Printf("úpravy: hlídám %s → %s", e.Local, e.Remote)
+	engine.Log.Printf("edits: watching %s → %s", e.Local, e.Remote)
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
 	var seenM time.Time
@@ -100,7 +100,7 @@ func (w *editWatcher) watch(e *editEntry) {
 		}
 		fi, err := os.Stat(e.Local)
 		if err != nil {
-			continue // editor soubor zrovna přepisuje
+			continue // the editor is rewriting the file right now
 		}
 		w.mu.Lock()
 		changed := !fi.ModTime().Equal(e.mtime) || fi.Size() != e.size
@@ -109,7 +109,7 @@ func (w *editWatcher) watch(e *editEntry) {
 		if !changed && !pending {
 			continue
 		}
-		// počkat, až editor dopíše (stejný čas i velikost aspoň 1,5 s)
+		// wait until the editor finishes writing (same time and size for at least 1.5 s)
 		if !fi.ModTime().Equal(seenM) || fi.Size() != seenS {
 			seenM, seenS, stableSince = fi.ModTime(), fi.Size(), time.Now()
 			continue
@@ -119,7 +119,7 @@ func (w *editWatcher) watch(e *editEntry) {
 		}
 		r := w.a.eng.EnqueueExact(e.ServerID, engine.Upload, []engine.Transfer{{Remote: e.Remote, Local: e.Local}}, "", false, false)
 		w.mu.Lock()
-		if r.Added == 0 { // předchozí verze se ještě nahrává → zkusit za chvíli
+		if r.Added == 0 { // the previous version is still uploading → try again shortly
 			e.pending = true
 			w.mu.Unlock()
 			continue
@@ -129,8 +129,8 @@ func (w *editWatcher) watch(e *editEntry) {
 		e.Uploads++
 		e.LastUpload = time.Now().Unix()
 		w.mu.Unlock()
-		engine.Log.Printf("úpravy: uloženo, nahrávám %s", e.Remote)
-		w.a.notify("Nahrávám změny", e.Name)
+		engine.Log.Printf("edits: saved, uploading %s", e.Remote)
+		w.a.notify(engine.T("Uploading changes"), e.Name)
 		w.changed()
 	}
 }

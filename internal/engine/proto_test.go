@@ -12,12 +12,12 @@ import (
 	"golang.org/x/net/webdav"
 )
 
-// Protokoly jiné než SFTP: stejné zkoušky (výpadky, ticho, navázání, kontrola) proti
-// skutečným serverům v testu, za stejnou chybovou proxy.
+// Protocols other than SFTP: the same tests (outages, silence, resuming, verification) against
+// real servers in the test, behind the same faulty proxy.
 
 type protoEnv struct {
 	*env
-	root string // cesta na serveru, kde leží ev.rdir
+	root string // path on the server where ev.rdir lives
 }
 
 func (pe *protoEnv) rp(name string) string { return strings.TrimRight(pe.root, "/") + "/" + name }
@@ -26,7 +26,7 @@ func newDAVEnv(t *testing.T) *protoEnv {
 	ev := newEnv(t)
 	h := &webdav.Handler{FileSystem: webdav.Dir(ev.rdir), LockSystem: webdav.NewMemLS()}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if u, p, ok := r.BasicAuth(); !ok || u != "u" || p != "heslo" {
+		if u, p, ok := r.BasicAuth(); !ok || u != "u" || p != "secret" {
 			w.Header().Set("WWW-Authenticate", `Basic realm="t"`)
 			http.Error(w, "auth", 401)
 			return
@@ -48,7 +48,7 @@ func (pe *protoEnv) engine(s Settings) *Engine {
 	if _, err := e.SetSettings(s); err != nil {
 		pe.t.Fatal(err)
 	}
-	pw := "heslo"
+	pw := "secret"
 	sv, err := e.SaveServer(pe.sv, &pw)
 	if err != nil {
 		pe.t.Fatal(err)
@@ -57,7 +57,7 @@ func (pe *protoEnv) engine(s Settings) *Engine {
 	return e
 }
 
-// onlyKills: zabíjí spojení (bez ticha), n× s rozestupem.
+// onlyKills: kills connections (no silence), n× with a gap.
 func onlyKills(px *proxy, every time.Duration, n int, stop chan struct{}) {
 	for i := 0; i < n; i++ {
 		select {
@@ -74,13 +74,13 @@ func TestDAVLoginAndBrowse(t *testing.T) {
 	e := pe.engine(settings(1, 1))
 	defer e.Close()
 	os.MkdirAll(filepath.Join(pe.rdir, "a", "b"), 0o755)
-	os.WriteFile(filepath.Join(pe.rdir, "a", "x.txt"), []byte("ahoj"), 0o644)
+	os.WriteFile(filepath.Join(pe.rdir, "a", "x.txt"), []byte("data"), 0o644)
 	l, err := e.ListDir(pe.sv.ID, "/a")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(l) != 2 || !l[0].IsDir || l[0].Name != "b" || l[1].Name != "x.txt" || l[1].Size != 4 {
-		t.Fatalf("výpis: %+v", l)
+		t.Fatalf("list: %+v", l)
 	}
 	if err := e.Mkdir(pe.sv.ID, "/a/nova"); err != nil {
 		t.Fatal(err)
@@ -89,25 +89,25 @@ func TestDAVLoginAndBrowse(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := e.Rename(pe.sv.ID, "/a/y.txt", "/a/b"); err == nil {
-		t.Fatal("přejmenování na existující jméno mělo selhat")
+		t.Fatal("renaming onto an existing name should have failed")
 	}
 	if err := e.Delete(pe.sv.ID, []string{"/a/b", "/a/y.txt"}); err != nil {
 		t.Fatal(err)
 	}
 	l, _ = e.ListDir(pe.sv.ID, "/a")
 	if len(l) != 1 || l[0].Name != "nova" {
-		t.Fatalf("po změnách: %+v", l)
+		t.Fatalf("after changes: %+v", l)
 	}
-	if _, err := e.ListDir(pe.sv.ID, "/neni"); err == nil {
-		t.Fatal("neexistující složka bez chyby")
+	if _, err := e.ListDir(pe.sv.ID, "/missing"); err == nil {
+		t.Fatal("a non-existent folder without an error")
 	}
-	// špatné heslo = fatální chyba (žádné nekonečné zkoušení)
+	// wrong password = fatal error (no endless retrying)
 	pw := "spatne"
 	bad := pe.sv
 	bad.ID = ""
 	bad, _ = e.SaveServer(bad, &pw)
 	if _, err := e.ListDir(bad.ID, "/"); err == nil || !IsFatal(err) {
-		t.Fatalf("špatné heslo: %v", err)
+		t.Fatalf("wrong password: %v", err)
 	}
 }
 
@@ -127,17 +127,17 @@ func TestDAVDownloadSurvivesKillsAndSilence(t *testing.T) {
 	checkFile(t, filepath.Join(pe.ldir, "film.mkv"), data)
 	v := item(e, 0)
 	if v.Attempts == 0 {
-		t.Fatal("chaos nic nezpůsobil – test neověřil navazování")
+		t.Fatal("chaos did nothing – the test did not exercise resuming")
 	}
 	if v.Verified != "sample" {
-		t.Fatalf("verified=%q (WebDAV hash neumí → vzorky)", v.Verified)
+		t.Fatalf("verified=%q (WebDAV cannot hash → samples)", v.Verified)
 	}
-	t.Logf("navázání: %d, segmentů: %d, ze serveru prošlo %d MB (soubor 48 MB)", v.Attempts, v.Total, pe.px.fromSrv.Load()>>20)
+	t.Logf("reconnects: %d, segments: %d, from the server %d MB (file 48 MB)", v.Attempts, v.Total, pe.px.fromSrv.Load()>>20)
 }
 
 func TestDAVUploadRestartsAfterKill(t *testing.T) {
 	pe := newDAVEnv(t)
-	src := filepath.Join(pe.ldir, "zaloha.bin")
+	src := filepath.Join(pe.ldir, "backup.bin")
 	data := randFile(t, src, 24<<20)
 	e := pe.engine(settings(4, 1))
 	defer e.Close()
@@ -149,16 +149,16 @@ func TestDAVUploadRestartsAfterKill(t *testing.T) {
 	go onlyKills(pe.px, 800*time.Millisecond, 2, stop)
 	waitDone(t, e, 90*time.Second)
 	close(stop)
-	checkFile(t, filepath.Join(pe.rdir, "up", "zaloha.bin"), data)
+	checkFile(t, filepath.Join(pe.rdir, "up", "backup.bin"), data)
 	v := item(e, 0)
 	if v.Attempts == 0 {
-		t.Fatal("výpadek nic nezpůsobil")
+		t.Fatal("the outage did nothing")
 	}
 	if v.Total > 1 {
-		t.Fatalf("WebDAV nahrává jedním proudem, segmentů %d", v.Total)
+		t.Fatalf("WebDAV uploads in one stream, segments %d", v.Total)
 	}
-	if _, err := os.Stat(filepath.Join(pe.rdir, "up", "zaloha.bin.spojka-part")); err == nil {
-		t.Fatal("na serveru zůstal .spojka-part")
+	if _, err := os.Stat(filepath.Join(pe.rdir, "up", "backup.bin.spojka-part")); err == nil {
+		t.Fatal(".spojka-part left on the server")
 	}
 }
 

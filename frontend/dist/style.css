@@ -18,8 +18,27 @@
   --radius: 3px;
   color-scheme: light dark;
 }
+/* dark: chosen in Settings, or following Windows when nothing is chosen */
+:root[data-theme="dark"] {
+    --bg: #1b1d21;
+    --panel: #23262b;
+    --line: #353940;
+    --text: #e7e9ec;
+    --muted: #9aa1ab;
+    --accent: #4fb3bc;
+    --accent-ink: #0d1b1d;
+    --accent-soft: #1f3a3d;
+    --sel: #23494d;
+    --sel-dim: #2a3134;
+    --warn: #f0b75e;
+    --warn-soft: #3b2f1b;
+    --err: #f2867e;
+    --err-soft: #3d2323;
+    --ok: #6fcf8f;
+    --bar: #353940;
+  }
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #1b1d21;
     --panel: #23262b;
     --line: #353940;
@@ -38,6 +57,8 @@
     --bar: #353940;
   }
 }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
@@ -53,7 +74,7 @@ button, input, select { font: inherit; color: inherit; }
 
 #app { display: flex; flex-direction: column; height: 100vh; }
 
-/* --- horní lišta --- */
+/* --- top bar --- */
 #bar { display: flex; align-items: center; gap: 6px; padding: 3px 8px; border-bottom: 1px solid var(--line); background: var(--bg); }
 .srv { display: flex; align-items: center; gap: 6px; }
 #srvSel { min-width: 200px; max-width: 300px; padding: 1px 6px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
@@ -67,7 +88,7 @@ button, input, select { font: inherit; color: inherit; }
 .chip:hover { color: var(--text); }
 .chip.over { background: var(--err-soft); color: var(--err); border-color: transparent; }
 
-/* --- tlačítka --- */
+/* --- buttons --- */
 button {
   border: 1px solid transparent; background: var(--accent); color: var(--accent-ink);
   padding: 1px 8px; border-radius: var(--radius); cursor: default; white-space: nowrap;
@@ -126,13 +147,13 @@ td.c-date { color: var(--muted); font-size: 12px; }
 #pR { --wails-drop-target: drop; }
 #pL { --wails-drop-target: drop; }
 
-/* --- přenosy --- */
+/* --- transfers --- */
 #transfers { height: 34vh; min-height: 140px; display: flex; flex-direction: column; background: var(--bg); }
-/* lišta fronty: jeden řádek, když se vejde, jinak se zalomí. Aby nepřeskakovala sem a tam, mají
-   proměnlivé části (souhrn, počty v záložkách) PEVNOU šířku změřenou pro nejdelší text (fixHeadWidths
-   v app.js) – zalomení pak závisí jen na šířce okna, ne na tom, co se zrovna přenáší. */
+/* queue toolbar: one row when it fits, otherwise it wraps. So it does not jump back and forth, the
+   changing parts (summary, tab counts) have a FIXED width measured for the longest text (fixHeadWidths
+   in app.js) – wrapping then depends only on the window width, not on what is being transferred. */
 .tr-head { display: flex; align-items: center; gap: 6px; padding: 2px 6px; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
-#trSummary { white-space: nowrap; overflow: hidden; line-height: 28px; min-height: 28px; } /* i prázdný drží výšku řádku */
+#trSummary { white-space: nowrap; overflow: hidden; line-height: 28px; min-height: 28px; } /* keeps the row height even when empty */
 .tabs { display: flex; gap: 2px; }
 .tab { background: transparent; color: var(--muted); border: 1px solid transparent; padding: 0 8px; }
 .tab:hover:not(.active) { background: var(--panel); filter: none; }
@@ -244,11 +265,11 @@ button.mini.x { font-size: 11px; }
 ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 5px; border: 2px solid transparent; background-clip: padding-box; }
 
 
-/* úzký panel: méně častá tlačítka jen v kontextovém menu (pravé tlačítko) */
+/* narrow panel: less frequent buttons only in the context menu (right click) */
 @container (max-width: 620px) { .pane-actions [data-act=sync] { display: none; } }
 @container (max-width: 520px) { .pane-actions [data-act=downloadTo] { display: none; } .pane-head .chk { display: none; } }
 
-/* porovnání panelů */
+/* panel comparison */
 .list tr.cmp-only td.c-name { box-shadow: inset 3px 0 0 var(--accent); }
 .list tr.cmp-only td.c-name { color: var(--accent); }
 

@@ -15,65 +15,65 @@ const (
 type Status string
 
 const (
-	StQueued    Status = "queued"    // čeká ve frontě
-	StRunning   Status = "running"   // přenáší se
-	StRetrying  Status = "retrying"  // spojení spadlo, navazuje se
-	StVerifying Status = "verifying" // kontrola hashe
+	StQueued    Status = "queued"    // waiting in the queue
+	StRunning   Status = "running"   // transferring
+	StRetrying  Status = "retrying"  // connection dropped, reconnecting
+	StVerifying Status = "verifying" // hash verification
 	StPaused    Status = "paused"
 	StDone      Status = "done"
-	StError     Status = "error" // trvalá chyba (práva, chybí soubor, hash nesedí 2x...)
+	StError     Status = "error" // permanent error (permissions, missing file, hash mismatch 2x...)
 )
 
-// Server = uložená záložka. Heslo / passphrase NIKDY není tady, jen ve Správci pověření Windows.
+// Server = a saved server entry. The password / passphrase is NEVER here, only in the secret store.
 type Server struct {
 	ID        string   `json:"id"`
-	Proto     string   `json:"proto,omitempty"` // "" = sftp (výchozí); ftp, ftps, ftpsi, dav, davs, s3
+	Proto     string   `json:"proto,omitempty"` // "" = sftp (default); ftp, ftps, ftpsi, dav, davs, s3, smb
 	Name      string   `json:"name"`
 	Host      string   `json:"host"`
 	Port      int      `json:"port"`
 	User      string   `json:"user"`
 	Auth      string   `json:"auth"`             // "password" | "key"
-	KeyPath   string   `json:"keyPath"`          // OpenSSH privátní klíč
-	Path      string   `json:"path,omitempty"`   // WebDAV: kořen na serveru (např. /remote.php/dav/files/jmeno)
+	KeyPath   string   `json:"keyPath"`          // OpenSSH private key
+	Path      string   `json:"path,omitempty"`   // WebDAV: root on the server (e.g. /remote.php/dav/files/name)
 	Region    string   `json:"region,omitempty"` // S3
 	RemoteDir string   `json:"remoteDir"`
 	LocalDir  string   `json:"localDir"`
-	Interface string   `json:"interface"`           // "" = podle nastavení, "-" = automaticky, jinak jméno rozhraní
-	IfaceDesc string   `json:"ifaceDesc"`           // popis adaptéru – záloha, kdyby Windows adaptér přejmenovalo
-	Bookmarks []string `json:"bookmarks,omitempty"` // oblíbené složky na serveru
+	Interface string   `json:"interface"`           // "" = as in settings, "-" = automatic, otherwise interface name
+	IfaceDesc string   `json:"ifaceDesc"`           // adapter description – fallback in case Windows renames the adapter
+	Bookmarks []string `json:"bookmarks,omitempty"` // favourite folders on the server
 }
 
 type Segment struct {
 	Start int64 `json:"start"`
-	End   int64 `json:"end"`  // exkluzivně
-	Done  int64 `json:"done"` // bajtů hotovo od Start (zapsáno a potvrzeno)
+	End   int64 `json:"end"`  // exclusive
+	Done  int64 `json:"done"` // bytes done from Start (written and confirmed)
 }
 
 type Item struct {
 	ID           string    `json:"id"`
 	ServerID     string    `json:"serverId"`
 	Dir          Direction `json:"dir"`
-	Remote       string    `json:"remote"` // cílová/zdrojová cesta na serveru
-	Local        string    `json:"local"`  // cílová/zdrojová cesta lokálně
+	Remote       string    `json:"remote"` // destination/source path on the server
+	Local        string    `json:"local"`  // destination/source path locally
 	Group        string    `json:"group,omitempty"`
-	GroupID      string    `json:"groupId,omitempty"` // jedna stažená/nahraná složka = jedna skupina
+	GroupID      string    `json:"groupId,omitempty"` // one downloaded/uploaded folder = one group
 	Size         int64     `json:"size"`
-	Mtime        int64     `json:"mtime"` // mtime zdroje (unix) – detekce změny zdroje mezi navázáními
+	Mtime        int64     `json:"mtime"` // source mtime (unix) – detects source changes between resumes
 	Segments     []Segment `json:"segments"`
 	Status       Status    `json:"status"`
 	Error        string    `json:"error,omitempty"`
 	Note         string    `json:"note,omitempty"`
 	Attempts     int       `json:"attempts"`
-	Restarts     int       `json:"restarts"` // kolikrát se začalo od nuly (hash nesedí / zdroj se změnil)
+	Restarts     int       `json:"restarts"` // how many times it started over (hash mismatch / source changed)
 	Hash         string    `json:"hash,omitempty"`
 	Verified     string    `json:"verified,omitempty"` // "ok" (SHA-256) | "md5" | "sample" (vzorky dat) | "skipped" | ""
-	Existing     bool      `json:"existing,omitempty"` // cíl už existoval → navázat / ověřit místo stažení od nuly
-	Adopted      int64     `json:"adopted,omitempty"`  // kolik bajtů se převzalo z existujícího souboru
-	Outages      int       `json:"outages,omitempty"`  // kolikrát spojení vypadlo
-	DownMs       int64     `json:"downMs,omitempty"`   // jak dlouho celkem nic neteklo (ms)
-	Now          bool      `json:"now,omitempty"`      // „Spustit hned“ – mimo pořadí a limit souborů naráz
+	Existing     bool      `json:"existing,omitempty"` // destination already existed → resume / verify instead of starting from zero
+	Adopted      int64     `json:"adopted,omitempty"`  // bytes adopted from an existing file
+	Outages      int       `json:"outages,omitempty"`  // how many times the connection dropped
+	DownMs       int64     `json:"downMs,omitempty"`   // how long nothing flowed in total (ms)
+	Now          bool      `json:"now,omitempty"`      // "Start now" – outside the order and the files-at-once limit
 	OpenWhenDone bool      `json:"openWhenDone,omitempty"`
-	Edit         bool      `json:"edit,omitempty"` // otevřeno v editoru: po dokončení hlídat změny a nahrávat zpět
+	Edit         bool      `json:"edit,omitempty"` // opened in the editor: when done, watch for changes and upload back
 	Created      time.Time `json:"created"`
 	Finished     time.Time `json:"finished,omitempty"`
 }
@@ -90,44 +90,47 @@ func (it *Item) TempLocal() string  { return it.Local + ".spojka-part" }
 func (it *Item) TempRemote() string { return it.Remote + ".spojka-part" }
 
 type Settings struct {
-	MaxFiles          int    `json:"maxFiles"`          // souborů naráz
-	ParallelFolders   bool   `json:"parallelFolders"`   // false = složky se stahují jedna po druhé
-	Segments          int    `json:"segments"`          // segmentů (spojení) na soubor
-	MinSegmentMB      int    `json:"minSegmentMB"`      // menší soubory se nedělí
-	MaxConnsPerServer int    `json:"maxConnsPerServer"` // strop spojení na jeden server
-	StallTimeoutSec   int    `json:"stallTimeoutSec"`   // žádná data tak dlouho = spojení je mrtvé
-	KeepaliveSec      int    `json:"keepaliveSec"`      // jak často se ptát serveru "žiješ?"
-	KeepaliveWaitSec  int    `json:"keepaliveWaitSec"`  // bez odpovědi (a bez dat) tak dlouho = mrtvé
-	ConnectTimeoutSec int    `json:"connectTimeoutSec"` // připojení + přihlášení
-	RetryMaxDelaySec  int    `json:"retryMaxDelaySec"`  // strop prodlevy mezi pokusy (1,2,4,8… s)
-	Verify            bool   `json:"verify"`            // sha256 po dokončení
-	AutoResume        bool   `json:"autoResume"`        // po spuštění pokračovat v rozdělaných
-	Conflict          string `json:"conflict"`          // "resume" (navázat/ověřit) | "rename" | "overwrite" | "skip"
-	// Mismatch: soubor v počítači nejde navázat (liší se od serveru / je větší):
-	// "overwrite" = stáhnout znovu a po dokončení nahradit | "keep" = nechat a hlásit chybu |
-	// "rename" = nechat a nový uložit vedle jako „název (1)“
+	MaxFiles          int    `json:"maxFiles"`          // files at once
+	ParallelFolders   bool   `json:"parallelFolders"`   // false = folders download one after another
+	Segments          int    `json:"segments"`          // segments (connections) per file
+	MinSegmentMB      int    `json:"minSegmentMB"`      // smaller files are not split
+	MaxConnsPerServer int    `json:"maxConnsPerServer"` // connection cap per server
+	StallTimeoutSec   int    `json:"stallTimeoutSec"`   // no data for this long = the connection is dead
+	KeepaliveSec      int    `json:"keepaliveSec"`      // how often to ask the server "alive?"
+	KeepaliveWaitSec  int    `json:"keepaliveWaitSec"`  // no reply (and no data) for this long = dead
+	ConnectTimeoutSec int    `json:"connectTimeoutSec"` // connect + login
+	RetryMaxDelaySec  int    `json:"retryMaxDelaySec"`  // cap of the delay between attempts (1,2,4,8… s)
+	Verify            bool   `json:"verify"`            // sha256 when done
+	AutoResume        bool   `json:"autoResume"`        // continue unfinished transfers on start
+	Conflict          string `json:"conflict"`          // "resume" (resume/verify) | "rename" | "overwrite" | "skip"
+	// Mismatch: the file on this PC cannot be resumed (differs from the server / is bigger):
+	// "overwrite" = download again and replace when done | "keep" = keep it and report an error |
+	// "rename" = keep it and save the new one next to it as "name (1)"
 	Mismatch    string `json:"mismatch"`
-	MaxRetries  int    `json:"maxRetries"` // 0 = nekonečně
+	MaxRetries  int    `json:"maxRetries"` // 0 = forever
 	DownloadDir string `json:"downloadDir"`
-	LimitDownKB int    `json:"limitDownKB"` // KB/s, 0 = neomezeno (celkem za všechny přenosy)
+	LimitDownKB int    `json:"limitDownKB"` // KB/s, 0 = unlimited (total over all transfers)
 	LimitUpKB   int    `json:"limitUpKB"`
 
-	DataLimitMB     int    `json:"dataLimitMB"`     // 0 = vypnuto
+	DataLimitMB     int    `json:"dataLimitMB"`     // 0 = off
 	DataLimitPeriod string `json:"dataLimitPeriod"` // "day" | "month"
-	DataLimitIface  string `json:"dataLimitIface"`  // "" = všechna rozhraní
+	DataLimitIface  string `json:"dataLimitIface"`  // "" = all interfaces
 	DataLimitAction string `json:"dataLimitAction"` // "warn" | "stop"
 
-	CloseToTray bool `json:"closeToTray"` // zavření okna = schovat do lišty, přenosy běží dál
-	Notify      bool `json:"notify"`      // notifikace Windows (hotovo / chyba / limit…)
+	Lang  string `json:"lang"`  // "en" | "cs"; new installs "en", installs from before i18n keep "cs"
+	Theme string `json:"theme"` // "" = follow Windows | "light" | "dark"
+
+	CloseToTray bool `json:"closeToTray"` // closing the window = hide in the tray, transfers keep running
+	Notify      bool `json:"notify"`      // Windows notifications (done / error / limit…)
 
 	ScheduleOn bool        `json:"scheduleOn"`
 	Schedule   []SchedRule `json:"schedule"`
 
-	FallbackIface     string   `json:"fallbackIface"` // záložní rozhraní, když hlavní (Interface) nejde
+	FallbackIface     string   `json:"fallbackIface"` // fallback interface when the main one (Interface) is down
 	FallbackIfaceDesc string   `json:"fallbackIfaceDesc"`
 	FallbackAfterSec  int      `json:"fallbackAfterSec"`
-	LocalBookmarks    []string `json:"localBookmarks,omitempty"` // oblíbené složky v počítači
-	Interface         string   `json:"interface"`                // "" = automaticky (podle Windows), jinak jméno rozhraní
+	LocalBookmarks    []string `json:"localBookmarks,omitempty"` // favourite folders on this PC
+	Interface         string   `json:"interface"`                // "" = automatic (as Windows decides), otherwise interface name
 	InterfaceDesc     string   `json:"interfaceDesc"`
 }
 
@@ -145,6 +148,8 @@ func (s *Settings) legacyDefaults(p paths) {
 	for _, f := range []string{p.servers(), p.queue()} {
 		if _, err := os.Stat(f); err == nil {
 			s.CloseToTray = true // default until v0.3.1
+			s.Lang = "cs"        // the app was Czech-only before
+			s.Theme = "dark"     // and dark-only
 			return
 		}
 	}
@@ -152,6 +157,12 @@ func (s *Settings) legacyDefaults(p paths) {
 
 func (s *Settings) normalize() {
 	d := DefaultSettings()
+	if s.Lang != "en" && s.Lang != "cs" {
+		s.Lang = "en"
+	}
+	if s.Theme != "light" && s.Theme != "dark" {
+		s.Theme = ""
+	}
 	clamp := func(v *int, lo, hi, def int) {
 		if *v < lo || *v > hi {
 			*v = def
@@ -193,18 +204,18 @@ func (s *Settings) normalize() {
 	switch s.Mismatch {
 	case "overwrite", "keep", "rename":
 	default:
-		s.Mismatch = "overwrite" // dosavadní chování – starým nastavením se nic nemění
+		s.Mismatch = "overwrite" // previous behaviour – old settings do not change
 	}
 }
 
-// ItemView = co dostane UI (snapshot + rychlost).
+// ItemView = what the UI receives (snapshot + speed).
 type ItemView struct {
 	Item
 	Done     int64   `json:"done"`
 	Speed    float64 `json:"speed"` // B/s
 	Active   int     `json:"active"`
-	Total    int     `json:"total"`              // segmentů
-	HashWait bool    `json:"hashWait,omitempty"` // čeká na kontrolu (běží kontrola jiného souboru)
+	Total    int     `json:"total"`              // segments
+	HashWait bool    `json:"hashWait,omitempty"` // waiting for verification (another file is being verified)
 	NextTry  int64   `json:"nextTry,omitempty"`  // unix ms
 	Name     string  `json:"name"`
 	ServerNm string  `json:"serverName"`

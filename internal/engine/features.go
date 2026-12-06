@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"os"
 	"path"
@@ -16,9 +15,9 @@ import (
 	"time"
 )
 
-// ================= pořadí fronty =================
+// ================= queue order =================
 
-// Move přesune položky: "top" | "up" | "down" | "bottom". Plánovač bere frontu shora.
+// Move moves items: "top" | "up" | "down" | "bottom". The scheduler takes the queue from the top.
 func (e *Engine) Move(ids []string, where string) {
 	e.mu.Lock()
 	sel := map[string]bool{}
@@ -60,13 +59,13 @@ func (e *Engine) Move(ids []string, where string) {
 	e.emit()
 }
 
-// ================= počítadlo dat (mobilní tarif) =================
+// ================= data counter (mobile plan) =================
 
 type ifCounter struct{ rx, tx atomic.Int64 }
 
 type usageStore struct {
 	mu   sync.Mutex
-	live map[string]*ifCounter          // iface → nezapsané bajty
+	live map[string]*ifCounter          // iface → unsaved bytes
 	Days map[string]map[string][2]int64 `json:"days"` // iface → "2026-12-05" → [rx, tx]
 }
 
@@ -81,7 +80,7 @@ func (u *usageStore) counter(iface string) *ifCounter {
 	return c
 }
 
-// flush přesune živé čítače do dnešního dne. Vrací true, když se něco změnilo.
+// flush moves live counters into today. Returns true when something changed.
 func (u *usageStore) flush(now time.Time) bool {
 	day := now.Format("2006-01-02")
 	u.mu.Lock()
@@ -101,7 +100,7 @@ func (u *usageStore) flush(now time.Time) bool {
 		u.Days[ifn][day] = v
 		changed = true
 	}
-	// starší než 400 dní pryč
+	// drop anything older than 400 days
 	cut := now.AddDate(0, 0, -400).Format("2006-01-02")
 	for _, m := range u.Days {
 		for d := range m {
@@ -113,7 +112,7 @@ func (u *usageStore) flush(now time.Time) bool {
 	return changed
 }
 
-// UsageView = co ukáže UI.
+// UsageView = what the UI shows.
 type UsageView struct {
 	Iface string `json:"iface"`
 	Today int64  `json:"today"`
@@ -160,7 +159,7 @@ func (e *Engine) ResetUsage(iface string) {
 	e.usage.mu.Unlock()
 }
 
-// ifaceOfLocal: jméno rozhraní, které má danou lokální IP (pro "automaticky").
+// ifaceOfLocal: name of the interface that has the given local IP (for "automatic").
 func ifaceOfLocal(a net.Addr) string {
 	ta, ok := a.(*net.TCPAddr)
 	if !ok {
@@ -178,7 +177,7 @@ func ifaceOfLocal(a net.Addr) string {
 	return "?"
 }
 
-// checkDataLimit: překročení limitu → varování nebo Stop vše (jednou za období, dokud uživatel nepovolí).
+// checkDataLimit: limit exceeded → warning or Stop all (once per period, until the user allows it).
 func (e *Engine) checkDataLimit() {
 	s := e.Settings()
 	if s.DataLimitMB <= 0 {
@@ -204,19 +203,19 @@ func (e *Engine) checkDataLimit() {
 	}
 	e.limitHitPeriod = period
 	e.mu.Unlock()
-	where := "všechna rozhraní"
+	where := T("all interfaces")
 	if s.DataLimitIface != "" {
 		where = s.DataLimitIface
 	}
-	msg := fmt.Sprintf("Limit dat překročen: %s (%s, %s)", humanBytes(used), where, map[bool]string{true: "tento měsíc", false: "dnes"}[s.DataLimitPeriod == "month"])
+	msg := Tf("Data limit exceeded: %s (%s, %s)", humanBytes(used), where, map[bool]string{true: T("this month"), false: T("today")}[s.DataLimitPeriod == "month"])
 	if s.DataLimitAction == "stop" {
 		go e.StopAll()
-		msg += " – přenosy zastaveny"
+		msg += T(" – transfers stopped")
 	}
 	e.event("datalimit", msg)
 }
 
-// OverrideDataLimit: uživatel chce pokračovat i přes limit (do konce období).
+// OverrideDataLimit: the user wants to continue despite the limit (until the end of the period).
 func (e *Engine) OverrideDataLimit() {
 	s := e.Settings()
 	p := time.Now().Format("2006-01-02")
@@ -246,12 +245,12 @@ func (e *Engine) event(kind, msg string) {
 	}
 }
 
-// ================= časový plán =================
+// ================= schedule =================
 
 type SchedRule struct {
-	Days   []int  `json:"days"` // 1 = pondělí … 7 = neděle
+	Days   []int  `json:"days"` // 1 = Monday … 7 = Sunday
 	From   string `json:"from"` // "HH:MM"
-	To     string `json:"to"`   // "HH:MM" (menší než From = přes půlnoc)
+	To     string `json:"to"`   // "HH:MM" (earlier than From = across midnight)
 	Mode   string `json:"mode"` // "pause" | "limit"
 	DownKB int    `json:"downKB"`
 	UpKB   int    `json:"upKB"`
@@ -290,7 +289,7 @@ func hasDay(days []int, d int) bool {
 	return false
 }
 
-// Match: platí pravidlo v čase t?
+// Match: does the rule apply at time t?
 func (r SchedRule) Match(t time.Time) bool {
 	f, ok1 := hm(r.From)
 	to, ok2 := hm(r.To)
@@ -301,7 +300,7 @@ func (r SchedRule) Match(t time.Time) bool {
 	if f < to {
 		return hasDay(r.Days, isoDay(t)) && cur >= f && cur < to
 	}
-	// přes půlnoc: večerní část patří dni, kdy okno začalo
+	// across midnight: the evening part belongs to the day the window started
 	if cur >= f {
 		return hasDay(r.Days, isoDay(t))
 	}
@@ -311,7 +310,7 @@ func (r SchedRule) Match(t time.Time) bool {
 	return false
 }
 
-// effective: limity a pauza podle plánu v čase t (první platné pravidlo vyhrává).
+// effective: limits and pause per schedule at time t (the first matching rule wins).
 func effective(s Settings, t time.Time) (down, up int, paused bool, why string) {
 	down, up = s.LimitDownKB, s.LimitUpKB
 	if !s.ScheduleOn {
@@ -320,15 +319,15 @@ func effective(s Settings, t time.Time) (down, up int, paused bool, why string) 
 	for _, r := range s.Schedule {
 		if r.Match(t) {
 			if r.Mode == "pause" {
-				return down, up, true, fmt.Sprintf("plán: pozastaveno %s–%s", r.From, r.To)
+				return down, up, true, Tf("schedule: paused %s–%s", r.From, r.To)
 			}
-			return r.DownKB, r.UpKB, false, fmt.Sprintf("plán: limit %s–%s", r.From, r.To)
+			return r.DownKB, r.UpKB, false, Tf("schedule: limit %s–%s", r.From, r.To)
 		}
 	}
 	return
 }
 
-// applySchedule: volá smyčka; mění limity a pozastavuje/obnovuje podle plánu.
+// applySchedule: called by the loop; changes limits and pauses/resumes per schedule.
 func (e *Engine) applySchedule(now time.Time) {
 	s := e.Settings()
 	down, up, paused, why := effective(s, now)
@@ -349,21 +348,21 @@ func (e *Engine) applySchedule(now time.Time) {
 	}
 	e.mu.Unlock()
 	if !paused && was {
-		e.event("schedule", "Plán: přenosy pokračují")
+		e.event("schedule", T("Schedule: transfers continue"))
 		e.kick()
 	} else if paused && !was {
-		e.event("schedule", "Plán: přenosy pozastaveny do konce okna")
+		e.event("schedule", T("Schedule: transfers paused until the window ends"))
 	}
 }
 
-// ScheduleState pro UI.
+// ScheduleState for the UI.
 func (e *Engine) ScheduleState() (paused bool, why string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.schedPaused, e.schedWhy
 }
 
-// ================= záložní rozhraní =================
+// ================= fallback interface =================
 
 type fallbackState struct {
 	mu        sync.Mutex
@@ -372,7 +371,7 @@ type fallbackState struct {
 	probing   atomic.Bool
 }
 
-// usesFallback: hlavní rozhraní (z Nastavení) nejde déle než FallbackAfterSec → nová spojení přes záložní.
+// usesFallback: the main interface (from Settings) is down longer than FallbackAfterSec → new connections via the fallback.
 func (e *Engine) ifaceResult(err error) {
 	s := e.Settings()
 	if s.Interface == "" || s.FallbackIface == "" {
@@ -390,11 +389,11 @@ func (e *Engine) ifaceResult(err error) {
 	}
 	if !f.active && time.Since(f.failSince) >= time.Duration(s.FallbackAfterSec)*time.Second {
 		f.active = true
-		e.event("fallback", fmt.Sprintf("„%s“ nejde %d s – přepínám na záložní „%s“", s.Interface, s.FallbackAfterSec, s.FallbackIface))
+		e.event("fallback", Tf("“%s” down for %d s – switching to fallback “%s”", s.Interface, s.FallbackAfterSec, s.FallbackIface))
 	}
 }
 
-// probeFallback: běží-li záloha, zkusit hlavní rozhraní (TCP na server); jde-li → zpět.
+// probeFallback: while on the fallback, try the main interface (TCP to the server); if it works → back.
 func (e *Engine) probeFallback() {
 	f := &e.fb
 	f.mu.Lock()
@@ -443,7 +442,7 @@ func (e *Engine) probeFallback() {
 		f.active = false
 		f.failSince = time.Time{}
 		f.mu.Unlock()
-		e.event("fallback", fmt.Sprintf("„%s“ zase funguje – nová spojení jdou zpět přes něj", s.Interface))
+		e.event("fallback", Tf("“%s” works again – new connections go back through it", s.Interface))
 	}()
 }
 
@@ -453,14 +452,14 @@ func (e *Engine) FallbackActive() bool {
 	return e.fb.active
 }
 
-// ================= explicitní cíle (synchronizace, úpravy v editoru) =================
+// ================= explicit destinations (synchronization, editing) =================
 
 type Transfer struct {
 	Remote string
 	Local  string
 }
 
-// EnqueueExact zařadí přenosy s pevně daným cílem (cíl se PŘEPÍŠE – volající už rozhodl).
+// EnqueueExact queues transfers with a fixed destination (the destination is OVERWRITTEN – the caller decided).
 func (e *Engine) EnqueueExact(serverID string, dir Direction, list []Transfer, group string, edit, open bool) EnqueueResult {
 	var res EnqueueResult
 	gid := ""
@@ -476,7 +475,7 @@ func (e *Engine) EnqueueExact(serverID string, dir Direction, list []Transfer, g
 		}
 		if old := claimed[key]; old != nil {
 			if old.Status == StQueued || old.Status == StPaused || old.Status == StError {
-				// stejný cíl už čeká – nahradit čerstvým (např. editor uložil znovu)
+				// the same destination is already waiting – replace it with the fresh one (e.g. the editor saved again)
 				if e.running[old.ID] == nil {
 					e.dropLocked(old.ID)
 				} else {
@@ -501,7 +500,7 @@ func (e *Engine) EnqueueExact(serverID string, dir Direction, list []Transfer, g
 	return res
 }
 
-// ================= synchronizace složek =================
+// ================= folder synchronization =================
 
 type SyncPlan struct {
 	ServerID string     `json:"serverId"`
@@ -517,12 +516,12 @@ type SyncFile struct {
 	Remote string `json:"remote"`
 	Local  string `json:"local"`
 	Size   int64  `json:"size"`
-	Why    string `json:"why"` // "nový" | "jiná velikost" | "novější"
+	Why    string `json:"why"` // "new" | "different size" | "newer" (translated)
 }
 
-const mtimeSlack = 2 // s (FAT/NTFS/servery zaokrouhlují)
+const mtimeSlack = 2 // s (FAT/NTFS/servers round)
 
-// PlanSync porovná složky (velikost + čas změny) a vrátí, co se přenese. Nic nemaže.
+// PlanSync compares folders (size + modification time) and returns what will be transferred. Deletes nothing.
 func (e *Engine) PlanSync(serverID, remoteDir, localDir string, dir Direction) (SyncPlan, error) {
 	plan := SyncPlan{ServerID: serverID, Dir: dir, Remote: path.Clean(remoteDir), Local: filepath.Clean(localDir)}
 	type meta struct {
@@ -539,7 +538,7 @@ func (e *Engine) PlanSync(serverID, remoteDir, localDir string, dir Direction) (
 			if w.Err() != nil {
 				if w.Path() == plan.Remote {
 					if dir == Upload && errors.Is(w.Err(), os.ErrNotExist) {
-						return nil // cílová složka na serveru ještě není
+						return nil // the destination folder does not exist on the server yet
 					}
 					return w.Err()
 				}
@@ -556,7 +555,7 @@ func (e *Engine) PlanSync(serverID, remoteDir, localDir string, dir Direction) (
 		return plan, err
 	}
 	local := map[string]meta{}
-	localNames := map[string]string{} // rel (/) z lokálu
+	localNames := map[string]string{} // rel (/) from local
 	filepath.WalkDir(plan.Local, func(p string, d os.DirEntry, err error) error {
 		if err != nil || !d.Type().IsRegular() || strings.HasSuffix(p, ".spojka-part") {
 			return nil
@@ -582,11 +581,11 @@ func (e *Engine) PlanSync(serverID, remoteDir, localDir string, dir Direction) (
 			why := ""
 			switch {
 			case !ok:
-				why = "nový"
+				why = T("new")
 			case lm.size != rm.size:
-				why = "jiná velikost"
+				why = T("different size")
 			case rm.mtime > lm.mtime+mtimeSlack:
-				why = "novější"
+				why = T("newer")
 			}
 			if why == "" {
 				plan.Same++
@@ -601,11 +600,11 @@ func (e *Engine) PlanSync(serverID, remoteDir, localDir string, dir Direction) (
 			why := ""
 			switch {
 			case !ok:
-				why = "nový"
+				why = T("new")
 			case lm.size != rm.size:
-				why = "jiná velikost"
+				why = T("different size")
 			case lm.mtime > rm.mtime+mtimeSlack:
-				why = "novější"
+				why = T("newer")
 			}
 			if why == "" {
 				plan.Same++

@@ -1,14 +1,16 @@
 # Spojka
 
-SFTP klient pro Windows 11 postavený kolem jediné věci: **přenos se nikdy nezasekne a vždy naváže tam, kde přestal** – i na mobilním hotspotu, kde spojení padá.
+A file transfer client for Windows 11 built around one thing: **a transfer never gets stuck and always resumes where it stopped** – even on a mobile hotspot where the connection keeps dropping.
 
-- Navazování po výpadku: hlídá tok dat i keepalive; když data netečou, spojení zahodí a naváže od posledního potvrzeného místa
-- Stop / Navázat, pokračování i po zavření aplikace nebo pádu
-- Víc souborů naráz, segmentové přenosy (jeden soubor přes víc spojení), limit rychlosti – vše přímo v okně
-- Výběr síťového rozhraní (podle jména adaptéru, ne IP)
-- Kontrola SHA-256 po dokončení
-- Prohlížeč souborů: záložky serverů, heslo i SSH klíč (hesla ve Správci pověření Windows), přetažení z Průzkumníka, přejmenování, mazání, práva
+- Servers: **SFTP** (default), **FTP / FTPS** (explicit and implicit), **WebDAV** (Nextcloud, ownCloud, NAS), **S3** (AWS, Backblaze B2, Wasabi, Cloudflare R2, MinIO…) and **SMB** (Windows / NAS shared folders)
+- Resuming after outages: watches the data flow and keepalives; when no data flows, it drops the connection and resumes from the last confirmed position
+- Stop / Resume, continues even after closing the app or a crash
+- Several files at once, segmented transfers (one file over several connections), speed limit – all right in the window
+- Choice of network interface (by adapter name, not IP), fallback interface, schedule, data limit
+- Verification after transfer: SHA-256 (or the hash the server offers), otherwise data samples
+- File browser: server tabs, password or SSH key, drag & drop from Explorer, rename, delete, permissions
+- English and Czech UI, light and dark theme (follows Windows by default)
 
-Portable: `Spojka.exe` + složka `Spojka-data` vedle něj.
+Portable: `Spojka.exe` + the `Spojka-data` folder next to it.
 
-Vývoj: `go test ./internal/...` (testy navazování proti in-process SFTP serveru přes rozbitou síť), build v CI (`wails build`).
+Development: `go test ./internal/...` (resume tests against in-process servers over a deliberately broken network), builds in CI (`wails build`).

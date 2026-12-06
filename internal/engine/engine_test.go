@@ -12,8 +12,8 @@ import (
 	"time"
 )
 
-// Testy NAVAZOVÁNÍ – to je hlavní účel aplikace. Síť rozbíjí proxy: zabíjí spojení,
-// dělá "hotspot ticho" (data netečou, TCP nespadne), zpomaluje; aplikace "padá" a restartuje se.
+// RESUMING tests – the main purpose of the app. A proxy breaks the network: kills connections,
+// makes "hotspot silence" (no data, TCP stays up), slows down; the app "crashes" and restarts.
 
 func init() {
 	KeepaliveEvery = 200 * time.Millisecond
@@ -27,7 +27,7 @@ type env struct {
 	srv   *testServer
 	px    *proxy
 	state string
-	rdir  string // "vzdálená" složka (server běží lokálně)
+	rdir  string // "remote" folder (the server runs locally)
 	ldir  string
 	sec   *MemSecrets
 	sv    Server
@@ -38,13 +38,13 @@ func newEnv(t *testing.T) *env {
 	ev := &env{t: t, state: filepath.Join(base, "state"), rdir: filepath.Join(base, "remote"), ldir: filepath.Join(base, "local"), sec: NewMemSecrets()}
 	os.MkdirAll(ev.rdir, 0o755)
 	os.MkdirAll(ev.ldir, 0o755)
-	ev.srv = startServer(t, "u", "heslo")
+	ev.srv = startServer(t, "u", "secret")
 	ev.px = startProxy(t, ev.srv.addr)
 	ev.sv = Server{Name: "test", Host: "127.0.0.1", Port: ev.px.port(), User: "u", Auth: "password"}
 	return ev
 }
 
-// rp = cesta na "serveru" ve tvaru, kterému sftp server rozumí (Windows runner: C:/...)
+// rp = path on the "server" in a form the sftp server understands (Windows runner: C:/...)
 func (ev *env) rp(name string) string { return filepath.ToSlash(filepath.Join(ev.rdir, name)) }
 
 func (ev *env) engine(s Settings) *Engine {
@@ -56,20 +56,20 @@ func (ev *env) engine(s Settings) *Engine {
 	if _, err := e.SetSettings(s); err != nil {
 		ev.t.Fatal(err)
 	}
-	pw := "heslo"
+	pw := "secret"
 	if ev.sv.ID == "" {
 		sv, err := e.SaveServer(ev.sv, &pw)
 		if err != nil {
 			ev.t.Fatal(err)
 		}
 		ev.sv = sv
-		// první připojení: neznámý otisk → potvrdit (jako v UI)
+		// first connect: unknown fingerprint → confirm (as in the UI)
 		if _, err := e.Home(sv.ID); err == nil {
-			ev.t.Fatal("čekal jsem dotaz na otisk serveru")
+			ev.t.Fatal("expected a server fingerprint prompt")
 		}
 		hp := e.PendingHostKey(sv.ID)
 		if hp == nil || e.AcceptHost(sv.ID, hp.Fingerprint) != nil {
-			ev.t.Fatal("otisk nejde potvrdit")
+			ev.t.Fatal("cannot confirm the fingerprint")
 		}
 	}
 	return e
@@ -111,10 +111,10 @@ func item(e *Engine, i int) ItemView { return e.Snapshot()[i] }
 
 func waitDone(t *testing.T, e *Engine, d time.Duration) {
 	t.Helper()
-	waitFor(t, d, "přenos dokončen", func() bool {
+	waitFor(t, d, "transfer finished", func() bool {
 		for _, v := range e.Snapshot() {
 			if v.Status == StError {
-				t.Fatalf("chyba: %s", v.Error)
+				t.Fatalf("error: %s", v.Error)
 			}
 			if v.Status != StDone {
 				return false
@@ -131,11 +131,11 @@ func checkFile(t *testing.T, p string, want []byte) {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(got, want) {
-		t.Fatalf("%s: obsah nesedí (%d vs %d B)", p, len(got), len(want))
+		t.Fatalf("%s: content mismatch (%d vs %d B)", p, len(got), len(want))
 	}
 }
 
-// 1) Segmentové stahování; spojení se opakovaně zabíjejí i "tichnou" – musí dojet bit po bitu.
+// 1) Segmented download; connections are repeatedly killed and "go silent" – it must finish bit for bit.
 func TestDownloadSurvivesKillsAndSilence(t *testing.T) {
 	ev := newEnv(t)
 	data := randFile(t, filepath.Join(ev.rdir, "film.mkv"), 48<<20)
@@ -152,18 +152,18 @@ func TestDownloadSurvivesKillsAndSilence(t *testing.T) {
 	checkFile(t, filepath.Join(ev.ldir, "film.mkv"), data)
 	v := item(e, 0)
 	if v.Attempts == 0 {
-		t.Fatal("chaos nic nezpůsobil – test neověřil navazování")
+		t.Fatal("chaos did nothing – the test did not exercise resuming")
 	}
 	if v.Verified != "ok" && v.Verified != "skipped" {
 		t.Fatalf("verified=%q", v.Verified)
 	}
 	if _, err := os.Stat(filepath.Join(ev.ldir, "film.mkv.spojka-part")); err == nil {
-		t.Fatal(".spojka-part zůstal")
+		t.Fatal(".spojka-part left behind")
 	}
-	t.Logf("navázání: %d, segmentů: %d, ze serveru prošlo %d MB (soubor 48 MB)", v.Attempts, v.Total, ev.px.fromSrv.Load()>>20)
+	t.Logf("reconnects: %d, segments: %d, from the server %d MB (file 48 MB)", v.Attempts, v.Total, ev.px.fromSrv.Load()>>20)
 }
 
-// chaos: střídá natvrdo zabitá spojení a "hotspot ticho" (2–3 s bez paketů, TCP otevřené).
+// chaos: alternates hard-killed connections and "hotspot silence" (2–3 s without packets, TCP open).
 func chaos(px *proxy, stop chan struct{}) {
 	for i := 0; ; i++ {
 		select {
@@ -185,10 +185,10 @@ func chaos(px *proxy, stop chan struct{}) {
 	}
 }
 
-// 2) Totéž pro nahrávání.
+// 2) The same for uploads.
 func TestUploadSurvivesKillsAndSilence(t *testing.T) {
 	ev := newEnv(t)
-	src := filepath.Join(ev.ldir, "zaloha.bin")
+	src := filepath.Join(ev.ldir, "backup.bin")
 	data := randFile(t, src, 40<<20)
 	e := ev.engine(settings(4, 1))
 	defer e.Close()
@@ -200,16 +200,16 @@ func TestUploadSurvivesKillsAndSilence(t *testing.T) {
 	go chaos(ev.px, stop)
 	waitDone(t, e, 90*time.Second)
 	close(stop)
-	checkFile(t, filepath.Join(ev.rdir, "up", "zaloha.bin"), data)
+	checkFile(t, filepath.Join(ev.rdir, "up", "backup.bin"), data)
 	if item(e, 0).Attempts == 0 {
-		t.Fatal("chaos nic nezpůsobil")
+		t.Fatal("chaos did nothing")
 	}
-	if _, err := os.Stat(filepath.Join(ev.rdir, "up", "zaloha.bin.spojka-part")); err == nil {
-		t.Fatal("na serveru zůstal .spojka-part")
+	if _, err := os.Stat(filepath.Join(ev.rdir, "up", "backup.bin.spojka-part")); err == nil {
+		t.Fatal(".spojka-part left on the server")
 	}
 }
 
-// 3) Jen ticho (nejhorší případ hotspotu): bez zásahu musí poznat, že data netečou, a navázat.
+// 3) Silence only (the worst hotspot case): without help it must detect that no data flows, and resume.
 func TestSilenceDetectedAndResumed(t *testing.T) {
 	ev := newEnv(t)
 	data := randFile(t, filepath.Join(ev.rdir, "a.bin"), 24<<20)
@@ -217,37 +217,37 @@ func TestSilenceDetectedAndResumed(t *testing.T) {
 	defer e.Close()
 	ev.px.rate.Store(4 << 20)
 	e.EnqueueDownload(ev.sv.ID, []string{ev.rp("a.bin")}, ev.ldir, false)
-	waitFor(t, 20*time.Second, "rozjetí", func() bool { return item(e, 0).Done > 4<<20 })
+	waitFor(t, 20*time.Second, "start", func() bool { return item(e, 0).Done > 4<<20 })
 	before := item(e, 0).Done
 	ev.px.hole.Store(true)
 	start := time.Now()
 	waitFor(t, 10*time.Second, "detekce ticha", func() bool { return item(e, 0).Status == StRetrying })
-	t.Logf("ticho poznáno za %v", time.Since(start).Round(100*time.Millisecond))
-	time.Sleep(3 * time.Second) // výpadek trvá dál, nové pokusy taky visí
+	t.Logf("silence detected after %v", time.Since(start).Round(100*time.Millisecond))
+	time.Sleep(3 * time.Second) // the outage continues, new attempts hang too
 	ev.px.hole.Store(false)
 	waitDone(t, e, 60*time.Second)
 	checkFile(t, filepath.Join(ev.ldir, "a.bin"), data)
 	if item(e, 0).Done < before {
-		t.Fatal("pokrok se vrátil")
+		t.Fatal("progress went backwards")
 	}
 }
 
-// 4) Pomalá linka (bufferbloat): žádné falešné "data netečou".
+// 4) Slow link (bufferbloat): no false "no data".
 func TestSlowLinkNoFalseStall(t *testing.T) {
 	ev := newEnv(t)
 	data := randFile(t, filepath.Join(ev.rdir, "pomalu.bin"), 3<<20/2)
 	e := ev.engine(settings(1, 1))
 	defer e.Close()
-	ev.px.rate.Store(200 << 10) // 200 KB/s; 1 MB blok trvá 5 s >> stall 1,5 s
+	ev.px.rate.Store(200 << 10) // 200 KB/s; a 1 MB block takes 5 s >> stall 1.5 s
 	e.EnqueueDownload(ev.sv.ID, []string{ev.rp("pomalu.bin")}, ev.ldir, false)
 	waitDone(t, e, 60*time.Second)
 	checkFile(t, filepath.Join(ev.ldir, "pomalu.bin"), data)
 	if a := item(e, 0).Attempts; a != 0 {
-		t.Fatalf("falešné výpadky na pomalé lince: %d", a)
+		t.Fatalf("false outages on a slow link: %d", a)
 	}
 }
 
-// 5) Zavření aplikace uprostřed → nové spuštění pokračuje (nestahuje znovu od nuly).
+// 5) Closing the app midway → the next start continues (does not download from zero again).
 func TestRestartContinues(t *testing.T) {
 	for _, crash := range []bool{false, true} {
 		t.Run(fmt.Sprintf("pad=%v", crash), func(t *testing.T) {
@@ -258,9 +258,9 @@ func TestRestartContinues(t *testing.T) {
 			e.EnqueueDownload(ev.sv.ID, []string{ev.rp("b.bin")}, ev.ldir, false)
 			waitFor(t, 30*time.Second, "polovina", func() bool { return item(e, 0).Done > 16<<20 })
 			if crash {
-				time.Sleep(2500 * time.Millisecond) // aby existovalo aspoň jedno průběžné uložení
+				time.Sleep(2500 * time.Millisecond) // so at least one periodic save exists
 				e.mu.Lock()
-				e.noSave = true // pád: žádné závěrečné uložení, jen to, co se stihlo průběžně
+				e.noSave = true // crash: no final save, only what was saved periodically
 				e.mu.Unlock()
 			}
 			e.Close()
@@ -269,18 +269,18 @@ func TestRestartContinues(t *testing.T) {
 			e2 := ev.engine(settings(4, 1))
 			defer e2.Close()
 			if d := item(e2, 0).Done; d < 8<<20 {
-				t.Fatalf("po restartu se ztratil pokrok: %d", d)
+				t.Fatalf("progress lost after restart: %d", d)
 			}
 			waitDone(t, e2, 60*time.Second)
 			checkFile(t, filepath.Join(ev.ldir, "b.bin"), data)
 			if got := ev.px.fromSrv.Load(); got > 24<<20 {
-				t.Fatalf("po restartu staženo %d MB – nepokračovalo se", got>>20)
+				t.Fatalf("after restart downloaded %d MB – it did not continue", got>>20)
 			}
 		})
 	}
 }
 
-// 6) Stop = přenos stojí A spojení jsou zavřená; Navázat = pokračuje.
+// 6) Stop = the transfer stops AND connections are closed; Resume = it continues.
 func TestStopClosesConnectionsAndResumes(t *testing.T) {
 	ev := newEnv(t)
 	data := randFile(t, filepath.Join(ev.rdir, "c.bin"), 32<<20)
@@ -288,28 +288,28 @@ func TestStopClosesConnectionsAndResumes(t *testing.T) {
 	defer e.Close()
 	ev.px.rate.Store(6 << 20)
 	e.EnqueueDownload(ev.sv.ID, []string{ev.rp("c.bin")}, ev.ldir, false)
-	waitFor(t, 30*time.Second, "rozjetí", func() bool { return item(e, 0).Done > 8<<20 })
+	waitFor(t, 30*time.Second, "start", func() bool { return item(e, 0).Done > 8<<20 })
 	id := item(e, 0).ID
 	e.StopAll()
 	if st := item(e, 0).Status; st != StPaused {
-		t.Fatalf("status po Stop: %s", st)
+		t.Fatalf("status after Stop: %s", st)
 	}
-	waitFor(t, 3*time.Second, "zavřená spojení", func() bool { return ev.px.open() == 0 })
+	waitFor(t, 3*time.Second, "closed connections", func() bool { return ev.px.open() == 0 })
 	d1 := item(e, 0).Done
 	time.Sleep(time.Second)
 	if item(e, 0).Done != d1 {
-		t.Fatal("po Stop se dál přenáší")
+		t.Fatal("still transferring after Stop")
 	}
 	ev.px.fromSrv.Store(0)
 	e.Resume([]string{id})
 	waitDone(t, e, 60*time.Second)
 	checkFile(t, filepath.Join(ev.ldir, "c.bin"), data)
 	if got := ev.px.fromSrv.Load(); got > 28<<20 {
-		t.Fatalf("po navázání staženo %d MB – nepokračovalo se", got>>20)
+		t.Fatalf("after resume downloaded %d MB – it did not continue", got>>20)
 	}
 }
 
-// 7) Víc souborů naráz: limit se dodrží, vše dojede.
+// 7) Several files at once: the limit holds, everything finishes.
 func TestParallelLimit(t *testing.T) {
 	ev := newEnv(t)
 	want := map[string][]byte{}
@@ -324,10 +324,10 @@ func TestParallelLimit(t *testing.T) {
 	ev.px.rate.Store(8 << 20)
 	e.EnqueueDownload(ev.sv.ID, paths, ev.ldir, false)
 	maxRun := 0
-	waitFor(t, 60*time.Second, "vše hotovo", func() bool {
+	waitFor(t, 60*time.Second, "all done", func() bool {
 		run, done := 0, 0
 		for _, v := range e.Snapshot() {
-			if v.Status == StRunning || v.Status == StRetrying { // ověřování místo nezabírá
+			if v.Status == StRunning || v.Status == StRetrying { // verification does not take a slot
 				run++
 			}
 			if v.Status == StDone {
@@ -338,14 +338,14 @@ func TestParallelLimit(t *testing.T) {
 		return done == 6
 	})
 	if maxRun > 2 {
-		t.Fatalf("běželo %d souborů naráz (limit 2)", maxRun)
+		t.Fatalf("%d files ran at once (limit 2)", maxRun)
 	}
 	for n, b := range want {
 		checkFile(t, filepath.Join(ev.ldir, n), b)
 	}
 }
 
-// 8) Soubor se na serveru mezi navázáními změnil → nesmí vzniknout slepenec, stáhne se znovu.
+// 8) The file changed on the server between resumes → no spliced file, it downloads again.
 func TestSourceChangedRestarts(t *testing.T) {
 	ev := newEnv(t)
 	rp := filepath.Join(ev.rdir, "d.bin")
@@ -354,7 +354,7 @@ func TestSourceChangedRestarts(t *testing.T) {
 	defer e.Close()
 	ev.px.rate.Store(4 << 20)
 	e.EnqueueDownload(ev.sv.ID, []string{ev.rp("d.bin")}, ev.ldir, false)
-	waitFor(t, 30*time.Second, "rozjetí", func() bool { return item(e, 0).Done > 4<<20 })
+	waitFor(t, 30*time.Second, "start", func() bool { return item(e, 0).Done > 4<<20 })
 	e.Pause([]string{item(e, 0).ID})
 	data2 := randFile(t, rp, 16<<20)
 	os.Chtimes(rp, time.Now().Add(time.Hour), time.Now().Add(time.Hour))
@@ -364,7 +364,7 @@ func TestSourceChangedRestarts(t *testing.T) {
 	checkFile(t, filepath.Join(ev.ldir, "d.bin"), data2)
 }
 
-// 9) Poškozená data na disku → kontrolní součet to chytí a přenese znovu.
+// 9) Corrupted data on disk → the checksum catches it and transfers again.
 func TestCorruptionCaughtByHash(t *testing.T) {
 	ev := newEnv(t)
 	data := randFile(t, filepath.Join(ev.rdir, "e.bin"), 8<<20)
@@ -372,7 +372,7 @@ func TestCorruptionCaughtByHash(t *testing.T) {
 	defer e.Close()
 	ev.px.rate.Store(2 << 20)
 	e.EnqueueDownload(ev.sv.ID, []string{ev.rp("e.bin")}, ev.ldir, false)
-	waitFor(t, 30*time.Second, "rozjetí", func() bool { return item(e, 0).Done > 2<<20 })
+	waitFor(t, 30*time.Second, "start", func() bool { return item(e, 0).Done > 2<<20 })
 	id := item(e, 0).ID
 	e.Pause([]string{id})
 	f, _ := os.OpenFile(filepath.Join(ev.ldir, "e.bin.spojka-part"), os.O_RDWR, 0)
@@ -384,11 +384,11 @@ func TestCorruptionCaughtByHash(t *testing.T) {
 	checkFile(t, filepath.Join(ev.ldir, "e.bin"), data)
 	v := item(e, 0)
 	if v.Verified != "ok" || v.Restarts != 1 {
-		t.Fatalf("poškození nebylo odhaleno (verified=%q restarts=%d)", v.Verified, v.Restarts)
+		t.Fatalf("corruption not detected (verified=%q restarts=%d)", v.Verified, v.Restarts)
 	}
 }
 
-// 10) Server úplně nedostupný (proxy vypnutá) → čeká a navazuje, nevzdá to; po návratu dojede.
+// 10) Server completely unreachable (proxy off) → waits and retries, never gives up; finishes once back.
 func TestServerDownThenBack(t *testing.T) {
 	ev := newEnv(t)
 	data := randFile(t, filepath.Join(ev.rdir, "g.bin"), 24<<20)
@@ -396,19 +396,19 @@ func TestServerDownThenBack(t *testing.T) {
 	defer e.Close()
 	ev.px.rate.Store(1 << 20)
 	e.EnqueueDownload(ev.sv.ID, []string{ev.rp("g.bin")}, ev.ldir, false)
-	waitFor(t, 30*time.Second, "rozjetí", func() bool { return item(e, 0).Done > 1<<20 })
+	waitFor(t, 30*time.Second, "start", func() bool { return item(e, 0).Done > 1<<20 })
 	ev.px.hole.Store(true)
 	ev.px.killAll()
-	time.Sleep(6 * time.Second) // nová spojení visí v handshaku → timeout → znovu
+	time.Sleep(6 * time.Second) // new connections hang in the handshake → timeout → again
 	if st := item(e, 0).Status; st != StRetrying {
-		t.Fatalf("při výpadku status %s (čekám retrying)", st)
+		t.Fatalf("status during the outage %s (want retrying)", st)
 	}
 	ev.px.hole.Store(false)
 	waitDone(t, e, 60*time.Second)
 	checkFile(t, filepath.Join(ev.ldir, "g.bin"), data)
 }
 
-// 11) Zvolené síťové rozhraní: přes existující jede; neexistující = výpadek (zkouší dál), ne trvalá chyba.
+// 11) Chosen network interface: works through an existing one; a non-existent one = outage (keeps trying), not a permanent error.
 func TestInterfaceSelection(t *testing.T) {
 	lo := ""
 	for _, n := range ListInterfaces() {
@@ -419,7 +419,7 @@ func TestInterfaceSelection(t *testing.T) {
 		}
 	}
 	if lo == "" {
-		t.Skip("loopback rozhraní nenalezeno")
+		t.Skip("loopback interface not found")
 	}
 	ev := newEnv(t)
 	data := randFile(t, filepath.Join(ev.rdir, "i.bin"), 4<<20)
@@ -436,14 +436,14 @@ func TestInterfaceSelection(t *testing.T) {
 	e.Pause(e.all(func(*Item) bool { return true }))
 	e.EnqueueDownload(ev.sv.ID, []string{ev.rp("j.bin")}, ev.ldir, false)
 	e.Pause([]string{item(e, 1).ID})
-	s.Interface = "neexistuje0"
+	s.Interface = "missing0"
 	e.SetSettings(s)
 	e.Resume([]string{item(e, 1).ID})
-	waitFor(t, 10*time.Second, "retrying kvůli rozhraní", func() bool {
+	waitFor(t, 10*time.Second, "retrying because of the interface", func() bool {
 		v := item(e, 1)
-		return v.Status == StRetrying && strings.Contains(v.Error, "nenalezeno")
+		return v.Status == StRetrying && strings.Contains(v.Error, "not found")
 	})
-	// adaptér přejmenovaný (jiné jméno), ale popis sedí → najde se podle popisu
+	// adapter renamed (different name) but the description matches → found by description
 	s.Interface = "Ethernet 99"
 	s.InterfaceDesc = "loopback-test-desc"
 	testDescs = map[string]string{lo: "loopback-test-desc"}
@@ -452,7 +452,7 @@ func TestInterfaceSelection(t *testing.T) {
 	waitDone(t, e, 30*time.Second)
 }
 
-// 12) Limit rychlosti: dodrží se (±), změna za běhu se projeví; přitom žádné falešné "data netečou".
+// 12) Speed limit: held (±), a change while running takes effect; no false "no data".
 func TestSpeedLimit(t *testing.T) {
 	ev := newEnv(t)
 	data := randFile(t, filepath.Join(ev.rdir, "l.bin"), 6<<20)
@@ -465,35 +465,35 @@ func TestSpeedLimit(t *testing.T) {
 	waitFor(t, 30*time.Second, "3 MB", func() bool { return item(e, 0).Done >= 3<<20 })
 	el := time.Since(start).Seconds()
 	if el < 2.2 {
-		t.Fatalf("limit nedodržen: 3 MB za %.1f s (čekám ~3 s)", el)
+		t.Fatalf("limit not held: 3 MB in %.1f s (want ~3 s)", el)
 	}
 	s.LimitDownKB = 0
 	e.SetSettings(s)
 	waitDone(t, e, 30*time.Second)
 	checkFile(t, filepath.Join(ev.ldir, "l.bin"), data)
 	if a := item(e, 0).Attempts; a != 0 {
-		t.Fatalf("falešné výpadky při limitu: %d", a)
+		t.Fatalf("false outages with a limit: %d", a)
 	}
 }
 
-// 13) Pomalý limit, kdy segment čeká dlouho na omezovač → hlídač to nesmí brát jako výpadek.
+// 13) A slow limit where a segment waits long for the limiter → the watchdog must not treat it as an outage.
 func TestTightLimitNoFalseStall(t *testing.T) {
 	ev := newEnv(t)
 	data := randFile(t, filepath.Join(ev.rdir, "m.bin"), 512<<10)
 	s := settings(8, 1)
 	s.MinSegmentMB = 1
-	s.LimitDownKB = 64 // 64 KB/s / burst 32 KB; 1,5 s stall okno
+	s.LimitDownKB = 64 // 64 KB/s / burst 32 KB; 1.5 s stall window
 	e := ev.engine(s)
 	defer e.Close()
 	e.EnqueueDownload(ev.sv.ID, []string{ev.rp("m.bin")}, ev.ldir, false)
 	waitDone(t, e, 60*time.Second)
 	checkFile(t, filepath.Join(ev.ldir, "m.bin"), data)
 	if a := item(e, 0).Attempts; a != 0 {
-		t.Fatalf("falešné výpadky: %d", a)
+		t.Fatalf("false outages: %d", a)
 	}
 }
 
-// 14) Změna počtu segmentů za běhu: přerozdělí se zbytek, výsledek sedí, nestahuje se znovu.
+// 14) Changing the segment count while running: the rest is re-split, the result matches, nothing downloads again.
 func TestChangeSegmentsLive(t *testing.T) {
 	ev := newEnv(t)
 	data := randFile(t, filepath.Join(ev.rdir, "n.bin"), 32<<20)
@@ -502,16 +502,16 @@ func TestChangeSegmentsLive(t *testing.T) {
 	defer e.Close()
 	ev.px.rate.Store(4 << 20)
 	e.EnqueueDownload(ev.sv.ID, []string{ev.rp("n.bin")}, ev.ldir, false)
-	waitFor(t, 30*time.Second, "rozjetí", func() bool { return item(e, 0).Done > 6<<20 })
+	waitFor(t, 30*time.Second, "start", func() bool { return item(e, 0).Done > 6<<20 })
 	s.Segments = 6
 	e.SetSettings(s)
-	waitFor(t, 10*time.Second, "6 spojení", func() bool { return item(e, 0).Active == 6 })
+	waitFor(t, 10*time.Second, "6 connections", func() bool { return item(e, 0).Active == 6 })
 	s.Segments = 3
 	e.SetSettings(s)
 	waitDone(t, e, 60*time.Second)
 	checkFile(t, filepath.Join(ev.ldir, "n.bin"), data)
 	if got := ev.px.fromSrv.Load(); got > 40<<20 {
-		t.Fatalf("staženo %d MB z 32 – přerozdělení stahovalo znovu", got>>20)
+		t.Fatalf("downloaded %d MB of 32 – re-splitting downloaded again", got>>20)
 	}
 }
 
@@ -527,23 +527,23 @@ func TestReplan(t *testing.T) {
 		t.Fatalf("replan: %+v", r)
 	}
 	if r2 := replan(r, 1, 10); unfinished(r2) != 1 {
-		t.Fatalf("replan na 1: %+v", r2)
+		t.Fatalf("replan to 1: %+v", r2)
 	}
 	gap := []Segment{{0, 100, 50}, {100, 200, 50}}
-	if r3 := replan(gap, 1, 10); unfinished(r3) != 2 { // nesouvislé zbytky slít nejde → běží po jednom
-		t.Fatalf("replan nesouvislé: %+v", r3)
+	if r3 := replan(gap, 1, 10); unfinished(r3) != 2 { // non-contiguous leftovers cannot merge → run one by one
+		t.Fatalf("replan non-contiguous: %+v", r3)
 	}
 }
 
-// 6b) Opakované Stop/Navázat rychle za sebou + Stop → zavření programu → nové spuštění:
-// zůstane zastavené (nerozjede se samo), po Navázat dojede a nic se nestahuje dvakrát.
+// 6b) Repeated quick Stop/Resume + Stop → closing the program → a new start:
+// it stays stopped (does not start by itself), after Resume it finishes and nothing downloads twice.
 func TestStopResumeCyclesAndRestart(t *testing.T) {
 	ev := newEnv(t)
 	data := randFile(t, filepath.Join(ev.rdir, "d.bin"), 64<<20)
 	e := ev.engine(settings(4, 1))
 	ev.px.rate.Store(1 << 20)
 	e.EnqueueDownload(ev.sv.ID, []string{ev.rp("d.bin")}, ev.ldir, false)
-	waitFor(t, 30*time.Second, "rozjetí", func() bool { return item(e, 0).Done > 4<<20 })
+	waitFor(t, 30*time.Second, "start", func() bool { return item(e, 0).Done > 4<<20 })
 	id := item(e, 0).ID
 	for i := 0; i < 8; i++ {
 		e.StopAll()
@@ -551,39 +551,39 @@ func TestStopResumeCyclesAndRestart(t *testing.T) {
 		e.Resume([]string{id})
 		time.Sleep(time.Duration(100+i*60) * time.Millisecond)
 	}
-	waitFor(t, 30*time.Second, "pokrok po cyklech", func() bool { return item(e, 0).Done > 8<<20 })
+	waitFor(t, 30*time.Second, "progress after cycles", func() bool { return item(e, 0).Done > 8<<20 })
 	e.StopAll()
-	waitFor(t, 3*time.Second, "zavřená spojení", func() bool { return ev.px.open() == 0 })
+	waitFor(t, 3*time.Second, "closed connections", func() bool { return ev.px.open() == 0 })
 	d1 := item(e, 0).Done
 	if d1 >= int64(len(data)) {
-		t.Fatal("test je moc rychlý – soubor dojel před Stopem")
+		t.Fatal("the test is too fast – the file finished before Stop")
 	}
 	e.Close()
 
 	e2 := ev.engine(settings(4, 1))
 	defer e2.Close()
 	if st := item(e2, 0).Status; st != StPaused {
-		t.Fatalf("po restartu má být zastavené, je %s", st)
+		t.Fatalf("after restart it must be stopped, it is %s", st)
 	}
 	time.Sleep(1500 * time.Millisecond)
 	if d := item(e2, 0).Done; d != d1 || ev.px.open() != 0 {
-		t.Fatalf("zastavená položka se po restartu sama rozjela (%d → %d, spojení %d)", d1, d, ev.px.open())
+		t.Fatalf("a stopped item started by itself after restart (%d → %d, connections %d)", d1, d, ev.px.open())
 	}
 	before := ev.px.fromSrv.Load()
 	e2.Resume([]string{id})
 	waitDone(t, e2, 60*time.Second)
 	checkFile(t, filepath.Join(ev.ldir, "d.bin"), data)
 	if got := ev.px.fromSrv.Load() - before; got > int64(len(data))-d1+(8<<20) {
-		t.Fatalf("po navázání staženo %d MB, chybělo jen %d MB", got>>20, (int64(len(data))-d1)>>20)
+		t.Fatalf("after resume downloaded %d MB, only %d MB were missing", got>>20, (int64(len(data))-d1)>>20)
 	}
-	t.Logf("po restartu dostaženo %d MB (chybělo %d MB), celkem ze serveru %d MB", (ev.px.fromSrv.Load()-before)>>20, (int64(len(data))-d1)>>20, ev.px.fromSrv.Load()>>20)
+	t.Logf("after restart downloaded %d MB (missing %d MB), from the server %d MB in total", (ev.px.fromSrv.Load()-before)>>20, (int64(len(data))-d1)>>20, ev.px.fromSrv.Load()>>20)
 }
 
-// Skutečný hotspot: JEDNA linka ~200 kB/s sdílená všemi spojeními (výchozí 3 soubory × 4 segmenty
-// = 12 spojení), produkční časy (data netečou 30 s, keepalive 5 s / 15 s). Nesmí to navazovat dokola.
+// A real hotspot: ONE ~200 kB/s link shared by all connections (default 3 files × 4 segments
+// = 12 connections), production timings (no data 30 s, keepalive 5 s / 15 s). It must not reconnect over and over.
 func TestSharedSlowLinkNoReconnects(t *testing.T) {
 	if testing.Short() {
-		t.Skip("dlouhý test")
+		t.Skip("long test")
 	}
 	defer func(s, k time.Duration) { StallOverride, KeepaliveTimeout = s, k }(StallOverride, KeepaliveTimeout)
 	StallOverride, KeepaliveTimeout = 0, 0
@@ -610,15 +610,15 @@ func TestSharedSlowLinkNoReconnects(t *testing.T) {
 	for _, it := range e.Snapshot() {
 		att += it.Attempts
 	}
-	t.Logf("9 MB přes sdílenou linku 200 kB/s za %v, ze serveru %d MB, navazování %d×", time.Since(start).Round(time.Second), ev.px.fromSrv.Load()>>20, att)
+	t.Logf("9 MB over a shared 200 kB/s link in %v, from the server %d MB, reconnects %d×", time.Since(start).Round(time.Second), ev.px.fromSrv.Load()>>20, att)
 	if att != 0 {
-		t.Fatalf("na pomalé, ale živé lince se navazovalo %d× (falešné výpadky)", att)
+		t.Fatalf("on a slow but live link it reconnected %d× (false outages)", att)
 	}
 }
 
 func TestAppLimitSlowNoReconnects(t *testing.T) {
 	if testing.Short() {
-		t.Skip("dlouhý test")
+		t.Skip("long test")
 	}
 	defer func(s, k time.Duration) { StallOverride, KeepaliveTimeout = s, k }(StallOverride, KeepaliveTimeout)
 	StallOverride, KeepaliveTimeout = 0, 0
@@ -646,14 +646,14 @@ func TestAppLimitSlowNoReconnects(t *testing.T) {
 	for _, it := range e.Snapshot() {
 		att += it.Attempts
 	}
-	t.Logf("9 MB s limitem v aplikaci 200 kB/s za %v, ze serveru %d MB, navazování %d×", time.Since(start).Round(time.Second), ev.px.fromSrv.Load()>>20, att)
+	t.Logf("9 MB with an in-app limit of 200 kB/s in %v, from the server %d MB, reconnects %d×", time.Since(start).Round(time.Second), ev.px.fromSrv.Load()>>20, att)
 	if att != 0 {
-		t.Fatalf("na pomalé, ale živé lince se navazovalo %d× (falešné výpadky)", att)
+		t.Fatalf("on a slow but live link it reconnected %d× (false outages)", att)
 	}
 }
 
-// Část segmentů se nepřipojí (server/linka víc spojení nepustí), ostatní stahují:
-// to NENÍ výpadek – žádné „výpadky N×“, stav zůstává „přenáší se“, soubor dojede celý.
+// Some segments fail to connect (the server/link allows no more connections) while others download:
+// that is NOT an outage – no "outages N×", the status stays "transferring", the file finishes completely.
 func TestPartialSegmentsNotOutage(t *testing.T) {
 	ev := newEnv(t)
 	data := randFile(t, filepath.Join(ev.rdir, "p.bin"), 16<<20)
@@ -663,7 +663,7 @@ func TestPartialSegmentsNotOutage(t *testing.T) {
 	defer e.Close()
 	e.EnqueueDownload(ev.sv.ID, []string{ev.rp("p.bin")}, ev.ldir, false)
 	sawRetry := false
-	waitFor(t, 60*time.Second, "hotovo", func() bool {
+	waitFor(t, 60*time.Second, "done", func() bool {
 		v := item(e, 0)
 		if v.Status == StRetrying {
 			sawRetry = true
@@ -673,6 +673,6 @@ func TestPartialSegmentsNotOutage(t *testing.T) {
 	checkFile(t, filepath.Join(ev.ldir, "p.bin"), data)
 	v := item(e, 0)
 	if v.Outages != 0 || sawRetry {
-		t.Fatalf("data tekla, ale hlásilo se výpadků %d× (navazuji: %v)", v.Outages, sawRetry)
+		t.Fatalf("data flowed, but %d outages were reported (reconnecting: %v)", v.Outages, sawRetry)
 	}
 }

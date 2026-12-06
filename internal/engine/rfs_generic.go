@@ -6,7 +6,6 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -15,16 +14,16 @@ import (
 	"time"
 )
 
-// Společné kousky pro protokoly jiné než SFTP.
+// Shared pieces for protocols other than SFTP.
 
-// finfo: os.FileInfo pro výpisy z FTP / WebDAV / S3.
+// finfo: os.FileInfo for FTP / WebDAV / S3 listings.
 type finfo struct {
 	name  string
 	size  int64
 	dir   bool
 	mtime time.Time
 	perm  os.FileMode
-	link  bool // symbolický odkaz (Lstat) – nikdy se do něj nevstupuje při mazání/procházení
+	link  bool // symbolic link (Lstat) – never entered when deleting/walking
 }
 
 func (f *finfo) Name() string { return f.name }
@@ -51,7 +50,7 @@ func (f *finfo) Sys() any           { return nil }
 func notExist(op, p string) error { return &os.PathError{Op: op, Path: p, Err: os.ErrNotExist} }
 func denied(op, p string) error   { return &os.PathError{Op: op, Path: p, Err: os.ErrPermission} }
 
-// walker: průchod stromem jako kr/fs.Walker (ten používá SFTP) – nad ReadDir/Stat.
+// walker: tree walk like kr/fs.Walker (used by SFTP) – on top of ReadDir/Stat.
 type walker struct {
 	fs    RemoteFS
 	stack []wItem
@@ -70,7 +69,7 @@ func newWalker(f RemoteFS, root string) *walker {
 }
 
 func (w *walker) Step() bool {
-	// složka z minulého kroku → přidat její obsah
+	// folder from the previous step → add its contents
 	if !w.first && w.cur.err == nil && w.cur.fi != nil && w.cur.fi.IsDir() {
 		list, err := w.fs.ReadDir(w.cur.p)
 		if err != nil {
@@ -104,7 +103,7 @@ func (w *walker) Stat() os.FileInfo {
 	return w.cur.fi
 }
 
-// mkdirAll nad Mkdir + Stat (protokoly bez vlastního MkdirAll).
+// mkdirAll on top of Mkdir + Stat (protocols without their own MkdirAll).
 func mkdirAll(f RemoteFS, p string) error {
 	p = path.Clean("/" + p)
 	if p == "/" {
@@ -114,23 +113,23 @@ func mkdirAll(f RemoteFS, p string) error {
 		if fi.IsDir() {
 			return nil
 		}
-		return fmt.Errorf("%s: není složka", p)
+		return Errf("%s: not a folder", p)
 	}
 	if err := mkdirAll(f, path.Dir(p)); err != nil {
 		return err
 	}
 	if err := f.Mkdir(p); err != nil {
 		if fi, err2 := f.Stat(p); err2 == nil && fi.IsDir() {
-			return nil // mezitím ji založil jiný segment
+			return nil // another segment created it meanwhile
 		}
 		return err
 	}
 	return nil
 }
 
-// removeAll nad ReadDir/Remove/rmdir. Odkaz (symlink) se smaže sám – do cíle se NEvstupuje.
-// Typ položek uvnitř se bere z výpisu složky, ne z dalšího dotazu: některé servery (MLST)
-// odkaz sledují a hlásí ho jako složku – mazání by pak prošlo do cíle odkazu.
+// removeAll on top of ReadDir/Remove/rmdir. A link (symlink) is deleted itself – its target is NOT entered.
+// The type of entries inside comes from the folder listing, not another query: some servers (MLST)
+// follow links and report them as folders – the delete would then walk into the link target.
 func removeAll(f RemoteFS, p string, rmdir func(string) error) error {
 	fi, err := f.Lstat(p)
 	if err != nil {
@@ -158,8 +157,8 @@ func removeTree(f RemoteFS, p string, fi os.FileInfo, rmdir func(string) error) 
 	return rmdir(p)
 }
 
-// --- TLS: certifikát ověřený systémem projde; jinak (vlastní/self-signed) se zeptá UI jako
-// u SSH otisku a potvrzený otisk se pamatuje v known_certs.
+// --- TLS: a certificate the system trusts passes; otherwise (own/self-signed) the UI asks like
+// for an SSH fingerprint and the confirmed fingerprint is remembered in known_certs.
 
 var certMu sync.Mutex
 
@@ -203,12 +202,12 @@ func (h *hostKeys) addCert(hostport, fp string) error {
 func (h *hostKeys) tlsConfig(serverName, hostport string) *tls.Config {
 	return &tls.Config{
 		ServerName:         serverName,
-		InsecureSkipVerify: true, // ověřuje VerifyConnection níž (systém, nebo potvrzený otisk)
+		InsecureSkipVerify: true, // checked by VerifyConnection below (system, or a confirmed fingerprint)
 		ClientSessionCache: tls.NewLRUClientSessionCache(8),
 		MinVersion:         tls.VersionTLS12,
 		VerifyConnection: func(cs tls.ConnectionState) error {
 			if len(cs.PeerCertificates) == 0 {
-				return errors.New("server neposlal certifikát")
+				return Err("the server sent no certificate")
 			}
 			leaf := cs.PeerCertificates[0]
 			opts := x509.VerifyOptions{DNSName: serverName, Intermediates: x509.NewCertPool()}
@@ -224,7 +223,7 @@ func (h *hostKeys) tlsConfig(serverName, hostport string) *tls.Config {
 				return nil
 			}
 			if changed {
-				return fatal(fmt.Errorf("POZOR: certifikát serveru %s se změnil (%s) – může jít o podvržený server, spojení odmítnuto", hostport, fp))
+				return fatal(Errf("WARNING: the certificate of server %s has changed (%s) – it may be an impostor server, connection refused", hostport, fp))
 			}
 			return &UnknownHostError{Host: hostport, Fingerprint: fp, Cert: true}
 		},

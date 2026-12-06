@@ -12,9 +12,9 @@ import (
 	"time"
 )
 
-// Testy navazování na soubory, které už v cíli existují (hlavní požadavek uživatele:
-// znovu stáhnout složku do stejné lokální složky = doplnit jen chybějící / rozstažené /
-// nesedící soubory, nic zbytečně nestahovat a nic neduplikovat).
+// Tests for resuming files that already exist at the destination (the user's main requirement:
+// downloading a folder again into the same local folder = fill in only missing / partial /
+// mismatching files, download nothing needlessly and duplicate nothing).
 
 func mutate(b []byte, off int) []byte {
 	c := append([]byte(nil), b...)
@@ -55,9 +55,9 @@ func byName(e *Engine) map[string]ItemView {
 type existCase struct {
 	name   string
 	size   int
-	local  func(remote []byte) []byte // nil = lokálně chybí
-	adopt  int64                      // kolik se má převzít (0 = stáhnout celé znovu)
-	expect int64                      // kolik má přijít ze serveru
+	local  func(remote []byte) []byte // nil = missing locally
+	adopt  int64                      // how much should be adopted (0 = download whole again)
+	expect int64                      // how much should come from the server
 }
 
 func runExistingFolder(t *testing.T, verify bool, hashCmds map[string]bool, cases []existCase, wantVerified string) {
@@ -81,7 +81,7 @@ func runExistingFolder(t *testing.T, verify bool, hashCmds map[string]bool, case
 		t.Fatal(err)
 	}
 	if res.Added != len(cases) {
-		t.Fatalf("zařazeno %d, čekal %d (%+v)", res.Added, len(cases), res)
+		t.Fatalf("queued %d, want %d (%+v)", res.Added, len(cases), res)
 	}
 	waitDone(t, e, 90*time.Second)
 	var want []string
@@ -93,60 +93,60 @@ func runExistingFolder(t *testing.T, verify bool, hashCmds map[string]bool, case
 		checkFile(t, filepath.Join(ev.ldir, "Serial", c.name), remote[c.name])
 		v := items[c.name]
 		if v.Adopted != c.adopt {
-			t.Errorf("%s: převzato %d B, čekal %d B (pozn.: %s)", c.name, v.Adopted, c.adopt, v.Note)
+			t.Errorf("%s: adopted %d B, want %d B (note: %s)", c.name, v.Adopted, c.adopt, v.Note)
 		}
 		if wantVerified != "" && v.Verified != wantVerified {
-			t.Errorf("%s: verified=%q, čekal %q", c.name, v.Verified, wantVerified)
+			t.Errorf("%s: verified=%q, want %q", c.name, v.Verified, wantVerified)
 		}
-		t.Logf("%-14s převzato %8d  pozn.: %s", c.name, v.Adopted, v.Note)
+		t.Logf("%-14s adopted %8d  note: %s", c.name, v.Adopted, v.Note)
 	}
 	sort.Strings(want)
 	if got := listNames(t, filepath.Join(ev.ldir, "Serial")); strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("v cílové složce je %v, čekal %v (žádné duplikáty ani .spojka-part)", got, want)
+		t.Fatalf("the destination folder has %v, want %v (no duplicates or .spojka-part)", got, want)
 	}
 	got := ev.px.fromSrv.Load() - before
 	if got < expect || got > expect+expect/20+(2<<20) {
-		t.Fatalf("ze serveru prošlo %d B, čekal ≈ %d B", got, expect)
+		t.Fatalf("%d B came from the server, want ≈ %d B", got, expect)
 	}
-	t.Logf("ze serveru %d kB (čekáno %d kB)", got>>10, expect>>10)
+	t.Logf("from the server %d kB (expected %d kB)", got>>10, expect>>10)
 }
 
 func TestExistingFolderVerifyOn(t *testing.T) {
 	const M = 1 << 20
 	runExistingFolder(t, true, nil, []existCase{
-		{"hotovy.mkv", 6 * M, func(r []byte) []byte { return r }, 6 * M, 0},
+		{"complete.mkv", 6 * M, func(r []byte) []byte { return r }, 6 * M, 0},
 		{"rozstazeny.mkv", 6 * M, func(r []byte) []byte { return r[:2*M+123] }, 2*M + 123, 4*M - 123},
-		{"chybi.mkv", 6 * M, nil, 0, 6 * M},
-		{"jiny-obsah.mkv", 6 * M, func(r []byte) []byte { return mutate(r, 3*M) }, 0, 6 * M},
+		{"missing.mkv", 6 * M, nil, 0, 6 * M},
+		{"other-content.mkv", 6 * M, func(r []byte) []byte { return mutate(r, 3*M) }, 0, 6 * M},
 		{"vetsi.mkv", 4 * M, func(r []byte) []byte { return append(append([]byte(nil), r...), 1, 2, 3) }, 0, 4 * M},
-		{"rozst-jiny.mkv", 6 * M, func(r []byte) []byte { return mutate(r[:3*M], 3*M-10) }, 0, 6 * M},
+		{"partial-other.mkv", 6 * M, func(r []byte) []byte { return mutate(r[:3*M], 3*M-10) }, 0, 6 * M},
 		{"prazdny.mkv", 2 * M, func(r []byte) []byte { return nil }, 0, 2 * M},
 	}, "ok")
 }
 
-// Bez kontroly hashem: celé soubory se porovnají vzorky (začátek/střed/konec).
+// Without hash verification: whole files are compared by samples (start/middle/end).
 func TestExistingFolderVerifyOff(t *testing.T) {
 	const M = 1 << 20
 	runExistingFolder(t, false, nil, []existCase{
-		{"hotovy.mkv", 6 * M, func(r []byte) []byte { return r }, 6 * M, 0},
+		{"complete.mkv", 6 * M, func(r []byte) []byte { return r }, 6 * M, 0},
 		{"rozstazeny.mkv", 6 * M, func(r []byte) []byte { return r[:5*M] }, 5 * M, 1 * M},
-		{"konec-jiny.mkv", 6 * M, func(r []byte) []byte { return mutate(r, 6*M-5) }, 0, 6 * M},
-		{"chybi.mkv", 1 * M, nil, 0, 1 * M},
+		{"end-other.mkv", 6 * M, func(r []byte) []byte { return mutate(r, 6*M-5) }, 0, 6 * M},
+		{"missing.mkv", 1 * M, nil, 0, 1 * M},
 	}, "")
 }
 
-// Server neumí sha256sum, jen md5sum → kontrola MD5; neumí nic → vzorky dat.
+// The server has no sha256sum, only md5sum → MD5 verification; nothing at all → data samples.
 func TestExistingMD5AndNoHash(t *testing.T) {
 	const M = 1 << 20
 	cases := []existCase{
-		{"hotovy.mkv", 3 * M, func(r []byte) []byte { return r }, 3 * M, 0},
-		{"jiny.mkv", 3 * M, func(r []byte) []byte { return mutate(r, 0) }, 0, 3 * M},
+		{"complete.mkv", 3 * M, func(r []byte) []byte { return r }, 3 * M, 0},
+		{"other.mkv", 3 * M, func(r []byte) []byte { return mutate(r, 0) }, 0, 3 * M},
 	}
 	t.Run("md5", func(t *testing.T) { runExistingFolder(t, true, map[string]bool{"md5sum": true}, cases, "md5") })
-	t.Run("bez-hashe", func(t *testing.T) { runExistingFolder(t, true, map[string]bool{}, cases, "sample") })
+	t.Run("no-hash", func(t *testing.T) { runExistingFolder(t, true, map[string]bool{}, cases, "sample") })
 }
 
-// Rozstažený soubor + výpadky spojení během navazování + restart programu uprostřed.
+// A partial file + connection outages while resuming + a program restart midway.
 func TestExistingPartialSurvivesChaosAndRestart(t *testing.T) {
 	ev := newEnv(t)
 	data := randFile(t, filepath.Join(ev.rdir, "film.mkv"), 40<<20)
@@ -158,8 +158,8 @@ func TestExistingPartialSurvivesChaosAndRestart(t *testing.T) {
 	}
 	stop := make(chan struct{})
 	go chaos(ev.px, stop)
-	waitFor(t, 60*time.Second, "rozjeté navazování", func() bool { return item(e, 0).Done > 22<<20 })
-	e.Close() // „pád“ programu uprostřed
+	waitFor(t, 60*time.Second, "resuming in progress", func() bool { return item(e, 0).Done > 22<<20 })
+	e.Close() // the program "crashes" midway
 	e2, err := New(ev.state, ev.sec)
 	if err != nil {
 		t.Fatal(err)
@@ -173,12 +173,12 @@ func TestExistingPartialSurvivesChaosAndRestart(t *testing.T) {
 		t.Fatalf("adopted=%d verified=%q", v.Adopted, v.Verified)
 	}
 	if v.Outages == 0 || v.DownMs == 0 {
-		t.Fatalf("výpadky se nezapočítaly: %d× / %d ms", v.Outages, v.DownMs)
+		t.Fatalf("outages were not counted: %d× / %d ms", v.Outages, v.DownMs)
 	}
-	t.Logf("výpadky %d×, celkem %d ms, server %d MB", v.Outages, v.DownMs, ev.px.fromSrv.Load()>>20)
+	t.Logf("outages %d×, %d ms total, server %d MB", v.Outages, v.DownMs, ev.px.fromSrv.Load()>>20)
 }
 
-// Vyřazení z fronty uprostřed navazování nesmí smazat soubor, který tam uživatel měl.
+// Removing from the queue in the middle of resuming must not delete the file the user had there.
 func TestRemoveAdoptedKeepsFile(t *testing.T) {
 	ev := newEnv(t)
 	data := randFile(t, filepath.Join(ev.rdir, "film.mkv"), 30<<20)
@@ -187,36 +187,36 @@ func TestRemoveAdoptedKeepsFile(t *testing.T) {
 	defer e.Close()
 	ev.px.rate.Store(2 << 20)
 	e.EnqueueDownload(ev.sv.ID, []string{ev.rp("film.mkv")}, ev.ldir, false)
-	waitFor(t, 30*time.Second, "navazuje", func() bool { return item(e, 0).Done > 11<<20 })
+	waitFor(t, 30*time.Second, "resuming", func() bool { return item(e, 0).Done > 11<<20 })
 	e.Remove([]string{item(e, 0).ID})
-	waitFor(t, 10*time.Second, "vyřazeno", func() bool { return len(e.Snapshot()) == 0 })
-	// vrácení pod původní jméno běží hned po vyřazení (na Windows i s opakováním)
-	waitFor(t, 10*time.Second, "soubor vrácen", func() bool {
+	waitFor(t, 10*time.Second, "removed", func() bool { return len(e.Snapshot()) == 0 })
+	// restoring the original name runs right after removal (on Windows with retries)
+	waitFor(t, 10*time.Second, "file restored", func() bool {
 		_, err := os.Stat(filepath.Join(ev.ldir, "film.mkv"))
 		return err == nil
 	})
 	got, err := os.ReadFile(filepath.Join(ev.ldir, "film.mkv"))
 	if err != nil {
-		t.Fatalf("soubor zmizel: %v", err)
+		t.Fatalf("the file disappeared: %v", err)
 	}
 	if len(got) < 10<<20 || !bytes.Equal(got, data[:len(got)]) {
-		t.Fatalf("vrácený soubor nesedí (%d B)", len(got))
+		t.Fatalf("the restored file does not match (%d B)", len(got))
 	}
 	if _, err := os.Stat(filepath.Join(ev.ldir, "film.mkv.spojka-part")); err == nil {
-		t.Fatal(".spojka-part zůstal")
+		t.Fatal(".spojka-part left behind")
 	}
-	t.Logf("vráceno %d MB (původně 10 MB)", len(got)>>20)
+	t.Logf("restored %d MB (originally 10 MB)", len(got)>>20)
 }
 
-// Nahrávání: na serveru je rozpracovaný / hotový soubor → navázat / nic nenahrávat.
+// Uploads: a partial / complete file is on the server → resume / upload nothing.
 func TestExistingUpload(t *testing.T) {
 	ev := newEnv(t)
-	src := filepath.Join(t.TempDir(), "Zaloha")
+	src := filepath.Join(t.TempDir(), "Backup")
 	os.MkdirAll(src, 0o755)
-	full := randFile(t, filepath.Join(src, "hotovy.bin"), 5<<20)
-	part := randFile(t, filepath.Join(src, "rozpracovany.bin"), 8<<20)
-	writeFile(t, filepath.Join(ev.rdir, "Zaloha", "hotovy.bin"), full)
-	writeFile(t, filepath.Join(ev.rdir, "Zaloha", "rozpracovany.bin"), part[:3<<20])
+	full := randFile(t, filepath.Join(src, "complete.bin"), 5<<20)
+	part := randFile(t, filepath.Join(src, "partial.bin"), 8<<20)
+	writeFile(t, filepath.Join(ev.rdir, "Backup", "complete.bin"), full)
+	writeFile(t, filepath.Join(ev.rdir, "Backup", "partial.bin"), part[:3<<20])
 	e := ev.engine(settings(2, 2))
 	defer e.Close()
 	before := ev.px.toSrv.Load()
@@ -225,21 +225,21 @@ func TestExistingUpload(t *testing.T) {
 		t.Fatal(err)
 	}
 	if res.Existing != 2 {
-		t.Fatalf("existujících %d, čekal 2", res.Existing)
+		t.Fatalf("%d existing, want 2", res.Existing)
 	}
 	waitDone(t, e, 60*time.Second)
-	checkFile(t, filepath.Join(ev.rdir, "Zaloha", "hotovy.bin"), full)
-	checkFile(t, filepath.Join(ev.rdir, "Zaloha", "rozpracovany.bin"), part)
+	checkFile(t, filepath.Join(ev.rdir, "Backup", "complete.bin"), full)
+	checkFile(t, filepath.Join(ev.rdir, "Backup", "partial.bin"), part)
 	sent := ev.px.toSrv.Load() - before
 	if sent > 6<<20 || sent < 5<<20 {
-		t.Fatalf("na server odešlo %d B, čekal ≈ 5 MB (jen zbytek rozpracovaného)", sent)
+		t.Fatalf("%d B went to the server, want ≈ 5 MB (only the rest of the partial one)", sent)
 	}
-	if got := listNames(t, filepath.Join(ev.rdir, "Zaloha")); strings.Join(got, ",") != "hotovy.bin,rozpracovany.bin" {
-		t.Fatalf("na serveru: %v", got)
+	if got := listNames(t, filepath.Join(ev.rdir, "Backup")); strings.Join(got, ",") != "complete.bin,partial.bin" {
+		t.Fatalf("on the server: %v", got)
 	}
 }
 
-// Kontrola před stažením: datový limit → dotaz (nic se nezařadí), s force se zařadí.
+// Pre-download check: data limit → a question (nothing queued), with force it gets queued.
 func TestPrecheckDataLimit(t *testing.T) {
 	ev := newEnv(t)
 	randFile(t, filepath.Join(ev.rdir, "velky.bin"), 3<<20)
@@ -252,24 +252,24 @@ func TestPrecheckDataLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !r.Confirm || r.Added != 0 || !strings.Contains(r.Warn, "limit") || len(e.Snapshot()) != 0 {
-		t.Fatalf("čekal dotaz kvůli limitu, dostal %+v", r)
+		t.Fatalf("expected a question because of the limit, got %+v", r)
 	}
 	r, _ = e.EnqueueDownloadChecked(ev.sv.ID, []string{ev.rp("velky.bin")}, ev.ldir, false, true)
 	if r.Added != 1 {
-		t.Fatalf("s force mělo zařadit: %+v", r)
+		t.Fatalf("with force it should have queued: %+v", r)
 	}
-	// existující soubor se do potřebných dat nepočítá
+	// an existing file does not count towards the needed data
 	e.Remove([]string{item(e, 0).ID})
-	waitFor(t, 5*time.Second, "vyřazeno", func() bool { return len(e.Snapshot()) == 0 })
+	waitFor(t, 5*time.Second, "removed", func() bool { return len(e.Snapshot()) == 0 })
 	b, _ := os.ReadFile(filepath.Join(ev.rdir, "velky.bin"))
 	writeFile(t, filepath.Join(ev.ldir, "velky.bin"), b[:2<<20])
 	r, _ = e.EnqueueDownloadChecked(ev.sv.ID, []string{ev.rp("velky.bin")}, ev.ldir, false, false)
 	if r.Need != 1<<20 || r.Confirm {
-		t.Fatalf("potřeba má být 1 MB bez dotazu: %+v", r)
+		t.Fatalf("the need should be 1 MB without a question: %+v", r)
 	}
 }
 
-// „Spustit hned“ jde mimo limit souborů naráz; „Přenést znovu“ přenese hotový soubor znovu.
+// "Start now" ignores the files-at-once limit; "Transfer again" transfers a finished file again.
 func TestStartNowAndRedo(t *testing.T) {
 	ev := newEnv(t)
 	var paths []string
@@ -281,9 +281,9 @@ func TestStartNowAndRedo(t *testing.T) {
 	defer e.Close()
 	ev.px.rate.Store(2 << 20)
 	e.EnqueueDownload(ev.sv.ID, paths, ev.ldir, false)
-	waitFor(t, 10*time.Second, "a běží", func() bool { return byName(e)["a"].Status == StRunning })
+	waitFor(t, 10*time.Second, "a running", func() bool { return byName(e)["a"].Status == StRunning })
 	e.StartNow([]string{byName(e)["c"].ID})
-	waitFor(t, 10*time.Second, "c běží hned", func() bool {
+	waitFor(t, 10*time.Second, "c running immediately", func() bool {
 		m := byName(e)
 		return m["c"].Status == StRunning && m["a"].Status == StRunning && m["b"].Status == StQueued
 	})
@@ -293,12 +293,12 @@ func TestStartNowAndRedo(t *testing.T) {
 	e.Redo([]string{byName(e)["b"].ID})
 	waitDone(t, e, 30*time.Second)
 	if d := ev.px.fromSrv.Load() - before; d < 6<<20 {
-		t.Fatalf("Přenést znovu nic nestáhlo (%d B)", d)
+		t.Fatalf("Transfer again downloaded nothing (%d B)", d)
 	}
 }
 
-// Výpadek přesně během výpočtu hashe na serveru nesmí kontrolu potichu shodit na „vzorky“:
-// spojení se naváže a SHA-256 se spočítá znovu.
+// An outage exactly while the server computes the hash must not silently downgrade verification to "samples":
+// the connection is re-established and SHA-256 computed again.
 func TestHashSurvivesDropDuringExec(t *testing.T) {
 	ev := newEnv(t)
 	data := randFile(t, filepath.Join(ev.rdir, "h.bin"), 6<<20)
@@ -309,19 +309,19 @@ func TestHashSurvivesDropDuringExec(t *testing.T) {
 	waitDone(t, e, 60*time.Second)
 	checkFile(t, filepath.Join(ev.ldir, "h.bin"), data)
 	if v := item(e, 0).Verified; v != "ok" {
-		t.Fatalf("po výpadku během kontroly verified=%q, čekal ok (SHA-256)", v)
+		t.Fatalf("after an outage during verification verified=%q, want ok (SHA-256)", v)
 	}
 }
 
-// Soubor v počítači nejde navázat (jiný obsah / větší) → podle nastavení přepsat / nechat / vedle.
+// The file on this PC cannot be resumed (different content / bigger) → per settings overwrite / keep / next to it.
 func TestMismatchModes(t *testing.T) {
 	for _, mode := range []string{"overwrite", "keep", "rename"} {
 		t.Run(mode, func(t *testing.T) {
 			ev := newEnv(t)
 			ra := randFile(t, filepath.Join(ev.rdir, "a.bin"), 4<<20)
 			rb := randFile(t, filepath.Join(ev.rdir, "b.bin"), 2<<20)
-			la := randFile(t, filepath.Join(ev.ldir, "a.bin"), 4<<20) // stejná velikost, jiný obsah → rozhodne hash
-			lb := randFile(t, filepath.Join(ev.ldir, "b.bin"), 3<<20) // větší než na serveru
+			la := randFile(t, filepath.Join(ev.ldir, "a.bin"), 4<<20) // same size, different content → the hash decides
+			lb := randFile(t, filepath.Join(ev.ldir, "b.bin"), 3<<20) // bigger than on the server
 			st := settings(2, 2)
 			st.Mismatch = mode
 			e := ev.engine(st)
@@ -338,7 +338,7 @@ func TestMismatchModes(t *testing.T) {
 			want := map[string]Status{"overwrite": StDone, "keep": StError, "rename": StDone}[mode]
 			for _, v := range e.Snapshot() {
 				if v.Status != want {
-					t.Fatalf("%s: stav %s (%s), čekal %s", v.Name, v.Status, v.Error, want)
+					t.Fatalf("%s: status %s (%s), want %s", v.Name, v.Status, v.Error, want)
 				}
 			}
 			switch mode {
@@ -355,23 +355,23 @@ func TestMismatchModes(t *testing.T) {
 				checkFile(t, filepath.Join(ev.ldir, "b (1).bin"), rb)
 			}
 			if m, _ := filepath.Glob(filepath.Join(ev.ldir, "*.spojka-part")); len(m) > 0 {
-				t.Fatalf("zůstaly rozdělané soubory: %v", m)
+				t.Fatalf("partial files left behind: %v", m)
 			}
 		})
 	}
 }
 
-// Soubory, které už v cíli jsou (celé nebo rozstažené), jdou na řadu před úplně novými.
+// Files already at the destination (complete or partial) come before entirely new ones.
 func TestExistingGoFirst(t *testing.T) {
 	ev := newEnv(t)
 	os.MkdirAll(filepath.Join(ev.rdir, "Serial"), 0o755)
-	names := []string{"a-novy.mkv", "b-novy.mkv", "c-rozstazeny.mkv", "d-novy.mkv", "e-hotovy.mkv"}
+	names := []string{"a-novy.mkv", "b-novy.mkv", "c-rozstazeny.mkv", "d-novy.mkv", "e-complete.mkv"}
 	data := map[string][]byte{}
 	for _, n := range names {
 		data[n] = randFile(t, filepath.Join(ev.rdir, "Serial", n), 3<<20)
 	}
 	writeFile(t, filepath.Join(ev.ldir, "Serial", "c-rozstazeny.mkv"), data["c-rozstazeny.mkv"][:1<<20])
-	writeFile(t, filepath.Join(ev.ldir, "Serial", "e-hotovy.mkv"), data["e-hotovy.mkv"])
+	writeFile(t, filepath.Join(ev.ldir, "Serial", "e-complete.mkv"), data["e-complete.mkv"])
 	var mu sync.Mutex
 	var order []string
 	testOnStart = func(r string) { mu.Lock(); order = append(order, path.Base(r)); mu.Unlock() }
@@ -386,7 +386,7 @@ func TestExistingGoFirst(t *testing.T) {
 	defer mu.Unlock()
 	if len(order) < 2 || !strings.HasPrefix(order[0], "c-") && !strings.HasPrefix(order[0], "e-") ||
 		!strings.HasPrefix(order[1], "c-") && !strings.HasPrefix(order[1], "e-") {
-		t.Fatalf("pořadí startu %v – existující měly jít první", order)
+		t.Fatalf("start order %v – the existing ones should have gone first", order)
 	}
 	for _, n := range names {
 		checkFile(t, filepath.Join(ev.ldir, "Serial", n), data[n])

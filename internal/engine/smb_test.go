@@ -8,12 +8,12 @@ import (
 	"time"
 )
 
-// SMB proti skutečné Sambě: SPOJKA_SMB=host:port, sdílení "data" = SPOJKA_SMB_DIR, uživatel u/heslo.
-// (V gorun kontejneru: apt install samba, viz paměť projektu.) Bez proměnné se přeskočí.
+// SMB against a real Samba: SPOJKA_SMB=host:port, share "data" = SPOJKA_SMB_DIR, user u/password.
+// (In the gorun container: apt install samba.) Skipped without the variable.
 func newSMBEnv(t *testing.T) *protoEnv {
 	a := os.Getenv("SPOJKA_SMB")
 	if a == "" {
-		t.Skip("SPOJKA_SMB není nastaveno")
+		t.Skip("SPOJKA_SMB not set")
 	}
 	ev := newEnv(t)
 	ev.rdir = os.Getenv("SPOJKA_SMB_DIR")
@@ -32,20 +32,20 @@ func TestSMBBrowse(t *testing.T) {
 	e := pe.engine(settings(1, 1))
 	defer e.Close()
 	os.MkdirAll(filepath.Join(pe.rdir, "a", "b"), 0o777)
-	os.WriteFile(filepath.Join(pe.rdir, "a", "x.txt"), []byte("ahoj"), 0o666)
-	for _, d := range []string{"a", "a/b", "a/x.txt"} { // umask: Samba píše jako jiný uživatel
+	os.WriteFile(filepath.Join(pe.rdir, "a", "x.txt"), []byte("data"), 0o666)
+	for _, d := range []string{"a", "a/b", "a/x.txt"} { // umask: Samba writes as a different user
 		os.Chmod(filepath.Join(pe.rdir, d), 0o777)
 	}
 	l, err := e.ListDir(pe.sv.ID, "/")
 	if err != nil || len(l) == 0 {
-		t.Fatalf("sdílení: %+v %v", l, err)
+		t.Fatalf("share: %+v %v", l, err)
 	}
 	l, err = e.ListDir(pe.sv.ID, pe.rp("a"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(l) != 2 || !l[0].IsDir || l[0].Name != "b" || l[1].Name != "x.txt" || l[1].Size != 4 {
-		t.Fatalf("výpis: %+v", l)
+		t.Fatalf("list: %+v", l)
 	}
 	if err := e.Mkdir(pe.sv.ID, pe.rp("a/nova")); err != nil {
 		t.Fatal(err)
@@ -54,24 +54,24 @@ func TestSMBBrowse(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := e.Rename(pe.sv.ID, pe.rp("a/y.txt"), pe.rp("a/b")); err == nil {
-		t.Fatal("přejmenování na existující jméno mělo selhat")
+		t.Fatal("renaming onto an existing name should have failed")
 	}
 	if err := e.Delete(pe.sv.ID, []string{pe.rp("a/b"), pe.rp("a/y.txt")}); err != nil {
 		t.Fatal(err)
 	}
 	l, _ = e.ListDir(pe.sv.ID, pe.rp("a"))
 	if len(l) != 1 || l[0].Name != "nova" {
-		t.Fatalf("po změnách: %+v", l)
+		t.Fatalf("after changes: %+v", l)
 	}
 	if n, ok := e.FreeSpace(pe.sv.ID, pe.rp("a")); !ok || n <= 0 {
-		t.Fatalf("volné místo: %d %v", n, ok)
+		t.Fatalf("free space: %d %v", n, ok)
 	}
 	pw := "spatne"
 	bad := pe.sv
 	bad.ID = ""
 	bad, _ = e.SaveServer(bad, &pw)
 	if _, err := e.ListDir(bad.ID, "/"); err == nil || !IsFatal(err) {
-		t.Fatalf("špatné heslo: %v", err)
+		t.Fatalf("wrong password: %v", err)
 	}
 }
 
@@ -91,14 +91,14 @@ func TestSMBDownloadChaos(t *testing.T) {
 	checkFile(t, filepath.Join(pe.ldir, "film.mkv"), data)
 	v := item(e, 0)
 	if v.Attempts == 0 || v.Verified != "sample" {
-		t.Fatalf("navázání %d, verified %q", v.Attempts, v.Verified)
+		t.Fatalf("reconnects %d, verified %q", v.Attempts, v.Verified)
 	}
-	t.Logf("navázání %d, ze serveru prošlo %d MB (soubor 48 MB)", v.Attempts, pe.px.fromSrv.Load()>>20)
+	t.Logf("reconnects %d, from the server %d MB (file 48 MB)", v.Attempts, pe.px.fromSrv.Load()>>20)
 }
 
 func TestSMBUploadChaos(t *testing.T) {
 	pe := newSMBEnv(t)
-	src := filepath.Join(pe.ldir, "zaloha.bin")
+	src := filepath.Join(pe.ldir, "backup.bin")
 	data := randFile(t, src, 40<<20)
 	e := pe.engine(settings(4, 1))
 	defer e.Close()
@@ -110,8 +110,8 @@ func TestSMBUploadChaos(t *testing.T) {
 	go chaos(pe.px, stop)
 	waitDone(t, e, 120*time.Second)
 	close(stop)
-	checkFile(t, filepath.Join(pe.rdir, "up", "zaloha.bin"), data)
+	checkFile(t, filepath.Join(pe.rdir, "up", "backup.bin"), data)
 	if item(e, 0).Attempts == 0 {
-		t.Fatal("chaos nic nezpůsobil")
+		t.Fatal("chaos did nothing")
 	}
 }

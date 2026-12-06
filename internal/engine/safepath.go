@@ -1,19 +1,18 @@
 package engine
 
 import (
-	"errors"
 	"path/filepath"
 	"strings"
 )
 
-// Jména souborů posílá server (cizí data). Na Windows je "\" oddělovač a ":" disk → jméno typu
-// `..\..\Startup\x.exe` by bez očištění zapsalo mimo cílovou složku.
+// File names come from the server (foreign data). On Windows "\" is a separator and ":" a drive → a name like
+// `..\..\Startup\x.exe` would, without sanitizing, write outside the destination folder.
 
 var winReserved = map[string]bool{"CON": true, "PRN": true, "AUX": true, "NUL": true,
 	"COM1": true, "COM2": true, "COM3": true, "COM4": true, "COM5": true, "COM6": true, "COM7": true, "COM8": true, "COM9": true,
 	"LPT1": true, "LPT2": true, "LPT3": true, "LPT4": true, "LPT5": true, "LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true}
 
-// SafeName očistí jednu část cesty ze serveru na platné a neškodné jméno pro Windows.
+// SafeName turns one path part from the server into a valid, harmless Windows name.
 func SafeName(n string) string {
 	var b strings.Builder
 	for _, r := range n {
@@ -35,8 +34,8 @@ func SafeName(n string) string {
 	return s
 }
 
-// SafeJoin: localDir + relativní cesta ze serveru (oddělená "/"), každá část očištěná,
-// výsledek musí zůstat uvnitř localDir.
+// SafeJoin: localDir + relative path from the server ("/"-separated), every part sanitized;
+// the result must stay inside localDir.
 func SafeJoin(localDir, relSlash string) (string, error) {
 	parts := []string{localDir}
 	for _, c := range strings.Split(relSlash, "/") {
@@ -46,12 +45,12 @@ func SafeJoin(localDir, relSlash string) (string, error) {
 		parts = append(parts, SafeName(c))
 	}
 	if len(parts) == 1 {
-		return "", errors.New("prázdné jméno souboru")
+		return "", Err("empty file name")
 	}
 	p := filepath.Join(parts...)
 	rel, err := filepath.Rel(localDir, p)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return "", errors.New("cesta ze serveru míří mimo cílovou složku – odmítnuto")
+		return "", Err("the path from the server points outside the destination folder – rejected")
 	}
 	return p, nil
 }

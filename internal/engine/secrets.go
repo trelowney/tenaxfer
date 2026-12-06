@@ -2,7 +2,7 @@ package engine
 
 import "sync"
 
-// Secrets = hesla/passphrase. Na Windows Správce pověření (secrets_windows.go), jinde jen v paměti (testy).
+// Secrets = passwords/passphrases. FileSecrets in Spojka-data (filesecrets.go); MemSecrets in memory (tests).
 type Secrets interface {
 	Get(serverID string) (string, error)
 	Set(serverID, secret string) error

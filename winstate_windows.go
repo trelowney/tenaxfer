@@ -32,10 +32,10 @@ type monitorInfo struct {
 	flags   uint32
 }
 
-// Windows callbacky (syscall.NewCallback) se nikdy neuvolňují a proces jich smí mít jen ~2000.
-// Proto vznikají jednou při startu a stav si předávají přes proměnné pod zámkem –
-// dřív se tvořil nový callback při každém volání (každé 2 s + při každé změně průběhu
-// na hlavním panelu) a aplikace po ~25 minutách spadla.
+// Windows callbacks (syscall.NewCallback) are never freed and a process may only have ~2000.
+// So they are created once at startup and pass state via variables under a lock –
+// previously a new callback was created on every call (every 2 s + on every taskbar progress
+// change) and the app crashed after ~25 minutes.
 var (
 	enumMu      sync.Mutex
 	enumPid     = uint32(os.Getpid())
@@ -70,7 +70,7 @@ var (
 	})
 )
 
-// ourWindow: hlavní okno Wails tohoto procesu (třída "wailsWindow").
+// ourWindow: this process's main Wails window (class "wailsWindow").
 func ourWindow() windows.HWND {
 	enumMu.Lock()
 	defer enumMu.Unlock()
@@ -92,8 +92,8 @@ func monitors() (works []rect, primary rect) {
 	return
 }
 
-// restoreWindow: vrátí okno tam, kde bylo (pokud ten monitor existuje), jinak na střed hlavního.
-// Volá se se skrytým oknem (StartHidden), takže uživatel nevidí skok.
+// restoreWindow: puts the window back where it was (if that monitor exists), otherwise centre of the primary.
+// Called with the window hidden (StartHidden), so the user does not see a jump.
 func restoreWindow(dataDir string) {
 	s, ok := loadWinState(dataDir)
 	h := ourWindow()
@@ -108,14 +108,14 @@ func restoreWindow(dataDir string) {
 	const swpNoZOrder, swpNoActivate = 0x0004, 0x0010
 	procSetWindowPos.Call(uintptr(h), 0, uintptr(r.L), uintptr(r.T), uintptr(r.w()), uintptr(r.h()), swpNoZOrder|swpNoActivate)
 	if s.Max {
-		procShowWindow.Call(uintptr(h), 3) // SW_MAXIMIZE – na monitoru, kde okno teď leží
+		procShowWindow.Call(uintptr(h), 3) // SW_MAXIMIZE – on the monitor the window is on now
 	}
 	if !same {
-		engine.Log.Printf("okno: uložený monitor není připojený → hlavní monitor")
+		engine.Log.Printf("window: saved monitor not connected → primary monitor")
 	}
 }
 
-// trackWindow: každé 2 s si poznamená normální pozici/velikost a maximalizaci; mění-li se, uloží.
+// trackWindow: every 2 s notes the normal position/size and maximization; saves when it changes.
 func trackWindow(dataDir string, stop <-chan struct{}) {
 	last, _ := loadWinState(dataDir)
 	t := time.NewTicker(2 * time.Second)
@@ -139,10 +139,10 @@ func currentWinState(prev winState) (winState, bool) {
 		return prev, false
 	}
 	if r, _, _ := procIsIconic.Call(uintptr(h)); r != 0 {
-		return prev, false // minimalizované – nechat poslední známý stav
+		return prev, false // minimized – keep the last known state
 	}
 	if !windows.IsWindowVisible(h) {
-		return prev, false // schované v liště
+		return prev, false // hidden in the tray
 	}
 	s := prev
 	zoomed, _, _ := procIsZoomed.Call(uintptr(h))
@@ -154,7 +154,7 @@ func currentWinState(prev winState) (winState, bool) {
 		}
 		s.Normal = r
 	} else if prev.Normal.w() == 0 {
-		// maximalizované dřív, než jsme viděli normální stav: aspoň monitor, kde je
+		// maximized before we saw the normal state: at least the monitor it is on
 		var r rect
 		procGetWindowRect.Call(uintptr(h), uintptr(unsafe.Pointer(&r)))
 		s.Normal = clampInto(rect{r.L + 100, r.T + 100, r.L + 1300, r.T + 900}, r)

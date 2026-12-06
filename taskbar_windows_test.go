@@ -4,11 +4,11 @@ package main
 
 import "testing"
 
-// COM objekt hlavního panelu (ITaskbarList3) musí jít vytvořit; bez okna se stav jen zahodí.
+// The taskbar COM object (ITaskbarList3) must be creatable; without a window the state is just dropped.
 func TestTaskbarInit(t *testing.T) {
 	ch := newTaskbar()
 	if ch == nil {
-		t.Fatal("ITaskbarList3 nejde vytvořit")
+		t.Fatal("ITaskbarList3 cannot be created")
 	}
 	ch <- tbState{state: tbpfNormal, done: 1, total: 2}
 	close(ch)

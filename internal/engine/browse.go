@@ -11,8 +11,8 @@ import (
 	"time"
 )
 
-// Prohlížeč má vlastní spojení na server (nesdílí se s přenosy, aby ho velké stahování neucpalo).
-// Každá operace má tvrdý limit; spadlé spojení se jednou automaticky naváže a operace zopakuje.
+// The browser has its own connection to the server (not shared with transfers, so a big download does not clog it).
+// Every operation has a hard limit; a dropped connection is reconnected once automatically and the operation repeated.
 
 func (e *Engine) dropBrowse(id string) {
 	e.browseMu.Lock()
@@ -32,7 +32,7 @@ func (e *Engine) browseConn(id string) (*Conn, error) {
 	}
 	srv, ok := e.server(id)
 	if !ok {
-		return nil, errors.New("neznámý server")
+		return nil, Err("unknown server")
 	}
 	tm := e.dialOpts(srv)
 	ctx, cancel := context.WithTimeout(e.ctx, tm.dial+5*time.Second)
@@ -64,14 +64,14 @@ func (e *Engine) browseDo(id string, limit time.Duration, fn func(c *Conn) error
 		}
 		err = callTimeout(c, limit, func() error { return fn(c) })
 		if err != nil && c.Dead() && try == 0 {
-			continue // spojení spadlo – nové a znovu
+			continue // the connection dropped – a new one and again
 		}
 		return err
 	}
 	return nil
 }
 
-// HostKeyPrompt: když Connect vrátí neznámý server, UI zobrazí otisk a zavolá AcceptHost.
+// HostKeyPrompt: when Connect returns an unknown server, the UI shows the fingerprint and calls AcceptHost.
 type HostKeyPrompt struct {
 	Host        string `json:"host"`
 	Fingerprint string `json:"fingerprint"`
@@ -93,7 +93,7 @@ func (e *Engine) AcceptHost(id, fingerprint string) error {
 	delete(e.unknown, id)
 	e.browseMu.Unlock()
 	if uh == nil || uh.Fingerprint != fingerprint {
-		return errors.New("otisk se mezitím změnil – připoj se znovu")
+		return Err("the fingerprint changed meanwhile – connect again")
 	}
 	if uh.Cert {
 		return e.hk.addCert(uh.Host, uh.Fingerprint)
@@ -107,7 +107,7 @@ func entry(dir string, fi os.FileInfo) Entry {
 		IsDir: fi.IsDir(), IsLink: m&os.ModeSymlink != 0, Mode: m.String(), Perm: uint32(m.Perm())}
 }
 
-// Caps: co umí typ serveru (UI podle toho skrývá třeba „Práva…“).
+// Caps: what the server type supports (the UI hides e.g. "Permissions…" accordingly).
 func (e *Engine) Caps(id string) Caps {
 	srv, _ := e.server(id)
 	return protoCaps(srv.Proto)
@@ -123,7 +123,7 @@ func (e *Engine) Home(id string) (string, error) {
 	return wd, err
 }
 
-// ListDir: složky první, pak podle jména. Symlinky na složky se chovají jako složky.
+// ListDir: folders first, then by name. Symlinks to folders behave like folders.
 func (e *Engine) ListDir(id, dir string) ([]Entry, error) {
 	var out []Entry
 	err := e.browseDo(id, 60*time.Second, func(c *Conn) error {
@@ -155,8 +155,8 @@ func (e *Engine) ListDir(id, dir string) ([]Entry, error) {
 	return out, err
 }
 
-// FreeSpace: volné místo na serveru pro složku dir (rozšíření statvfs@openssh.com).
-// ok=false, když ho server nepodporuje – UI pak nic neukáže.
+// FreeSpace: free space on the server for folder dir (statvfs@openssh.com extension).
+// ok=false when the server does not support it – the UI then shows nothing.
 func (e *Engine) FreeSpace(id, dir string) (free int64, ok bool) {
 	err := e.browseDo(id, 10*time.Second, func(c *Conn) error {
 		var err error
@@ -166,7 +166,7 @@ func (e *Engine) FreeSpace(id, dir string) (free int64, ok bool) {
 	return free, err == nil
 }
 
-// LocalFree: volné místo na disku se složkou dir.
+// LocalFree: free space on the disk holding folder dir.
 func LocalFree(dir string) (int64, bool) { return diskFree(dir) }
 
 func (e *Engine) Mkdir(id, p string) error {
@@ -176,7 +176,7 @@ func (e *Engine) Mkdir(id, p string) error {
 func (e *Engine) Rename(id, from, to string) error {
 	return e.browseDo(id, 20*time.Second, func(c *Conn) error {
 		if _, err := c.FS.Lstat(to); err == nil {
-			return fmt.Errorf("%s už existuje", path.Base(to))
+			return Errf("%s already exists", path.Base(to))
 		}
 		return c.FS.Rename(from, to)
 	})
@@ -193,12 +193,12 @@ func (e *Engine) Chmod(id string, paths []string, perm uint32) error {
 	})
 }
 
-// Delete smaže soubory i složky (rekurzivně).
+// Delete deletes files and folders (recursively).
 func (e *Engine) Delete(id string, paths []string) error {
 	return e.browseDo(id, 10*time.Minute, func(c *Conn) error {
 		for _, p := range paths {
 			if p == "/" || p == "" || p == "." {
-				return errors.New("tohle smazat nejde")
+				return Err("this cannot be deleted")
 			}
 			fi, err := c.FS.Lstat(p)
 			if err != nil {

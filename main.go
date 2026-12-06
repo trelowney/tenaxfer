@@ -26,13 +26,13 @@ func main() {
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
-		StartHidden:   true, // ukáže se až po vrácení na uloženou pozici (OnDomReady)
+		StartHidden:   true, // shown only after moving to the saved position (OnDomReady)
 		OnStartup:     app.startup,
 		OnDomReady:    app.domReady,
 		OnBeforeClose: app.beforeClose,
 		OnShutdown:    app.shutdown,
 		Bind:          []interface{}{app},
-		// dvě instance by si přepisovaly frontu → druhé spuštění jen ukáže okno první
+		// two instances would overwrite each other's queue → a second start just shows the first window
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId:               "cz.spojka.sftp.7f3c9a",
 			OnSecondInstanceLaunch: app.secondInstance,

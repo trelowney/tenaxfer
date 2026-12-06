@@ -1,29 +1,28 @@
 package engine
 
 import (
-	"fmt"
 	"net"
 	"syscall"
 )
 
-// NetIface = síťové rozhraní pro výběr v UI.
+// NetIface = a network interface for selection in the UI.
 type NetIface struct {
-	Name  string   `json:"name"`  // jméno ve Windows ("Ethernet 3") – podle něj se ukládá
-	Desc  string   `json:"desc"`  // popis adaptéru ("Apple Mobile Device Ethernet")
-	Addrs []string `json:"addrs"` // aktuální IPv4
+	Name  string   `json:"name"`  // Windows name ("Ethernet 3") – stored by this
+	Desc  string   `json:"desc"`  // adapter description ("Apple Mobile Device Ethernet")
+	Addrs []string `json:"addrs"` // current IPv4
 	Up    bool     `json:"up"`
 }
 
-// ifaceDialer: když je zvolené rozhraní, spojení se naváže na jeho IPv4 (zjišťuje se při KAŽDÉM
-// připojení – hotspot po návratu může mít jinou IP) a na Windows navíc IP_UNICAST_IF,
-// aby Windows poslalo pakety opravdu tudy, ne podle výchozí trasy.
+// ifaceDialer: with an interface chosen, connections bind to its IPv4 (resolved on EVERY
+// connect – a hotspot may have a different IP after coming back) and on Windows also IP_UNICAST_IF,
+// so Windows really sends the packets that way, not along the default route.
 func ifaceDialer(name, desc string, d *net.Dialer) (network string, err error) {
 	if name == "" {
 		return "tcp", nil
 	}
 	ifc, err := net.InterfaceByName(name)
 	if err != nil && desc != "" {
-		// Windows mohlo adaptér po novém připojení přejmenovat ("Ethernet 3" → "Ethernet 4") – hledat podle popisu
+		// Windows may have renamed the adapter after reconnecting ("Ethernet 3" → "Ethernet 4") – look it up by description
 		for _, n := range listIfaces() {
 			if n.Desc == desc {
 				ifc, err = net.InterfaceByName(n.Name)
@@ -32,10 +31,10 @@ func ifaceDialer(name, desc string, d *net.Dialer) (network string, err error) {
 		}
 	}
 	if err != nil {
-		return "", fmt.Errorf("síťové rozhraní „%s“ nenalezeno (odpojené?)", name)
+		return "", Errf("network interface “%s” not found (disconnected?)", name)
 	}
 	if ifc.Flags&net.FlagUp == 0 {
-		return "", fmt.Errorf("síťové rozhraní „%s“ není připojené", name)
+		return "", Errf("network interface “%s” is not connected", name)
 	}
 	addrs, _ := ifc.Addrs()
 	var ip net.IP
@@ -46,7 +45,7 @@ func ifaceDialer(name, desc string, d *net.Dialer) (network string, err error) {
 		}
 	}
 	if ip == nil {
-		return "", fmt.Errorf("síťové rozhraní „%s“ zatím nemá IP adresu", name)
+		return "", Errf("network interface “%s” has no IP address yet", name)
 	}
 	d.LocalAddr = &net.TCPAddr{IP: ip}
 	idx := ifc.Index
@@ -61,7 +60,7 @@ func ifaceDialer(name, desc string, d *net.Dialer) (network string, err error) {
 }
 
 func (e *Engine) ifaceFor(s Server) (string, string) {
-	if s.Interface == "-" { // výslovně "automaticky" i když je globálně něco zvolené
+	if s.Interface == "-" { // explicitly "automatic" even when something is chosen globally
 		return "", ""
 	}
 	if s.Interface != "" {
@@ -71,7 +70,7 @@ func (e *Engine) ifaceFor(s Server) (string, string) {
 	return st.Interface, st.InterfaceDesc
 }
 
-var testDescs map[string]string // testy: podvržené popisy adaptérů
+var testDescs map[string]string // tests: faked adapter descriptions
 
 func listIfaces() []NetIface {
 	l := ListInterfaces()

@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -26,7 +25,7 @@ func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) 
 
 type localHashes struct{ sha, md5 string }
 
-// hashLocal: SHA-256 i MD5 jedním čtením (MD5 jen pro servery, které SHA-256 neumí).
+// hashLocal: SHA-256 and MD5 in one read (MD5 only for servers without SHA-256).
 func hashLocal(ctx context.Context, p string) (localHashes, error) {
 	f, err := os.Open(p)
 	if err != nil {
@@ -52,12 +51,12 @@ func hashLocal(ctx context.Context, p string) (localHashes, error) {
 	return localHashes{hex.EncodeToString(hs.Sum(nil)), hex.EncodeToString(hm.Sum(nil))}, nil
 }
 
-// Příkazy pro hash na serveru, v pořadí. Linux: sha256sum; macOS/BSD: shasum / sha256;
-// cokoli s OpenSSL; nakonec MD5. Server bez shellu (jen SFTP) → vzorky dat.
+// Commands for hashing on the server, in order. Linux: sha256sum; macOS/BSD: shasum / sha256;
+// anything with OpenSSL; MD5 last. A server without a shell (SFTP only) → data samples.
 type hashCmd struct {
 	kind string   // "sha256" | "md5"
-	cmd  []string // cesta se přidá jako poslední argument
-	last bool     // hash je na konci výstupu (openssl: "SHA2-256(cesta)= hash")
+	cmd  []string // the path is appended as the last argument
+	last bool     // the hash is at the end of the output (openssl: "SHA2-256(path)= hash")
 }
 
 var hashCmds = []hashCmd{
@@ -84,12 +83,12 @@ func parseHash(out string, kind string, last bool) string {
 	return strings.ToLower(m[0])
 }
 
-// remoteHash: zkusí příkazy (nejdřív ten, který na tomhle serveru fungoval minule).
-// Vrací ("", "", nil), když server hash neumí vůbec.
+// remoteHash: tries the commands (first the one that worked on this server last time).
+// Returns ("", "", nil) when the server cannot hash at all.
 //
-// Na jednom serveru běží vždy nejvýš JEDEN hash (hashSlot): čtení celého souboru zatíží disk
-// serveru a víc souběžných hashů (každý dokončený soubor, opakování po výpadku…) by ho
-// zahltilo. Proces na serveru po zavření spojení skončí (execWrapper v Conn.Exec).
+// At most ONE hash runs on a server at a time (hashSlot): reading the whole file loads the
+// server disk and several concurrent hashes (every finished file, retries after outages…) would
+// swamp it. The process on the server ends when the connection closes (execWrapper in Conn.Exec).
 func (e *Engine) remoteHash(ctx context.Context, it *Item, srv Server, p string) (kind, sum string, err error) {
 	release, err := e.hashSlot(ctx, srv.ID)
 	if err != nil {
@@ -108,11 +107,11 @@ func (e *Engine) remoteHash(ctx context.Context, it *Item, srv Server, p string)
 			order = append(order, i)
 		}
 	}
-	// štědrý limit (10 min + 2 MB/s; 200 GB ≈ 28 h): skutečný výpadek pozná keepalive; po limitu se spojení
-	// zavře a hash na serveru tím skončí – nevzniká další souběžný
+	// generous limit (10 min + 2 MB/s; 200 GB ≈ 28 h): a real outage is caught by keepalive; after the limit the
+	// connection closes and the hash on the server ends with it – no second concurrent one appears
 	limit := 10*time.Minute + time.Duration(it.Size/(2<<20))*time.Second
 	if !protoCaps(srv.Proto).ServerExec {
-		// FTP (HASH), S3 (ETag/checksum): hash dává server sám, nebo nic → vzorky
+		// FTP (HASH), S3 (ETag/checksum): the server provides the hash itself, or nothing → samples
 		err := e.withConnX(ctx, srv, limit, true, func(c *Conn) error {
 			h, ok := c.FS.(serverHasher)
 			if !ok {
@@ -134,16 +133,16 @@ func (e *Engine) remoteHash(ctx context.Context, it *Item, srv Server, p string)
 		hc := hashCmds[i]
 		var out string
 		var xerr error
-		err := e.withConnX(ctx, srv, limit, true, func(c *Conn) error { // vlastní spojení – nečeká na přenosy
-			// na serveru tvrdý limit o chlup delší než náš – i bez spojení skončí sám
+		err := e.withConnX(ctx, srv, limit, true, func(c *Conn) error { // own connection – does not wait for transfers
+			// a hard limit on the server slightly longer than ours – it ends by itself even without the connection
 			out, xerr = c.Exec(limit+time.Minute, append(append([]string{}, hc.cmd...), p)...)
-			// chyba příkazu ≠ „server ho neumí“, dokud se neověří, že spojení žije –
-			// jinak by výpadek během výpočtu potichu shodil kontrolu ze SHA-256 na vzorky
+			// a command error ≠ "the server cannot do it" until we know the connection is alive –
+			// otherwise an outage during the computation would silently downgrade verification from SHA-256 to samples
 			if xerr != nil && !c.Alive(c.tm.keepWait) {
 				c.Close()
 			}
 			if c.Dead() {
-				return fmt.Errorf("spojení přerušeno při kontrole: %w", xerr)
+				return Errf("connection interrupted during verification: %w", xerr)
 			}
 			return nil
 		})
@@ -160,13 +159,13 @@ func (e *Engine) remoteHash(ctx context.Context, it *Item, srv Server, p string)
 	return "", "", nil
 }
 
-// serverHasher: protokol, kde hash souboru spočítá/zná server (FTP HASH, S3 ETag).
-// kind "sha256" | "md5"; ErrUnsupported = neumí.
+// serverHasher: a protocol where the server computes/knows the file hash (FTP HASH, S3 ETag).
+// kind "sha256" | "md5"; ErrUnsupported = cannot.
 type serverHasher interface {
 	Hash(p string) (kind, sum string, err error)
 }
 
-// hashSlot: semafor 1 hash na server; čeká, dokud předchozí neskončí (nebo do zrušení ctx).
+// hashSlot: semaphore of 1 hash per server; waits until the previous one ends (or ctx is cancelled).
 func (e *Engine) hashSlot(ctx context.Context, id string) (func(), error) {
 	e.mu.Lock()
 	ch := e.hashSem[id]
@@ -180,7 +179,7 @@ func (e *Engine) hashSlot(ctx context.Context, id string) (func(), error) {
 		return func() { <-ch }, nil
 	default:
 	}
-	e.markHashWait(ctx, true) // v UI „čeká na kontrolu“, ne falešné „kontroluji“
+	e.markHashWait(ctx, true) // the UI shows "waiting for verification", not a false "verifying"
 	defer e.markHashWait(ctx, false)
 	select {
 	case ch <- struct{}{}:
@@ -201,8 +200,8 @@ func (e *Engine) markHashWait(ctx context.Context, on bool) {
 	}
 }
 
-// verify: porovná přenesený soubor se zdrojem. Výsledek "ok" (SHA-256), "md5", "sample" (server
-// hash neumí → porovnány vzorky dat), nesoulad → 1× znovu od nuly, pak chyba.
+// verify: compares the transferred file with the source. Result "ok" (SHA-256), "md5", "sample" (the server
+// cannot hash → data samples compared); mismatch → once more from zero, then an error.
 func (e *Engine) verify(ctx context.Context, it *Item, srv Server) (string, error) {
 	localPath, remotePath := it.TempLocal(), it.Remote
 	if it.Dir == Upload {
@@ -220,7 +219,7 @@ func (e *Engine) verify(ctx context.Context, it *Item, srv Server) (string, erro
 		return "", err
 	}
 	if l.err != nil {
-		return "", fatal(fmt.Errorf("hash lokálního souboru: %w", l.err))
+		return "", fatal(Errf("hash of the local file: %w", l.err))
 	}
 	e.mu.Lock()
 	it.Hash = l.h.sha
@@ -232,8 +231,8 @@ func (e *Engine) verify(ctx context.Context, it *Item, srv Server) (string, erro
 	case "md5":
 		local, label = l.h.md5, "md5"
 	default:
-		// server hash neumí → aspoň velikost + vzorky dat (začátek, střed, konec)
-		release, err := e.hashSlot(ctx, srv.ID) // i vzorky jen jedna kontrola na server, vlastním spojením
+		// the server cannot hash → at least size + data samples (start, middle, end)
+		release, err := e.hashSlot(ctx, srv.ID) // samples too: one verification per server, on its own connection
 		if err != nil {
 			return "", err
 		}
@@ -246,39 +245,39 @@ func (e *Engine) verify(ctx context.Context, it *Item, srv Server) (string, erro
 			ok = false
 		}
 		if ok {
-			logf("%s: server neumí hash – velikost a vzorky dat sedí", it.Remote)
+			logf("%s: server cannot hash – size and data samples match", it.Remote)
 			return "sample", nil
 		}
-		local, remote, label = "vzorky", "jiné", "sample"
+		local, remote, label = "samples", "different", "sample"
 	}
 	if local == remote {
-		logf("%s: %s sedí (%s…)", it.Remote, strings.ToUpper(map[string]string{"ok": "sha-256", "md5": "md5"}[label]), local[:16])
+		logf("%s: %s matches (%s…)", it.Remote, strings.ToUpper(map[string]string{"ok": "sha-256", "md5": "md5"}[label]), local[:16])
 		return label, nil
 	}
-	logf("%s: kontrola NESEDÍ (%s) – lokálně %s, server %s", it.Remote, label, local, remote)
+	logf("%s: verification MISMATCH (%s) – local %s, server %s", it.Remote, label, local, remote)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	// převzatý soubor uživatele nesedí → podle nastavení ho nechat (vrátit pod původní jméno)
+	// the user's adopted file does not match → per settings keep it (restore under the original name)
 	if mode := e.settings.Mismatch; it.Dir == Download && it.Adopted > 0 && mode != "overwrite" {
-		why := "soubor v počítači se liší od serveru (" + label + ")"
+		why := T("the file on this PC differs from the server") + " (" + label + ")"
 		if !e.restoreOriginalLocked(it) {
-			return "", fatal(fmt.Errorf("%s a nejde vrátit pod původní jméno – leží jako %s", why, filepath.Base(it.TempLocal())))
+			return "", fatal(Errf("%s and cannot be restored under its original name – it is left as %s", why, filepath.Base(it.TempLocal())))
 		}
 		it.Existing, it.Adopted, it.Segments = false, 0, nil
 		e.dirty = true
 		if mode == "keep" {
-			return "", fatal(fmt.Errorf("%s – nechávám ho, jak je (Nastavení → Přenosy; nebo „Přenést znovu“)", why))
+			return "", fatal(Errf("%s – leaving it as it is (Settings → Transfers; or “Transfer again”)", why))
 		}
 		it.Local = e.freeLocalLocked(it)
-		it.Note = fmt.Sprintf("%s – původní nechávám, stahuji jako %s", why, filepath.Base(it.Local))
+		it.Note = Tf("%s – keeping the original, downloading as %s", why, filepath.Base(it.Local))
 		return "", errRestart
 	}
 	if it.Restarts < 1 {
 		it.Restarts++
-		it.Note = "kontrola nesouhlasila – přenáším znovu od začátku"
+		it.Note = T("verification failed – transferring again from the start")
 		it.Segments = nil
 		it.Existing, it.Adopted = false, 0
 		return "", errRestart
 	}
-	return "", fatal(fmt.Errorf("kontrola nesouhlasí ani po novém přenosu (%s)", label))
+	return "", fatal(Errf("verification fails even after a new transfer (%s)", label))
 }

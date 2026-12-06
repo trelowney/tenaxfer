@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"os"
 	"strconv"
@@ -17,18 +16,18 @@ import (
 	"golang.org/x/crypto/ssh/knownhosts"
 )
 
-// Výpadek mobilního hotspotu se typicky NEprojeví zavřením TCP – pakety prostě přestanou chodit.
-// Proto: SSH keepalive každých keepEvery, bez odpovědi (a bez jediného bajtu) do keepWait => spojení se zavře
-// natvrdo, čímž se odblokují všechna rozjetá sftp volání (vrátí chybu) a segment se naváže znovu.
+// A mobile hotspot outage typically does NOT show up as a closed TCP connection – packets just stop.
+// Hence: SSH keepalive every keepEvery; no reply (and not a single byte) within keepWait => the connection is
+// closed hard, which unblocks every running sftp call (they return an error) and the segment resumes.
 type timeouts struct {
 	keepEvery, keepWait, dial time.Duration
-	iface, ifaceDesc          string // síťové rozhraní ("" = podle Windows) + popis adaptéru
-	primary                   bool   // jde o hlavní rozhraní z nastavení (sleduje se kvůli záloze)
+	iface, ifaceDesc          string // network interface ("" = as Windows decides) + adapter description
+	primary                   bool   // this is the main interface from settings (watched for the fallback)
 	usage                     func(iface string) *ifCounter
-	result                    func(err error) // výsledek připojení přes hlavní rozhraní
+	result                    func(err error) // result of connecting via the main interface
 }
 
-// Přepisy pro testy (0 = z nastavení).
+// Overrides for tests (0 = from settings).
 var (
 	KeepaliveEvery   time.Duration
 	KeepaliveTimeout time.Duration
@@ -50,24 +49,24 @@ func timeoutsFrom(s Settings) timeouts {
 	return t
 }
 
-// traffic: bajty na socketech jednoho spojení (u FTP i datová spojení) – podle toho se pozná,
-// jestli data opravdu tečou.
+// traffic: bytes on the sockets of one connection (for FTP the data connections too) – shows
+// whether data is really flowing.
 type traffic struct {
 	rx, tx atomic.Int64
-	lastRx atomic.Int64 // unix nano posledního přijatého bajtu
+	lastRx atomic.Int64 // unix nano of the last received byte
 }
 
-// countConn počítá bajty na socketu (oba směry).
+// countConn counts bytes on a socket (both directions).
 type countConn struct {
 	net.Conn
 	t    *traffic
-	sink *ifCounter // počítadlo dat rozhraní (tarif)
+	sink *ifCounter // interface data counter (mobile plan)
 	k    *sockets
 }
 
 func (c *countConn) Close() error {
 	if c.k != nil {
-		c.k.drop(c) // zavřená datová spojení netřeba držet
+		c.k.drop(c) // closed data connections need not be kept
 	}
 	return c.Conn.Close()
 }
@@ -93,8 +92,8 @@ func (c *countConn) Write(b []byte) (int, error) {
 	return n, err
 }
 
-// sockets: všechny TCP spojení jednoho Conn (SFTP jedno, FTP řídicí + datová, HTTP víc).
-// Zavřou se najednou – tím se odblokuje vše, co na nich visí.
+// sockets: all TCP connections of one Conn (SFTP one, FTP control + data, HTTP several).
+// They close together – which unblocks everything waiting on them.
 type sockets struct {
 	tm     timeouts
 	tr     *traffic
@@ -103,8 +102,8 @@ type sockets struct {
 	closed bool
 }
 
-// dial: TCP přes zvolené rozhraní, jméno se překládá při každém volání. main = hlavní
-// (řídicí) spojení – jen jeho chyba se počítá jako výpadek rozhraní.
+// dial: TCP over the chosen interface, the name is resolved on every call. main = the main
+// (control) connection – only its failure counts as an interface outage.
 func (k *sockets) dial(ctx context.Context, label, address string, main bool) (net.Conn, error) {
 	d := net.Dialer{Timeout: k.tm.dial, KeepAlive: 10 * time.Second}
 	report := func(err error) {
@@ -114,14 +113,14 @@ func (k *sockets) dial(ctx context.Context, label, address string, main bool) (n
 	}
 	network, err := ifaceDialer(k.tm.iface, k.tm.ifaceDesc, &d)
 	if err != nil {
-		logf("připojení k %s: %v", label, err)
+		logf("connecting to %s: %v", label, err)
 		report(err)
-		return nil, err // rozhraní je dole = výpadek, zkouší se dál (ne fatální)
+		return nil, err // the interface is down = outage, keep trying (not fatal)
 	}
 	nc, err := d.DialContext(ctx, network, address)
 	if err != nil {
 		if ctx.Err() == nil {
-			logf("připojení k %s selhalo: %v", label, err)
+			logf("connecting to %s failed: %v", label, err)
 			report(err)
 		}
 		return nil, err
@@ -166,15 +165,15 @@ func (k *sockets) closeAll() {
 
 type Conn struct {
 	ServerID string
-	label    string // user@host (přes rozhraní) – pro log
+	label    string // user@host (via interface) – for the log
 	tr       *traffic
 	socks    *sockets
-	ssh      *ssh.Client // jen SFTP (příkazy na serveru, keepalive)
+	ssh      *ssh.Client // SFTP only (commands on the server, keepalive)
 	FS       RemoteFS
-	ping     func() error // keepalive podle protokolu; nil = jen hlídač toku dat
+	ping     func() error // per-protocol keepalive; nil = data-flow watchdog only
 	dead     atomic.Bool
 	done     chan struct{}
-	waiting  atomic.Int32 // >0 = segment čeká na omezovač rychlosti (ticho je záměrné, ne výpadek)
+	waiting  atomic.Int32 // >0 = a segment waits for the speed limiter (silence is intended, not an outage)
 	tm       timeouts
 	once     sync.Once
 	lastUse  time.Time
@@ -184,7 +183,7 @@ func (c *Conn) Close() {
 	c.once.Do(func() {
 		c.dead.Store(true)
 		close(c.done)
-		c.socks.closeAll() // natvrdo: odblokuje vše, co visí na socketu
+		c.socks.closeAll() // hard: unblocks everything waiting on the socket
 		if c.FS != nil {
 			c.FS.Close()
 		}
@@ -196,14 +195,14 @@ func (c *Conn) Close() {
 
 func (c *Conn) Dead() bool { return c.dead.Load() }
 
-// Exec spustí příkaz na serveru (pro sha256sum). Vrací stdout.
+// Exec runs a command on the server (for sha256sum). Returns stdout.
 //
-// Příkaz běží přes execWrapper: bez pty server proces po zavření spojení NEZABIJE (sha256sum
-// by dál četl celý soubor) – proto drží stdin otevřený a wrapper proces ukončí, jakmile stdin
-// skončí (spojení zavřené, timeout, Stop, pád aplikace). Navíc před startem ukončí osiřelý
-// stejný příkaz (např. z dřívější verze), jednou za 15 s pípne na stderr, aby se mrtvé TCP
-// spojení na serveru vůbec poznalo, a po maxRun příkaz ukončí sám – i kdyby se o výpadku
-// spojení nikdy nedozvěděl. Proces tak na serveru NIKDY nezůstane viset.
+// The command runs via execWrapper: without a pty the server does NOT kill the process when the connection
+// closes (sha256sum would keep reading the whole file) – so stdin is kept open and the wrapper ends the
+// process as soon as stdin ends (connection closed, timeout, Stop, app crash). Before starting it also kills
+// an orphaned identical command (e.g. from an older version), writes to stderr every 15 s so that a dead TCP
+// connection is noticed on the server at all, and ends the command itself after maxRun – even if it never
+// learns about the outage. So the process NEVER stays hanging on the server.
 func (c *Conn) Exec(maxRun time.Duration, args ...string) (string, error) {
 	if c.ssh == nil {
 		return "", ErrUnsupported
@@ -213,7 +212,7 @@ func (c *Conn) Exec(maxRun time.Duration, args ...string) (string, error) {
 		return "", err
 	}
 	defer s.Close()
-	stdin, err := s.StdinPipe() // nic nepíšeme; EOF až po výsledku (nil Stdin by poslal EOF hned)
+	stdin, err := s.StdinPipe() // we write nothing; EOF only after the result (a nil Stdin would send EOF immediately)
 	if err != nil {
 		return "", err
 	}
@@ -222,9 +221,9 @@ func (c *Conn) Exec(maxRun time.Duration, args ...string) (string, error) {
 	return string(out), err
 }
 
-// execWrapper: POSIX sh, bez apostrofů a zpětných lomítek (bezpečně v '…' i pro jiné shelly).
-// $1 = nejdelší doba běhu v s, $2 = příkaz jako text (pro nalezení osiřelých kopií v ps),
-// zbytek = příkaz.
+// execWrapper: POSIX sh, without apostrophes and backslashes (safe inside '…' for other shells too).
+// $1 = maximum run time in s, $2 = the command as text (to find orphaned copies in ps),
+// the rest = the command.
 const execWrapper = `t=$1; w=$2; shift 2
 ps -wweo pid=,args= 2>/dev/null | while read -r q a; do [ "$a" = "$w" ] && kill "$q" 2>/dev/null; done
 exec 3<&0
@@ -247,7 +246,7 @@ func execCommand(maxRun time.Duration, args []string) string {
 	return "sh -c " + shQuote(execWrapper) + " spojka " + strconv.Itoa(max(1, int(maxRun/time.Second))) + " " + shQuote(strings.Join(args, " ")) + " " + strings.Join(q, " ")
 }
 
-// Alive: odpoví server hned teď? (rozliší „příkaz na serveru selhal“ od „spadlo spojení“)
+// Alive: does the server answer right now? (tells "command failed on the server" from "connection dropped")
 func (c *Conn) Alive(wait time.Duration) bool {
 	if c.Dead() {
 		return false
@@ -283,9 +282,9 @@ func (c *Conn) keepalive() {
 				return
 			}
 		case <-time.After(c.tm.keepWait):
-			logf("spojení %s: keepalive bez odpovědi %v – čekám, jestli tečou data", c.label, c.tm.keepWait)
-			// odpověď nepřišla; mrtvé je to jen když zároveň nepřišel ŽÁDNÝ bajt
-			// (na ucpané pomalé lince může odpověď čekat za daty)
+			logf("connection %s: keepalive unanswered for %v – checking whether data flows", c.label, c.tm.keepWait)
+			// no reply; it is only dead if NO byte arrived either
+			// (on a congested slow link the reply may queue behind the data)
 			for time.Since(time.Unix(0, c.tr.lastRx.Load())) < c.tm.keepWait {
 				select {
 				case err := <-res:
@@ -299,7 +298,7 @@ func (c *Conn) keepalive() {
 				case <-time.After(time.Second):
 				}
 			}
-			logf("spojení %s: mrtvé (keepalive ani data) – zavírám", c.label)
+			logf("connection %s: dead (no keepalive, no data) – closing", c.label)
 			c.Close()
 			return
 		case <-c.done:
@@ -309,12 +308,12 @@ func (c *Conn) keepalive() {
 	}
 }
 
-// Traffic = bajty přijaté + odeslané na socketu.
+// Traffic = bytes received + sent on the socket.
 func (c *Conn) Traffic() int64 { return c.tr.rx.Load() + c.tr.tx.Load() }
 
-// --- chyby ---
+// --- errors ---
 
-// FatalError = nemá smysl zkoušet znovu (špatné heslo, práva, chybí soubor, změněný klíč serveru).
+// FatalError = retrying makes no sense (wrong password, permissions, missing file, changed server key).
 type FatalError struct{ Err error }
 
 func (e *FatalError) Error() string { return e.Err.Error() }
@@ -349,19 +348,19 @@ func IsFatal(err error) bool {
 	return false
 }
 
-// UnknownHostError = server ještě nemáme v known_hosts → UI se zeptá a uloží otisk.
+// UnknownHostError = the server is not in known_hosts yet → the UI asks and saves the fingerprint.
 type UnknownHostError struct {
 	Host        string
 	Fingerprint string
 	Key         ssh.PublicKey
-	Cert        bool // TLS certifikát (FTPS, WebDAV, S3), ne SSH klíč
+	Cert        bool // TLS certificate (FTPS, WebDAV, S3), not an SSH key
 }
 
 func (e *UnknownHostError) Error() string {
 	if e.Cert {
-		return fmt.Sprintf("neověřený certifikát serveru %s (otisk %s)", e.Host, e.Fingerprint)
+		return Tf("unverified server certificate %s (fingerprint %s)", e.Host, e.Fingerprint)
 	}
-	return fmt.Sprintf("neznámý server %s (otisk %s)", e.Host, e.Fingerprint)
+	return Tf("unknown server %s (fingerprint %s)", e.Host, e.Fingerprint)
 }
 
 // --- hostkey ---
@@ -388,7 +387,7 @@ func (h *hostKeys) callback() ssh.HostKeyCallback {
 			if len(ke.Want) == 0 {
 				return &UnknownHostError{Host: hostname, Fingerprint: ssh.FingerprintSHA256(key), Key: key}
 			}
-			return fatal(fmt.Errorf("POZOR: klíč serveru %s se změnil (%s) – může jít o podvržený server, spojení odmítnuto", hostname, ssh.FingerprintSHA256(key)))
+			return fatal(Errf("WARNING: the key of server %s has changed (%s) – it may be an impostor server, connection refused", hostname, ssh.FingerprintSHA256(key)))
 		}
 		return err
 	}
@@ -419,27 +418,27 @@ func addr(s Server) string {
 func authMethods(s Server, sec Secrets) ([]ssh.AuthMethod, error) {
 	secret, err := sec.Get(s.ID)
 	if errors.Is(err, ErrLocked) {
-		return nil, err // ne fatální: přenos počká, až uživatel zadá hlavní heslo
+		return nil, err // not fatal: the transfer waits until the user enters the master password
 	}
 	switch s.Auth {
 	case "key":
 		b, err := os.ReadFile(s.KeyPath)
 		if err != nil {
-			return nil, fatal(fmt.Errorf("nelze načíst klíč: %w", err))
+			return nil, fatal(Errf("cannot load the key: %w", err))
 		}
 		signer, err := ssh.ParsePrivateKey(b)
 		var pm *ssh.PassphraseMissingError
 		if errors.As(err, &pm) {
 			if secret == "" {
-				return nil, fatal(errors.New("klíč je chráněný heslem – vyplň passphrase u serveru"))
+				return nil, fatal(Err("the key is passphrase-protected – fill in the passphrase for the server"))
 			}
 			signer, err = ssh.ParsePrivateKeyWithPassphrase(b, []byte(secret))
 		}
 		if err != nil {
 			if strings.Contains(err.Error(), "PuTTY") || strings.HasPrefix(string(b), "PuTTY-User-Key-File") {
-				return nil, fatal(errors.New("klíč je ve formátu PuTTY (.ppk) – převeď ho v PuTTYgen na OpenSSH (Conversions → Export OpenSSH key)"))
+				return nil, fatal(Err("the key is in PuTTY format (.ppk) – convert it to OpenSSH in PuTTYgen (Conversions → Export OpenSSH key)"))
 			}
-			return nil, fatal(fmt.Errorf("klíč nejde přečíst: %w", err))
+			return nil, fatal(Errf("the key cannot be read: %w", err))
 		}
 		return []ssh.AuthMethod{ssh.PublicKeys(signer)}, nil
 	default:
@@ -490,7 +489,7 @@ func dialSFTP(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeo
 	if err != nil {
 		return nil, err
 	}
-	// handshake s tvrdým limitem (na mrtvé síti by jinak visel)
+	// handshake with a hard limit (on a dead network it would hang otherwise)
 	raw.SetDeadline(time.Now().Add(tm.dial))
 	stop := context.AfterFunc(ctx, func() { raw.Close() })
 	sc, chans, reqs, err := ssh.NewClientConn(raw, addr(s), cfg)
@@ -508,7 +507,7 @@ func dialSFTP(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeo
 			return nil, uh
 		}
 		if strings.Contains(err.Error(), "unable to authenticate") {
-			return nil, fatal(errors.New("přihlášení odmítnuto – špatné jméno, heslo nebo klíč"))
+			return nil, fatal(Err("login rejected – wrong user name, password or key"))
 		}
 		return nil, err
 	}
@@ -525,8 +524,8 @@ func dialSFTP(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeo
 		return nil, err
 	}
 	ifn := ifaceOfLocal(raw.LocalAddr())
-	logf("připojeno %s@%s přes %s (%s)", s.User, addr(s), ifn, raw.LocalAddr())
-	c := newConn(s, s.User+"@"+s.Host+" přes "+ifn, tm, k)
+	logf("connected %s@%s via %s (%s)", s.User, addr(s), ifn, raw.LocalAddr())
+	c := newConn(s, s.User+"@"+s.Host+" via "+ifn, tm, k)
 	c.ssh, c.FS = cl, sftpFS{sf}
 	c.ping = func() error {
 		_, _, err := cl.SendRequest("keepalive@openssh.com", true, nil)
@@ -538,8 +537,8 @@ func dialSFTP(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeo
 
 // --- pool ---
 
-// pool: znovupoužití spojení + strop spojení na server + max 3 souběžné handshaky
-// (OpenSSH MaxStartups by jinak náhodně shazoval nová spojení).
+// pool: connection reuse + a per-server connection cap + at most 3 concurrent handshakes
+// (OpenSSH MaxStartups would otherwise randomly drop new connections).
 type pool struct {
 	mu      sync.Mutex
 	idle    map[string][]*Conn
@@ -563,15 +562,15 @@ func (p *pool) sem(m map[string]chan struct{}, id string, n int) chan struct{} {
 	return ch
 }
 
-// get vrátí spojení; release MUSÍ být zavoláno (ok=false => spojení se zahodí).
+// get returns a connection; release MUST be called (ok=false => the connection is discarded).
 func (p *pool) get(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeouts) (*Conn, func(ok bool), error) {
 	return p.getX(ctx, s, sec, hk, tm, false)
 }
 
-// getX: extra = spojení MIMO strop přenosů (kontrola hashe – nejvýš jedna na server, viz
-// hashSlot). Jinak by kontrola čekala na volné místo, které drží běžící přenosy, a uvolněné
-// místo by pokaždé dřív obsadil čekající segment – kontrola by se nespustila, dokud
-// nedostahuje další soubor.
+// getX: extra = a connection OUTSIDE the transfer cap (hash verification – at most one per server, see
+// hashSlot). Otherwise verification would wait for a free slot held by running transfers, and a freed
+// slot would always be taken first by a waiting segment – verification would not start until
+// the next file finished downloading.
 func (p *pool) getX(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeouts, extra bool) (*Conn, func(ok bool), error) {
 	slots := make(chan struct{}, 1)
 	if !extra {
@@ -642,5 +641,5 @@ func (p *pool) dropServer(id string) {
 		c.Close()
 	}
 	delete(p.idle, id)
-	delete(p.slots, id) // nový limit při příští změně nastavení
+	delete(p.slots, id) // new limit on the next settings change
 }

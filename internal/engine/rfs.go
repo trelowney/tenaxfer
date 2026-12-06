@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"errors"
 	"io"
 	"os"
 	"time"
@@ -9,9 +8,9 @@ import (
 	"github.com/pkg/sftp"
 )
 
-// RemoteFS: souborové operace na serveru nezávislé na protokolu. SFTP (výchozí, hlavní) je jen
-// tenký průchod na pkg/sftp – chování se oproti dřívějšku nemění. Ostatní protokoly (FTP, WebDAV,
-// S3) umí jen část: co neumí, vrací ErrUnsupported a Caps to řeknou předem.
+// RemoteFS: protocol-independent file operations on the server. SFTP (the default, primary one) is only
+// a thin pass-through to pkg/sftp – its behaviour is unchanged. Other protocols (FTP, WebDAV,
+// S3, SMB) support only part of it: what they cannot do returns ErrUnsupported, and Caps say so up front.
 type RemoteFS interface {
 	Getwd() (string, error)
 	ReadDir(p string) ([]os.FileInfo, error)
@@ -19,16 +18,16 @@ type RemoteFS interface {
 	Lstat(p string) (os.FileInfo, error)
 	Mkdir(p string) error
 	MkdirAll(p string) error
-	Rename(from, to string) error      // cíl nesmí existovat (nebo ho protokol přepíše – viz PosixRename)
-	PosixRename(from, to string) error // přepíše cíl
+	Rename(from, to string) error      // the destination must not exist (or the protocol overwrites it – see PosixRename)
+	PosixRename(from, to string) error // overwrites the destination
 	Chmod(p string, m os.FileMode) error
 	Chtimes(p string, atime, mtime time.Time) error
 	Remove(p string) error
 	RemoveAll(p string) error
 	Truncate(p string, size int64) error
 	Open(p string) (RFile, error)
-	// Create otevře soubor pro zápis od offsetu off (trunc = nejdřív zkrátit na 0).
-	// Protokoly bez náhodného zápisu (FTP, WebDAV, S3) umí jen sekvenční zápis od off.
+	// Create opens a file for writing from offset off (trunc = truncate to 0 first).
+	// Protocols without random writes (FTP, WebDAV, S3) only support sequential writes from off.
 	Create(p string, trunc bool) (WFile, error)
 	Walk(root string) Walker
 	FreeSpace(p string) (int64, error)
@@ -54,19 +53,19 @@ type Walker interface {
 	Stat() os.FileInfo
 }
 
-// Caps: co protokol umí. Jádro podle toho volí postup (segmenty nahrávání, kontrola, menu v UI).
+// Caps: what the protocol supports. The engine chooses its approach accordingly (upload segments, verification, UI menu).
 type Caps struct {
 	Proto          string `json:"proto"`
-	ParallelUpload bool   `json:"parallelUpload"` // zápis na libovolný offset (víc segmentů nahrávání)
-	ResumeUpload   bool   `json:"resumeUpload"`   // navázání nahrávání po výpadku
-	ServerExec     bool   `json:"serverExec"`     // příkazy na serveru (sha256sum)
+	ParallelUpload bool   `json:"parallelUpload"` // writes at any offset (several upload segments)
+	ResumeUpload   bool   `json:"resumeUpload"`   // resuming uploads after an outage
+	ServerExec     bool   `json:"serverExec"`     // commands on the server (sha256sum)
 	Chmod          bool   `json:"chmod"`
 	Truncate       bool   `json:"truncate"`
-	Mtime          bool   `json:"mtime"` // nastavení času změny na serveru
+	Mtime          bool   `json:"mtime"` // setting the modification time on the server
 }
 
-// ErrUnsupported: protokol operaci neumí (fatální – opakování nepomůže).
-var ErrUnsupported = errors.New("tenhle typ serveru to neumí")
+// ErrUnsupported: the protocol cannot do the operation (fatal – retrying will not help).
+var ErrUnsupported error = tErr("this server type does not support that")
 
 // --- SFTP ---
 
@@ -104,7 +103,7 @@ func (f sftpFS) FreeSpace(p string) (int64, error) {
 
 func (f sftpFS) Caps() Caps { return protoCaps("sftp") }
 
-// protoCaps: schopnosti podle typu serveru (známé předem, bez spojení).
+// protoCaps: capabilities by server type (known up front, without connecting).
 func protoCaps(proto string) Caps {
 	switch proto {
 	case "", "sftp":

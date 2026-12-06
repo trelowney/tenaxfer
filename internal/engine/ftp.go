@@ -18,19 +18,19 @@ import (
 	"spojka/internal/ftpc"
 )
 
-// FTP / FTPS (explicitní „AUTH TLS“ i implicitní na 990). Čtení přes REST → segmenty a navázání
-// stahování jako u SFTP (každý segment = vlastní řídicí + datové spojení). Nahrávání jedním
-// proudem s navázáním od velikosti souboru na serveru (REST + STOR). Kontrola: HASH / XSHA256 /
-// XMD5, když je server umí (FileZilla Server, ProFTPD mod_digest…), jinak vzorky.
+// FTP / FTPS (explicit "AUTH TLS" and implicit on 990). Reads via REST → segments and resumable
+// downloads like SFTP (every segment = its own control + data connection). Uploads use one
+// stream, resuming from the file size on the server (REST + STOR). Verification: HASH / XSHA256 /
+// XMD5 when the server supports them (FileZilla Server, ProFTPD mod_digest…), otherwise samples.
 
-// ftpDataAddr: testy přesměrují datová spojení přes chybovou proxy (v provozu nil).
+// ftpDataAddr: tests redirect data connections through a faulty proxy (nil in production).
 var ftpDataAddr func(addr string) string
 
 type ftpFS struct {
-	mu     sync.Mutex // řídicí spojení je sériové; přenos ho drží do konce
+	mu     sync.Mutex // the control connection is serial; a transfer holds it until it ends
 	c      *ftpc.ServerConn
 	feat   map[string]string
-	kill   func() // zavře celé spojení (rozsynchronizované řídicí spojení se nedá dál použít)
+	kill   func() // closes the whole connection (a desynchronized control connection is unusable)
 	ctx    context.Context
 	cancel context.CancelFunc
 	proto  string
@@ -69,7 +69,7 @@ func dialFTP(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeou
 		if err != nil {
 			return nil, err
 		}
-		if main && s.Proto == "ftpsi" { // implicitní TLS: šifruje se hned od začátku
+		if main && s.Proto == "ftpsi" { // implicit TLS: encrypted from the very start
 			tc := tls.Client(nc, tcfg)
 			nc.SetDeadline(time.Now().Add(tm.dial))
 			if err := tc.Handshake(); err != nil {
@@ -88,7 +88,7 @@ func dialFTP(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeou
 	case "ftpsi":
 		opts = append(opts, ftpc.DialWithTLS(tcfg))
 	}
-	// přihlášení s tvrdým limitem (na mrtvé síti by jinak viselo)
+	// login with a hard limit (on a dead network it would hang otherwise)
 	t := time.AfterFunc(tm.dial+10*time.Second, k.closeAll)
 	stop := context.AfterFunc(ctx, k.closeAll)
 	var c *ftpc.ServerConn
@@ -115,15 +115,15 @@ func dialFTP(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeou
 		if errors.As(err, &te) {
 			switch {
 			case te.Code == 530 || te.Code == 430:
-				return nil, fatal(errors.New("přihlášení odmítnuto – špatné jméno nebo heslo"))
+				return nil, fatal(Err("login rejected – wrong user name or password"))
 			case s.Proto == "ftps" && (te.Code == 500 || te.Code == 502 || te.Code == 504 || te.Code == 534):
-				return nil, fatal(fmt.Errorf("server neumí FTPS (AUTH TLS): %s – zvol obyčejné FTP, nebo jiný typ šifrování", te.Msg))
+				return nil, fatal(Errf("the server does not support FTPS (AUTH TLS): %s – choose plain FTP or another encryption type", te.Msg))
 			case te.Code == 421:
-				// „příliš mnoho spojení“ / server se vypíná → zkusit znovu
+				// "too many connections" / server shutting down → try again
 			}
 		}
 		if timedOut {
-			err = fmt.Errorf("server neodpověděl do %v: %w", tm.dial+10*time.Second, err)
+			err = Errf("the server did not answer within %v: %w", tm.dial+10*time.Second, err)
 		}
 		if ctx.Err() == nil {
 			logf("FTP k %s selhalo: %v", label, err)
@@ -144,13 +144,13 @@ func dialFTP(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeou
 			f.feat[strings.ToUpper(k)] = v
 		}
 	}
-	logf("připojeno %s (%s)", label, strings.ToUpper(s.Proto))
+	logf("connected %s (%s)", label, strings.ToUpper(s.Proto))
 	cn := newConn(s, label, tm, k)
 	cn.FS = f
 	f.kill = cn.Close
 	cn.ping = func() error {
 		if !f.mu.TryLock() {
-			return nil // běží přenos – živost hlídá tok dat
+			return nil // a transfer is running – the data flow proves liveness
 		}
 		defer f.mu.Unlock()
 		return f.c.NoOp()
@@ -159,7 +159,7 @@ func dialFTP(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeou
 	return cn, nil
 }
 
-// ftpErr: kódy FTP → chyby, kterým rozumí jádro (neexistuje / práva = fatální).
+// ftpErr: FTP codes → errors the engine understands (not found / permissions = fatal).
 func ftpErr(op, p string, err error) error {
 	var te *textproto.Error
 	if !errors.As(err, &te) {
@@ -175,9 +175,9 @@ func ftpErr(op, p string, err error) error {
 	case 530, 532:
 		return denied(op, p)
 	case 552:
-		return fatal(fmt.Errorf("%s %s: na serveru došlo místo (kvóta)", op, p))
+		return fatal(Errf("%s %s: the server is out of space (quota)", op, p))
 	case 553:
-		return fatal(fmt.Errorf("%s %s: server takové jméno nepovolí", op, p))
+		return fatal(Errf("%s %s: the server does not allow that name", op, p))
 	case 500, 502, 504:
 		return ErrUnsupported
 	}
@@ -194,12 +194,12 @@ func (f *ftpFS) Getwd() (string, error) {
 	return d, nil
 }
 
-// entryInfo: odkaz zůstává odkazem (jako Lstat u SFTP); kam vede, řeší Stat.
+// entryInfo: a link stays a link (like Lstat on SFTP); where it points is Stat's job.
 func entryInfo(e *ftpc.Entry) *finfo {
 	return &finfo{name: e.Name, size: int64(e.Size), mtime: e.Time, dir: e.Type == ftpc.EntryTypeFolder, link: e.Type == ftpc.EntryTypeLink}
 }
 
-// isDirLocked: jde do cesty vstoupit (= složka, i přes odkaz)? Volat pod f.mu.
+// isDirLocked: can the path be entered (= a folder, also via a link)? Call under f.mu.
 func (f *ftpFS) isDirLocked(p string) bool {
 	if f.c.ChangeDir(p) == nil {
 		f.c.ChangeDir("/")
@@ -213,12 +213,12 @@ func (f *ftpFS) ReadDir(p string) ([]os.FileInfo, error) {
 	defer f.mu.Unlock()
 	l, err := f.c.List(p)
 	if err != nil {
-		return nil, ftpErr("výpis", p, err)
+		return nil, ftpErr(T("list"), p, err)
 	}
-	// LIST na neexistující cestu některé servery vrátí prázdný – ověřit, že je to složka
+	// LIST on a non-existent path returns empty on some servers – check that it is a folder
 	if len(l) == 0 && p != "/" {
 		if err := f.c.ChangeDir(p); err != nil {
-			return nil, ftpErr("výpis", p, err)
+			return nil, ftpErr(T("list"), p, err)
 		}
 		f.c.ChangeDir("/")
 	}
@@ -227,13 +227,13 @@ func (f *ftpFS) ReadDir(p string) ([]os.FileInfo, error) {
 		if e.Name == "." || e.Name == ".." || e.Name == "" {
 			continue
 		}
-		e.Name = path.Base(e.Name) // některé servery vrací celou cestu
+		e.Name = path.Base(e.Name) // some servers return the full path
 		out = append(out, entryInfo(e))
 	}
 	return out, nil
 }
 
-// Stat: jako u SFTP sleduje odkazy (velikost/typ cíle).
+// Stat: follows links like SFTP (size/type of the target).
 func (f *ftpFS) Stat(p string) (os.FileInfo, error) {
 	p = path.Clean("/" + p)
 	if p == "/" {
@@ -300,7 +300,7 @@ func (f *ftpFS) MkdirAll(p string) error { return mkdirAll(f, p) }
 
 func (f *ftpFS) Rename(from, to string) error {
 	if _, err := f.Stat(to); err == nil {
-		return fmt.Errorf("%s už existuje", path.Base(to))
+		return Errf("%s already exists", path.Base(to))
 	}
 	return f.PosixRename(from, to)
 }
@@ -308,7 +308,7 @@ func (f *ftpFS) Rename(from, to string) error {
 func (f *ftpFS) PosixRename(from, to string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return ftpErr("přejmenování", from, f.c.Rename(from, to))
+	return ftpErr(T("rename"), from, f.c.Rename(from, to))
 }
 
 func (f *ftpFS) Chmod(p string, m os.FileMode) error {
@@ -316,10 +316,10 @@ func (f *ftpFS) Chmod(p string, m os.FileMode) error {
 	defer f.mu.Unlock()
 	code, msg, err := f.c.Cmd(-1, "SITE CHMOD %o %s", m.Perm(), p)
 	if err != nil {
-		return ftpErr("práva", p, err)
+		return ftpErr(T("permissions"), p, err)
 	}
 	if code/100 != 2 {
-		return ftpErr("práva", p, &textproto.Error{Code: code, Msg: msg})
+		return ftpErr(T("permissions"), p, &textproto.Error{Code: code, Msg: msg})
 	}
 	return nil
 }
@@ -330,20 +330,20 @@ func (f *ftpFS) Chtimes(p string, _, mt time.Time) error {
 	if !f.c.IsSetTimeSupported() {
 		return nil
 	}
-	return ftpErr("čas", p, f.c.SetTime(p, mt))
+	return ftpErr(T("time"), p, f.c.SetTime(p, mt))
 }
 
 func (f *ftpFS) Remove(p string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return ftpErr("mazání", p, f.c.Delete(p))
+	return ftpErr(T("delete"), p, f.c.Delete(p))
 }
 
 func (f *ftpFS) RemoveAll(p string) error {
 	return removeAll(f, p, func(d string) error {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		return ftpErr("mazání", d, f.c.RemoveDir(d))
+		return ftpErr(T("delete"), d, f.c.RemoveDir(d))
 	})
 }
 
@@ -351,7 +351,7 @@ func (f *ftpFS) Truncate(string, int64) error { return ErrUnsupported }
 
 func (f *ftpFS) Walk(root string) Walker { return newWalker(f, root) }
 
-// FreeSpace: AVBL (draft-peterson-streamlined-ftp-command-extensions) – umí jen některé servery.
+// FreeSpace: AVBL (draft-peterson-streamlined-ftp-command-extensions) – only some servers support it.
 func (f *ftpFS) FreeSpace(p string) (int64, error) {
 	if _, ok := f.feat["AVBL"]; !ok {
 		return 0, ErrUnsupported
@@ -374,13 +374,13 @@ func (f *ftpFS) Caps() Caps { return protoCaps(f.proto) }
 func (f *ftpFS) Close() error {
 	f.cancel()
 	if f.mu.TryLock() {
-		go func(c *ftpc.ServerConn) { c.Quit() }(f.c) // sockety už zavřel Conn.Close
+		go func(c *ftpc.ServerConn) { c.Quit() }(f.c) // Conn.Close already closed the sockets
 		f.mu.Unlock()
 	}
 	return nil
 }
 
-// Hash: HASH (draft-bryan-ftpext-hash) → XSHA256 → XMD5. ErrUnsupported = server neumí.
+// Hash: HASH (draft-bryan-ftpext-hash) → XSHA256 → XMD5. ErrUnsupported = the server cannot.
 func (f *ftpFS) Hash(p string) (string, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -391,7 +391,7 @@ func (f *ftpFS) Hash(p string) (string, string, error) {
 		}
 		if code/100 != 2 {
 			if code == 550 {
-				return "", notExist("kontrola", p)
+				return "", notExist(T("verification"), p)
 			}
 			return "", nil
 		}
@@ -432,21 +432,21 @@ func (f *ftpFS) Open(p string) (RFile, error) {
 		return nil, err
 	}
 	if fi.IsDir() {
-		return nil, fmt.Errorf("%s je složka", p)
+		return nil, Errf("%s is a folder", p)
 	}
 	return &rangeFile{fi: fi, open: func(off int64) (io.ReadCloser, error) {
 		f.mu.Lock()
 		r, err := f.c.RetrFrom(p, uint64(off))
 		if err != nil {
 			f.mu.Unlock()
-			return nil, ftpErr("čtení", p, err)
+			return nil, ftpErr(T("read"), p, err)
 		}
 		return &ftpStream{f: f, r: r}, nil
 	}}, nil
 }
 
-// ftpStream drží řídicí spojení, dokud se proud nezavře. Zavření před koncem souboru
-// = Abort (resynchronizace); když se nepovede, celé spojení se zahodí.
+// ftpStream holds the control connection until the stream closes. Closing before the end of the file
+// = Abort (resynchronization); if that fails, the whole connection is discarded.
 type ftpStream struct {
 	f    *ftpFS
 	r    *ftpc.Response
@@ -484,7 +484,7 @@ func (f *ftpFS) Create(p string, trunc bool) (WFile, error) {
 	return &ftpWriter{f: f, p: p, trunc: trunc, pos: -1}, nil
 }
 
-// ftpWriter: první WriteAt určí začátek (0 = STOR, jinak REST + STOR); dál jen navazuje.
+// ftpWriter: the first WriteAt decides the start (0 = STOR, otherwise REST + STOR); then it only appends.
 type ftpWriter struct {
 	f     *ftpFS
 	p     string
@@ -505,7 +505,7 @@ func (w *ftpWriter) start(off int64) {
 			err = w.f.c.StorFrom(w.p, body, uint64(off))
 		}
 		if err != nil {
-			return ftpErr("nahrávání", w.p, err) // roura se zavře s chybou → WriteAt hned selže
+			return ftpErr(T("upload"), w.p, err) // the pipe closes with an error → WriteAt fails right away
 		}
 		return nil
 	})
@@ -524,7 +524,7 @@ func (w *ftpWriter) Close() error {
 		if !w.trunc {
 			return nil
 		}
-		w.start(0) // prázdný soubor
+		w.start(0) // empty file
 	}
 	return w.w.Close()
 }

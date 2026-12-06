@@ -46,8 +46,8 @@ const (
 	esSystemRequired = 0x00000001
 )
 
-// keepAwake: počítač neusne, dokud běží přenos (obrazovka zhasnout může).
-// SetThreadExecutionState platí pro vlákno → vlastní zamčené vlákno.
+// keepAwake: the PC does not sleep while a transfer runs (the screen may turn off).
+// SetThreadExecutionState is per thread → its own locked thread.
 func keepAwake() func(bool) {
 	ch := make(chan bool, 8)
 	go func() {
@@ -113,7 +113,7 @@ func hiddenLocal(p string, fi os.FileInfo) bool {
 	return false
 }
 
-// toRecycleBin: smazání do Koše (SHFileOperation + FOF_ALLOWUNDO).
+// toRecycleBin: delete into the Recycle Bin (SHFileOperation + FOF_ALLOWUNDO).
 type shFileOpStruct struct {
 	hwnd                  uintptr
 	wFunc                 uint32
@@ -135,34 +135,34 @@ func toRecycleBin(paths []string) error {
 		if err != nil {
 			return err
 		}
-		buf = append(buf, u...) // včetně nuly
+		buf = append(buf, u...) // including the terminating zero
 	}
-	buf = append(buf, 0) // dvojitá nula na konci seznamu
+	buf = append(buf, 0) // double zero at the end of the list
 	const foDelete = 3
 	const flags = 0x0040 | 0x0010 | 0x0004 | 0x0400 // ALLOWUNDO | NOCONFIRMATION | SILENT | NOERRORUI
 	op := shFileOpStruct{wFunc: foDelete, pFrom: &buf[0], fFlags: flags}
 	r, _, _ := shFileOperation.Call(uintptr(unsafe.Pointer(&op)))
 	if r != 0 {
-		return fmt.Errorf("mazání do Koše selhalo (kód %d)", r)
+		return engine.Errf("moving to the Recycle Bin failed (code %d)", r)
 	}
 	if op.fAnyOperationsAborted != 0 {
-		return fmt.Errorf("mazání bylo přerušeno")
+		return engine.Err("deleting was interrupted")
 	}
 	return nil
 }
 
-// ---- napájení ----
+// ---- power ----
 
 func powerCaps() PowerCaps {
-	var caps [128]byte // SYSTEM_POWER_CAPABILITIES – BOOLEANy na začátku
+	var caps [128]byte // SYSTEM_POWER_CAPABILITIES – BOOLEANs at the start
 	r, _, _ := getPwrCapabilities.Call(uintptr(unsafe.Pointer(&caps[0])))
 	if r == 0 {
-		return PowerCaps{Sleep: true, Why: "stav napájení nejde zjistit"}
+		return PowerCaps{Sleep: true, Why: engine.T("the power state cannot be determined")}
 	}
-	// [6] SystemS4 (hibernace podporovaná), [8] HiberFilePresent (zapnutá)
+	// [6] SystemS4 (hibernation supported), [8] HiberFilePresent (enabled)
 	pc := PowerCaps{Sleep: true, Hibernate: caps[6] != 0 && caps[8] != 0}
 	if !pc.Hibernate {
-		pc.Why = "Hibernace je ve Windows vypnutá – zapneš ji příkazem „powercfg /hibernate on“ (jako správce)."
+		pc.Why = engine.T("Hibernation is disabled in Windows – enable it with “powercfg /hibernate on” (as administrator).")
 	}
 	return pc
 }
@@ -175,13 +175,13 @@ func powerAction(mode string) error {
 		h := uintptr(0)
 		if mode == "hibernate" {
 			if !powerCaps().Hibernate {
-				return fmt.Errorf("hibernace není ve Windows zapnutá")
+				return engine.Err("hibernation is not enabled in Windows")
 			}
 			h = 1
 		}
 		r, _, err := setSuspendState.Call(h, 0, 0)
 		if r == 0 {
-			return fmt.Errorf("uspání selhalo: %v", err)
+			return engine.Errf("sleep failed: %v", err)
 		}
 	}
 	return nil
@@ -202,11 +202,11 @@ func notifyOS(dataDir, title, body string) {
 	})
 	n := toast.Notification{AppID: "Spojka", Title: title, Body: body}
 	if err := n.Push(); err != nil {
-		engine.Log.Printf("notifikace selhala: %v", err)
+		engine.Log.Printf("notification failed: %v", err)
 	}
 }
 
-// ---- ikona v liště ----
+// ---- tray icon ----
 
 type platform struct {
 	a         *App
@@ -245,15 +245,15 @@ func (p *platform) onReady() {
 	systray.SetOnClick(func(systray.IMenu) { p.a.showWindow() })
 	systray.SetOnDClick(func(systray.IMenu) { p.a.showWindow() })
 	systray.SetOnRClick(func(m systray.IMenu) { m.ShowMenu() })
-	show := systray.AddMenuItem("Zobrazit Spojku", "")
+	show := systray.AddMenuItem(engine.T("Show Spojka"), "")
 	show.Click(p.a.showWindow)
 	systray.AddSeparator()
-	stop := systray.AddMenuItem("Stop vše", "Zastavit přenosy a odpojit se")
+	stop := systray.AddMenuItem(engine.T("Stop all"), engine.T("Stop transfers and disconnect"))
 	stop.Click(func() { go p.a.eng.StopAll() })
-	res := systray.AddMenuItem("Navázat vše", "")
+	res := systray.AddMenuItem(engine.T("Resume all"), "")
 	res.Click(func() { p.a.eng.ResumeAll() })
 	systray.AddSeparator()
-	quit := systray.AddMenuItem("Ukončit", "Ukončit Spojku (přenosy naváží po dalším spuštění)")
+	quit := systray.AddMenuItem(engine.T("Quit"), engine.T("Quit Spojka (transfers resume on the next start)"))
 	quit.Click(p.a.Quit)
 	p.ready.Store(true)
 	p.applyTray()
@@ -349,7 +349,7 @@ func (p *platform) hasTray() bool { return p.ready.Load() }
 func (p *platform) tooltip(v []engine.ItemView) {
 	p.mu.Lock()
 	if wait := time.Second - time.Since(p.lastTip); wait > 0 {
-		// max 1× za sekundu, ale poslední stav (třeba „vše hotovo“) se nesmí ztratit
+		// at most once per second, but the last state (e.g. "all done") must not get lost
 		p.pending = v
 		if !p.timerOn {
 			p.timerOn = true
@@ -388,18 +388,18 @@ func (p *platform) tooltip(v []engine.ItemView) {
 		}
 	}
 	mbs := strings.Replace(fmt.Sprintf("%.1f", speed/(1<<20)), ".", ",", 1)
-	tip, title := "Spojka – nic se nepřenáší", "Spojka"
+	tip, title := engine.T("Spojka – nothing is transferring"), "Spojka"
 	st := tbState{state: tbpfNoProgress}
 	if run+wait > 0 {
-		tip = fmt.Sprintf("Spojka – běží %d, čeká %d, %s MB/s", run, wait, mbs)
+		tip = engine.Tf("Spojka – running %d, waiting %d, %s MB/s", run, wait, mbs)
 		if total > 0 {
 			pct := done * 100 / total
 			title = fmt.Sprintf("Spojka – %d %% · %s MB/s", pct, mbs)
 			if speed > 0 {
-				title += " · zbývá " + humanDur(float64(total-done)/speed)
+				title += " · " + engine.Tf("%s left", humanDur(float64(total-done)/speed))
 			}
 			if retry > 0 && retry == run {
-				title = fmt.Sprintf("Spojka – %d %% · navazuji spojení", pct)
+				title = engine.Tf("Spojka – %d %% · reconnecting", pct)
 			}
 			st = tbState{state: tbpfNormal, done: uint64(done), total: uint64(total)}
 			if retry > 0 && retry == run {

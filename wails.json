@@ -11,6 +11,6 @@
     "companyName": "Spojka",
     "productName": "Spojka",
     "productVersion": "0.1.0",
-    "comments": "SFTP klient s navazováním přenosů"
+    "comments": "File transfer client that resumes interrupted transfers"
   }
 }

@@ -1,49 +1,54 @@
-Portable – stačí spustit `Spojka.exe`, data se ukládají do složky `Spojka-data` vedle něj. Aktualizace: aplikaci ukonči (tray → Ukončit) a nový `Spojka.exe` dej na místo starého – fronta, servery i nastavení zůstanou.
+Portable – just run `Spojka.exe`; data is stored in the `Spojka-data` folder next to it. To update: quit the app (tray → Quit, or close the window) and put the new `Spojka.exe` in place of the old one – the queue, servers and settings stay.
 
-**Opravy ve v0.3.1**
-- FTP: smazání složky, ve které je odkaz (symlink) na jinou složku, mohlo smazat i obsah té druhé složky. Teď se smaže jen samotný odkaz – ať je vybraný přímo, nebo je uvnitř mazané složky. Ostatní typy serverů to netýkalo.
+**New in v0.4.0 – English UI and light theme**
+- The app is now in **English** by default. Existing installs stay in Czech; the language can be switched any time in Settings → App and passwords → Language.
+- **Light theme**: new installs follow the Windows light/dark setting; existing installs keep the dark look. Settings → App and passwords → Appearance switches between “As in Windows”, light and dark.
+- Error messages from servers and transfers follow the chosen language too.
+- The tray icon next to the clock exists only while “Closing the window → hide next to the clock” is on; on new installs it is off.
 
-**Novinky ve v0.3.0 – další typy serverů**
-- Kromě SFTP (dál výchozí a beze změny) umí Spojka **FTP, FTPS** (explicitní i implicitní), **WebDAV** (Nextcloud, ownCloud, NAS), **S3** (AWS, Backblaze B2, Wasabi, Cloudflare R2, MinIO…) a **SMB** (sdílené složky Windows / NAS). Typ se vybírá v okně serveru.
-- U všech typů funguje stahování po segmentech, hlídání výpadků a ticha na lince a navázání tam, kde to skončilo.
-- Kontrola souborů podle možností serveru: FTP hashem, když ho server umí (jinak vzorky dat), S3 přes MD5 (ETag), WebDAV a SMB vzorky dat. Co proběhlo, je vidět u souboru jako dosud.
-- Nahrávání: SMB jako SFTP (po segmentech, s navázáním); FTP jedním proudem s navázáním; WebDAV a S3 jedním proudem – po výpadku od začátku.
-- Server s vlastním (self-signed) certifikátem: Spojka ukáže otisk a po potvrzení si ho pamatuje, stejně jako u SSH klíče. Když se certifikát později změní, nepřipojí se a upozorní.
-- Soubory, které už v cílové složce jsou (celé nebo rozstažené), se ověří a dokončí **jako první** – před úplně novými.
-- Menu „Práva…“ se ukáže jen u serverů, které práva umí.
+**Fixes in v0.3.1**
+- FTP: deleting a folder that contained a link (symlink) to another folder could also delete the contents of that other folder. Now only the link itself is deleted – whether it is selected directly or inside the deleted folder. Other server types were not affected.
 
-**Novinky ve v0.2.7**
-- V obou panelech je v patičce vpravo **volné místo** (na disku počítače a na serveru). Během přenosů se obnovuje zhruba každých 10 s a hned po jejich doběhnutí. Když server zjištění volného místa nepodporuje, údaj se neukáže.
-- Nahoře ve výpisu je řádek **„..“** (jako v Total Commanderu) – dvojklik na něj otevře nadřazenou složku, není potřeba klikat na šipku. Nejde vybrat ani přenést; Backspace funguje dál.
+**New in v0.3.0 – more server types**
+- Besides SFTP (still the default and unchanged), Spojka supports **FTP, FTPS** (explicit and implicit), **WebDAV** (Nextcloud, ownCloud, NAS), **S3** (AWS, Backblaze B2, Wasabi, Cloudflare R2, MinIO…) and **SMB** (Windows / NAS shared folders). The type is chosen in the server window.
+- All types support segmented downloads, detection of outages and silent links, and resuming where the transfer stopped.
+- File verification depends on the server: FTP by hash when the server supports it (otherwise data samples), S3 by MD5 (ETag), WebDAV and SMB by data samples. What was done is shown at the file as before.
+- Uploads: SMB like SFTP (segmented, resumable); FTP in one stream, resumable; WebDAV and S3 in one stream – from the start after an outage.
+- A server with its own (self-signed) certificate: Spojka shows the fingerprint and remembers it once confirmed, just like an SSH key. If the certificate changes later, it refuses to connect and warns.
+- Files already in the destination folder (complete or partial) are verified and finished **first** – before entirely new ones.
+- The “Permissions…” menu appears only for servers that support permissions.
 
-**Oprava ve v0.2.6 – kontrola dalšího souboru visela**
-- Opraveno: když se jeden soubor kontroloval a dostahoval další, kontrola toho dalšího se nespustila, dokud nedostahoval ještě další soubor (a tak pořád dokola; poslední soubor se nezkontroloval nikdy). Kontrola čekala na volné spojení, které ale pokaždé dřív obsadil běžící přenos. Teď má kontrola vlastní spojení a nečeká na přenosy (pořád se kontroluje jen jeden soubor na server).
-- Soubor, který čeká, až doběhne kontrola jiného, ukazuje „čeká na kontrolu“ místo „kontroluji“. U kontrolovaného souboru se už neukazuje stará rychlost ani počet spojení.
-- Počet spojení u přenosu odpovídá nastaveným segmentům (dřív mohl ukazovat např. 0/9 při 5 segmentech).
+**New in v0.2.7**
+- Both panels show **free space** in the footer on the right (on the PC's disk and on the server). It refreshes roughly every 10 s during transfers and right after they finish. When the server cannot report free space, nothing is shown.
+- The listing has a **“..”** row at the top (like in Total Commander) – double-clicking it opens the parent folder. It cannot be selected or transferred; Backspace still works.
 
-**Novinky a opravy ve v0.2.5**
-- Spojka si pamatuje naposledy otevřenou složku na serveru (pro každý server zvlášť) a po připojení se do ní vrátí. Když už neexistuje, otevře nejbližší nadřazenou, která existuje (i přes víc smazaných úrovní). Stejně se chová i složka v počítači.
-- Lišta fronty (Fronta / Hotové / Chyby, souhrn, ovládání) už nepřeskakuje mezi jedním a dvěma řádky podle toho, co se zrovna přenáší. Na jeden řádek se dá, když se vejde; v užším okně je na dvou, a to stabilně – rozhoduje jen šířka okna.
+**Fix in v0.2.6 – verifying the next file hung**
+- Fixed: while one file was being verified and another was finishing, verification of the other did not start until yet another file finished (and so on; the last file was never verified). Verification waited for a free connection that a running transfer always took first. Verification now has its own connection and does not wait for transfers (still only one file per server is verified at a time).
+- A file waiting for another file's verification shows “waiting for verification” instead of “verifying”. A file being verified no longer shows a stale speed or connection count.
+- The connection count of a transfer matches the configured segments (previously it could show e.g. 0/9 with 5 segments).
 
-**Důležitá oprava ve v0.2.3 – přetížení serveru kontrolou SHA-256**
-- Opraveno: kontrola hashe (`sha256sum`) mohla na serveru zůstat běžet i po přerušení spojení, časovém limitu nebo restartu aplikace, a každý další pokus spustil nový výpočet. Při delším výpadku se jich nahromadily desítky a server (disk i procesor) se zahltil.
-- Na jednom serveru se teď kontroluje vždy jen **jeden soubor najednou**.
-- Výpočet na serveru vždy skončí spolu se spojením (výpadek, Stop, zavření aplikace) – nikdy nezůstane viset.
-- Starý zapomenutý výpočet téhož souboru (třeba z předchozí verze) se před novou kontrolou ukončí.
-- Limit na kontrolu je mnohem štědřejší (10 min + 1 min na každých 120 MB, např. 200 GB ≈ 28 h), aby i obří soubory stihly doběhnout i na pomalém disku. Skutečný výpadek spojení se pozná zvlášť do pár sekund. Navíc tentýž limit hlídá i server sám – po něm výpočet ukončí, i kdyby se o výpadku spojení nedozvěděl.
+**New in v0.2.5**
+- Spojka remembers the last opened folder on the server (separately for each server) and returns to it after connecting. If it no longer exists, it opens the nearest existing parent (even across several deleted levels). The folder on the PC behaves the same way.
+- The queue toolbar (Queue / Done / Errors, summary, controls) no longer jumps between one and two rows depending on what is being transferred. It uses one row when it fits; in a narrower window two rows, consistently – only the window width decides.
 
-**Novinky a opravy ve v0.2.2**
-- Hotové soubory už nezůstávají dole ve frontě – jsou jen v záložce „Hotové“. Průběh a zbývající čas složky je pořád počítají.
+**Important fix in v0.2.3 – server overload from SHA-256 verification**
+- Fixed: the hash computation (`sha256sum`) could keep running on the server after a dropped connection, a timeout or an app restart, and every further attempt started a new one. During a longer outage dozens piled up and swamped the server's disk and CPU.
+- Only **one file at a time** is now verified per server.
+- The computation on the server always ends together with the connection (outage, Stop, closing the app) – it never stays behind.
+- An old forgotten computation of the same file (e.g. from a previous version) is ended before a new verification.
+- The verification limit is much more generous (10 min + 1 min per 120 MB, e.g. 200 GB ≈ 28 h), so even huge files finish on a slow disk. A real connection outage is detected separately within seconds. The server itself enforces the same limit and ends the computation even if it never learns about the outage.
 
-**Novinky a opravy ve v0.2.1**
-- Opraveno: pád aplikace zhruba po 25 minutách běhu (sledování okna a ukazatel průběhu na hlavním panelu vyčerpaly systémový limit Windows).
-- Ikona v liště je jen při zapnutém „zavírat do lišty“; po vypnutí hned zmizí.
-- Opraveno: zavření zaseknutého spojení se v logu hlásilo zavádějícím „soubor na serveru je kratší, než byl“.
-- Opraveno: „výpadky N×“ a „navazuji“ se hlásily, i když data tekla – když se nepřipojil jen jeden ze segmentů. Teď je výpadek jen tehdy, když netečou žádná data; nepřipojený segment se tiše zkouší dál (vidět jako „3/5 spojení“).
-- Opraveno: během ověřování hashe (u velkých souborů i minuty) se stahovalo o soubor méně – ověřování už místo nezabírá.
-- Opraveno: složky „jedna po druhé“ – když první složce dobíhají poslední soubory, volná místa doplní další složka.
-- Opraveno: dvojklik na složku ji občas neotevřel.
-- Nové: šipka nahoru z disku vede na „Tento počítač“ (disky a známé složky).
-- Nové: Nastavení → Přenosy → „Když nejde navázat“ – přepsat / nechat původní a nový uložit jako „název (1)“ / nechat a nahlásit.
-- Kompaktnější vzhled: řádek fronty na jeden řádek, menší okraje, méně barev; prázdný pruh u čekajících souborů se neukazuje.
-- Opraveno: výpadek spojení přesně během výpočtu hashe už nesníží kontrolu ze SHA-256 na vzorky.
+**New in v0.2.2**
+- Finished files no longer stay in the queue – they are only in the “Done” tab. Folder progress and remaining time still count them.
+
+**New in v0.2.1**
+- Fixed: the app crashed after roughly 25 minutes (window tracking and the taskbar progress indicator exhausted a Windows system limit).
+- Fixed: closing a stuck connection was logged with a misleading “the file on the server is shorter than it was”.
+- Fixed: “outages N×” and “reconnecting” were reported even while data flowed – when just one segment failed to connect. Now it is an outage only when no data flows at all; an unconnected segment keeps retrying quietly (shown as “3/5 connections”).
+- Fixed: during hash verification (minutes for big files) one file fewer was downloading – verification no longer takes a slot.
+- Fixed: folders “one at a time” – when the first folder is finishing its last files, the next folder fills the free slots.
+- Fixed: double-clicking a folder sometimes did not open it.
+- New: the up arrow from a drive leads to “This PC” (drives and known folders).
+- New: Settings → Transfers → “When resuming is not possible” – overwrite / keep the original and save the new one as “name (1)” / keep it and report.
+- More compact look: the queue row on a single line, smaller margins, fewer colours; no empty progress bar for waiting files.
+- Fixed: a connection outage exactly during hash computation no longer downgrades verification from SHA-256 to samples.

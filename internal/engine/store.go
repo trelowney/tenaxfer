@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 )
 
-// writeJSON zapíše atomicky (tmp + fsync + rename), aby pád/odpojení proudu nenechalo rozbitý soubor.
+// writeJSON writes atomically (tmp + fsync + rename) so a crash/power loss never leaves a broken file.
 func writeJSON(path string, v any) error {
 	b, err := json.MarshalIndent(v, "", " ")
 	if err != nil {
@@ -34,7 +34,7 @@ func writeJSON(path string, v any) error {
 func readJSON(path string, v any) error {
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		// pozůstatek po pádu přesně mezi zápisem a rename
+		// leftover from a crash exactly between the write and the rename
 		if b2, err2 := os.ReadFile(path + ".tmp"); err2 == nil && json.Valid(b2) {
 			return json.Unmarshal(b2, v)
 		}

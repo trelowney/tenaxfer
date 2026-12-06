@@ -7,7 +7,7 @@ import (
 	"sort"
 )
 
-func bindToIface(fd uintptr, idx int) error { return nil } // Linux: stačí LocalAddr (testy)
+func bindToIface(fd uintptr, idx int) error { return nil } // Linux: LocalAddr is enough (tests)
 
 func ListInterfaces() []NetIface {
 	ifs, _ := net.Interfaces()

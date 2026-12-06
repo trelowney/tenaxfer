@@ -1,14 +1,13 @@
 package engine
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 )
 
-// dataUsedLocked-free: kolik dat se v aktuálním období už přeneslo (podle nastavení limitu).
+// dataUsedLocked-free: how much data has been transferred in the current period (per the limit settings).
 func (e *Engine) dataUsed(s Settings) int64 {
 	now := time.Now()
 	from := now.Format("2006-01-02")
@@ -20,13 +19,13 @@ func (e *Engine) dataUsed(s Settings) int64 {
 	return e.usage.sum(s.DataLimitIface, from, now.Format("2006-01-02"))
 }
 
-// precheck: vejde se to na disk (stahování) a do datového limitu? "" = v pořádku.
+// precheck: does it fit on the disk (downloads) and into the data limit? "" = fine.
 func (e *Engine) precheck(dir Direction, localDir string, need int64) string {
 	if need <= 0 {
 		return ""
 	}
 	s := e.Settings()
-	// co ve frontě ještě zbývá přenést (a u stahování ještě nemá místo na disku)
+	// what is still left to transfer in the queue (and, for downloads, has no disk space reserved yet)
 	var queued, queuedDisk int64
 	vol := strings.ToLower(filepath.VolumeName(localDir))
 	e.mu.Lock()
@@ -37,14 +36,14 @@ func (e *Engine) precheck(dir Direction, localDir string, need int64) string {
 		left := max(0, it.Size-it.DoneBytes())
 		queued += left
 		if dir == Download && it.Dir == Download && it.Segments == nil && strings.ToLower(filepath.VolumeName(it.Local)) == vol {
-			queuedDisk += it.Size // ještě nepředalokované
+			queuedDisk += it.Size // not preallocated yet
 		}
 	}
 	e.mu.Unlock()
 	var warns []string
 	if dir == Download && localDir != "" {
 		d := localDir
-		for i := 0; i < 64; i++ { // cílová složka ještě nemusí existovat → nejbližší existující nadřazená
+		for i := 0; i < 64; i++ { // the destination folder may not exist yet → nearest existing parent
 			if _, err := os.Stat(d); err == nil || filepath.Dir(d) == d {
 				break
 			}
@@ -53,9 +52,9 @@ func (e *Engine) precheck(dir Direction, localDir string, need int64) string {
 		if free, ok := diskFree(d); ok {
 			const reserve = 256 << 20
 			if need+queuedDisk+reserve > free {
-				w := fmt.Sprintf("Na disku je volných %s, ale stáhnout je potřeba %s", humanBytes(free), humanBytes(need))
+				w := Tf("%s free on the disk, but the download needs %s", humanBytes(free), humanBytes(need))
 				if queuedDisk > 0 {
-					w += fmt.Sprintf(" (a fronta ještě %s)", humanBytes(queuedDisk))
+					w += Tf(" (and the queue another %s)", humanBytes(queuedDisk))
 				}
 				warns = append(warns, w+".")
 			}
@@ -65,16 +64,16 @@ func (e *Engine) precheck(dir Direction, localDir string, need int64) string {
 		limit := int64(s.DataLimitMB) << 20
 		left := limit - e.dataUsed(s)
 		if need+queued > left {
-			per := map[bool]string{true: "měsíc", false: "den"}[s.DataLimitPeriod == "month"]
-			warns = append(warns, fmt.Sprintf("Překročí se datový limit (%s za %s): zbývá %s, tohle je %s%s.",
+			per := map[bool]string{true: T("month"), false: T("day")}[s.DataLimitPeriod == "month"]
+			warns = append(warns, Tf("The data limit will be exceeded (%s per %s): %s left, this is %s%s.",
 				humanBytes(limit), per, humanBytes(max(0, left)), humanBytes(need),
-				map[bool]string{true: fmt.Sprintf(" a ve frontě je ještě %s", humanBytes(queued)), false: ""}[queued > 0]))
+				map[bool]string{true: Tf(" and the queue has another %s", humanBytes(queued)), false: ""}[queued > 0]))
 		}
 	}
 	return strings.Join(warns, "\n")
 }
 
-// StartNow: „Spustit hned“ – na začátek fronty a spustit i nad limit souborů naráz.
+// StartNow: "Start now" – to the top of the queue and start even above the files-at-once limit.
 func (e *Engine) StartNow(ids []string) {
 	e.Move(ids, "top")
 	e.mu.Lock()
@@ -93,7 +92,7 @@ func (e *Engine) StartNow(ids []string) {
 	e.kick()
 }
 
-// Redo: „Přenést znovu“ – hotovou (nebo chybnou) položku přenést celou znovu od nuly.
+// Redo: "Transfer again" – transfer a finished (or failed) item again from zero.
 func (e *Engine) Redo(ids []string) {
 	e.mu.Lock()
 	for _, id := range ids {

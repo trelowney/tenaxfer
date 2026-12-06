@@ -53,7 +53,7 @@ func selfSigned(t *testing.T) tls.Certificate {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
-// freeRange: n souvislých volných portů.
+// freeRange: n contiguous free ports.
 func freeRange(t *testing.T, n int) int {
 	for try := 0; try < 50; try++ {
 		base := 41000 + int(time.Now().UnixNano()%15000)
@@ -74,13 +74,13 @@ func freeRange(t *testing.T, n int) int {
 			return base
 		}
 	}
-	t.Fatal("nejsou volné porty")
+	t.Fatal("no free ports")
 	return 0
 }
 
 type ftpEnv struct {
 	*protoEnv
-	data []*proxy // proxy pro datová spojení (pasivní porty)
+	data []*proxy // proxies for data connections (passive ports)
 	drv  *ftpDriver
 }
 
@@ -90,7 +90,7 @@ func newFTPEnv(t *testing.T, proto string, hash bool) *ftpEnv {
 	ev := newEnv(t)
 	const nData = 12
 	base := freeRange(t, nData)
-	drv := &ftpDriver{root: ev.rdir, pass: "heslo", set: &ftpserver.Settings{ListenAddr: "127.0.0.1:0", PublicHost: "127.0.0.1",
+	drv := &ftpDriver{root: ev.rdir, pass: "secret", set: &ftpserver.Settings{ListenAddr: "127.0.0.1:0", PublicHost: "127.0.0.1",
 		PassiveTransferPortRange: ftpserver.PortRange{Start: base, End: base + nData - 1}, EnableHASH: hash, IdleTimeout: 60}}
 	if proto != "ftp" {
 		drv.tls = &tls.Config{Certificates: []tls.Certificate{selfSigned(t)}}
@@ -102,7 +102,7 @@ func newFTPEnv(t *testing.T, proto string, hash bool) *ftpEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if proto == "ftpsi" { // implicitní TLS: vlastní listener knihovna sama nezabalí
+	if proto == "ftpsi" { // implicit TLS: the library will not wrap its own listener
 		drv.set.Listener = tls.NewListener(ln, drv.tls)
 	} else {
 		drv.set.Listener = ln
@@ -137,7 +137,7 @@ func (fe *ftpEnv) rate(n int64) {
 	}
 }
 
-// chaosAll: jako chaos, ale přes řídicí i všechna datová spojení.
+// chaosAll: like chaos, but over the control and all data connections.
 func chaosAll(ps []*proxy, stop chan struct{}) {
 	for i := 0; ; i++ {
 		select {
@@ -181,23 +181,23 @@ func TestFTPBrowse(t *testing.T) {
 			fe := newFTPEnv(t, proto, false)
 			e := fe.engine(settings(1, 1))
 			defer e.Close()
-			if proto != "ftp" { // vlastní certifikát → dotaz na otisk jako u SSH
+			if proto != "ftp" { // own certificate → fingerprint prompt like for SSH
 				if _, err := e.ListDir(fe.sv.ID, "/"); err == nil {
-					t.Fatal("čekal jsem dotaz na certifikát")
+					t.Fatal("expected a certificate prompt")
 				}
 				hp := e.PendingHostKey(fe.sv.ID)
 				if hp == nil || !hp.Cert || e.AcceptHost(fe.sv.ID, hp.Fingerprint) != nil {
-					t.Fatalf("certifikát nejde potvrdit: %+v", hp)
+					t.Fatalf("cannot confirm the certificate: %+v", hp)
 				}
 			}
 			os.MkdirAll(filepath.Join(fe.rdir, "a", "b"), 0o755)
-			os.WriteFile(filepath.Join(fe.rdir, "a", "x.txt"), []byte("ahoj"), 0o644)
+			os.WriteFile(filepath.Join(fe.rdir, "a", "x.txt"), []byte("data"), 0o644)
 			l, err := e.ListDir(fe.sv.ID, "/a")
 			if err != nil {
 				t.Fatal(err)
 			}
 			if len(l) != 2 || !l[0].IsDir || l[0].Name != "b" || l[1].Name != "x.txt" || l[1].Size != 4 {
-				t.Fatalf("výpis: %+v", l)
+				t.Fatalf("list: %+v", l)
 			}
 			if err := e.Mkdir(fe.sv.ID, "/a/nova"); err != nil {
 				t.Fatal(err)
@@ -206,21 +206,21 @@ func TestFTPBrowse(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := e.Rename(fe.sv.ID, "/a/y.txt", "/a/b"); err == nil {
-				t.Fatal("přejmenování na existující jméno mělo selhat")
+				t.Fatal("renaming onto an existing name should have failed")
 			}
 			if err := e.Delete(fe.sv.ID, []string{"/a/b", "/a/y.txt"}); err != nil {
 				t.Fatal(err)
 			}
 			l, _ = e.ListDir(fe.sv.ID, "/a")
 			if len(l) != 1 || l[0].Name != "nova" {
-				t.Fatalf("po změnách: %+v", l)
+				t.Fatalf("after changes: %+v", l)
 			}
 			pw := "spatne"
 			bad := fe.sv
 			bad.ID = ""
 			bad, _ = e.SaveServer(bad, &pw)
 			if _, err := e.ListDir(bad.ID, "/"); err == nil || !IsFatal(err) {
-				t.Fatalf("špatné heslo: %v", err)
+				t.Fatalf("wrong password: %v", err)
 			}
 		})
 	}
@@ -235,7 +235,7 @@ func testFTPDownload(t *testing.T, proto string, hash bool, want string) {
 		e.ListDir(fe.sv.ID, "/")
 		hp := e.PendingHostKey(fe.sv.ID)
 		if hp == nil || e.AcceptHost(fe.sv.ID, hp.Fingerprint) != nil {
-			t.Fatal("certifikát")
+			t.Fatal("certificate")
 		}
 	}
 	fe.rate(12 << 20)
@@ -249,12 +249,12 @@ func testFTPDownload(t *testing.T, proto string, hash bool, want string) {
 	checkFile(t, filepath.Join(fe.ldir, "film.mkv"), data)
 	v := item(e, 0)
 	if v.Attempts == 0 {
-		t.Fatal("chaos nic nezpůsobil – test neověřil navazování")
+		t.Fatal("chaos did nothing – the test did not exercise resuming")
 	}
 	if v.Verified != want {
-		t.Fatalf("verified=%q, čekal jsem %q", v.Verified, want)
+		t.Fatalf("verified=%q, want %q", v.Verified, want)
 	}
-	t.Logf("%s: navázání %d, ze serveru prošlo %d MB (soubor 48 MB)", proto, v.Attempts, fromSrv(fe.all())>>20)
+	t.Logf("%s: reconnects %d, from the server %d MB (file 48 MB)", proto, v.Attempts, fromSrv(fe.all())>>20)
 }
 
 func TestFTPDownloadChaosHash(t *testing.T)    { testFTPDownload(t, "ftp", true, "ok") }
@@ -263,7 +263,7 @@ func TestFTPSDownloadChaos(t *testing.T)       { testFTPDownload(t, "ftps", true
 
 func TestFTPUploadResumesAfterKills(t *testing.T) {
 	fe := newFTPEnv(t, "ftp", true)
-	src := filepath.Join(fe.ldir, "zaloha.bin")
+	src := filepath.Join(fe.ldir, "backup.bin")
 	data := randFile(t, src, 40<<20)
 	e := fe.engine(settings(4, 1))
 	defer e.Close()
@@ -275,51 +275,51 @@ func TestFTPUploadResumesAfterKills(t *testing.T) {
 	go chaosAll(fe.all(), stop)
 	waitDone(t, e, 120*time.Second)
 	close(stop)
-	checkFile(t, filepath.Join(fe.rdir, "up", "zaloha.bin"), data)
+	checkFile(t, filepath.Join(fe.rdir, "up", "backup.bin"), data)
 	v := item(e, 0)
 	if v.Attempts == 0 {
-		t.Fatal("chaos nic nezpůsobil")
+		t.Fatal("chaos did nothing")
 	}
 	if v.Verified != "ok" {
 		t.Fatalf("verified=%q", v.Verified)
 	}
-	if _, err := os.Stat(filepath.Join(fe.rdir, "up", "zaloha.bin.spojka-part")); err == nil {
-		t.Fatal("na serveru zůstal .spojka-part")
+	if _, err := os.Stat(filepath.Join(fe.rdir, "up", "backup.bin.spojka-part")); err == nil {
+		t.Fatal(".spojka-part left on the server")
 	}
-	// navázání = nepřenášelo se pořád od nuly
+	// resumed = it did not transfer from zero every time
 	sent := int64(0)
 	for _, p := range fe.all() {
 		sent += p.toSrv.Load()
 	}
-	t.Logf("navázání %d, na server prošlo %d MB (soubor 40 MB)", v.Attempts, sent>>20)
+	t.Logf("reconnects %d, to the server %d MB (file 40 MB)", v.Attempts, sent>>20)
 	if sent > 3*int64(len(data)) {
-		t.Fatalf("nahrávání nenavazuje: prošlo %d MB", sent>>20)
+		t.Fatalf("uploads do not resume: %d MB went through", sent>>20)
 	}
 }
 
-// Smazání složky s odkazem (symlink) na jinou složku nesmí smazat obsah cíle.
+// Deleting a folder with a link (symlink) to another folder must not delete the target's contents.
 func TestFTPDeleteDoesNotFollowSymlink(t *testing.T) {
 	fe := newFTPEnv(t, "ftp", false)
 	e := fe.engine(settings(1, 1))
 	defer e.Close()
-	os.MkdirAll(filepath.Join(fe.rdir, "venku"), 0o755)
-	os.WriteFile(filepath.Join(fe.rdir, "venku", "cenne.txt"), []byte("nemazat"), 0o644)
-	os.MkdirAll(filepath.Join(fe.rdir, "smazat"), 0o755)
-	if err := os.Symlink(filepath.Join(fe.rdir, "venku"), filepath.Join(fe.rdir, "smazat", "odkaz")); err != nil {
-		t.Skip("symlink nejde vytvořit:", err)
+	os.MkdirAll(filepath.Join(fe.rdir, "outside"), 0o755)
+	os.WriteFile(filepath.Join(fe.rdir, "outside", "cenne.txt"), []byte("nemazat"), 0o644)
+	os.MkdirAll(filepath.Join(fe.rdir, "todelete"), 0o755)
+	if err := os.Symlink(filepath.Join(fe.rdir, "outside"), filepath.Join(fe.rdir, "todelete", "link")); err != nil {
+		t.Skip("cannot create a symlink:", err)
 	}
-	l, err := e.ListDir(fe.sv.ID, "/smazat")
+	l, err := e.ListDir(fe.sv.ID, "/todelete")
 	if err != nil || len(l) != 1 {
-		t.Fatalf("výpis: %+v %v", l, err)
+		t.Fatalf("list: %+v %v", l, err)
 	}
-	t.Logf("odkaz ve výpisu: dir=%v link=%v", l[0].IsDir, l[0].IsLink)
-	e.Delete(fe.sv.ID, []string{"/smazat/odkaz"}) // the link itself, selected directly
-	if b, err := os.ReadFile(filepath.Join(fe.rdir, "venku", "cenne.txt")); err != nil || string(b) != "nemazat" {
-		t.Fatal("mazání odkazu smazalo obsah jeho cíle")
+	t.Logf("link in the listing: dir=%v link=%v", l[0].IsDir, l[0].IsLink)
+	e.Delete(fe.sv.ID, []string{"/todelete/link"}) // the link itself, selected directly
+	if b, err := os.ReadFile(filepath.Join(fe.rdir, "outside", "cenne.txt")); err != nil || string(b) != "nemazat" {
+		t.Fatal("deleting the link deleted its target's contents")
 	}
-	os.Symlink(filepath.Join(fe.rdir, "venku"), filepath.Join(fe.rdir, "smazat", "odkaz"))
-	e.Delete(fe.sv.ID, []string{"/smazat"})
-	if b, err := os.ReadFile(filepath.Join(fe.rdir, "venku", "cenne.txt")); err != nil || string(b) != "nemazat" {
-		t.Fatal("mazání prošlo odkazem a smazalo soubor mimo mazanou složku")
+	os.Symlink(filepath.Join(fe.rdir, "outside"), filepath.Join(fe.rdir, "todelete", "link"))
+	e.Delete(fe.sv.ID, []string{"/todelete"})
+	if b, err := os.ReadFile(filepath.Join(fe.rdir, "outside", "cenne.txt")); err != nil || string(b) != "nemazat" {
+		t.Fatal("the delete went through the link and deleted a file outside the deleted folder")
 	}
 }

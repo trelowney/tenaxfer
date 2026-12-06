@@ -5,7 +5,6 @@ import (
 	"sort"
 
 	"errors"
-	"fmt"
 	"golang.org/x/time/rate"
 	"io"
 	"os"
@@ -15,12 +14,12 @@ import (
 	"time"
 )
 
-const chunk = 1 << 20 // 1 MB: po každém potvrzeném chunku se posune Done → při pádu přijdeme max o chunk na segment
+const chunk = 1 << 20 // 1 MB: Done advances after every confirmed chunk → a crash loses at most one chunk per segment
 
-// progress: sdílené počítadlo bajtů pro rychlost + stall watchdog
+// progress: shared byte counter for speed + stall watchdog
 type progress struct {
 	bytes atomic.Int64
-	last  atomic.Int64 // unix nano posledního pohybu
+	last  atomic.Int64 // unix nano of the last movement
 }
 
 func (p *progress) add(n int) {
@@ -28,12 +27,12 @@ func (p *progress) add(n int) {
 	p.last.Store(time.Now().UnixNano())
 }
 
-// StallMinBytes: méně provozu (oba směry) za StallTimeout = data netečou. Keepalive pakety jsou
-// řádově desítky bajtů, takže "živý socket bez dat" pod limitem zůstane a spojení se zahodí.
+// StallMinBytes: less traffic (both directions) within StallTimeout = data not flowing. Keepalive packets are
+// tens of bytes, so a "live socket without data" stays under the limit and the connection is dropped.
 var StallMinBytes int64 = 8 << 10
 
-// watchStall zavře spojení, když za posledních `timeout` proteklo < StallMinBytes
-// (hotspot: pakety přestanou chodit, TCP ale nespadne; nebo server "visí").
+// watchStall closes the connection when less than StallMinBytes flowed within the last `timeout`
+// (hotspot: packets stop arriving but TCP does not fail; or the server "hangs").
 func watchStall(ctx context.Context, c *Conn, timeout time.Duration) func() {
 	ctx, cancel := context.WithCancel(ctx)
 	go func() {
@@ -56,19 +55,19 @@ func watchStall(ctx context.Context, c *Conn, timeout time.Duration) func() {
 				return
 			case now := <-t.C:
 				cur := c.Traffic()
-				if c.waiting.Load() > 0 { // čeká na limit rychlosti → okno od začátku
+				if c.waiting.Load() > 0 { // waiting for the speed limit → restart the window
 					hist = []sample{{now, cur}}
 					continue
 				}
 				hist = append(hist, sample{now, cur})
-				// nejstarší vzorek, který je ještě >= timeout starý
+				// the oldest sample that is still >= timeout old
 				i := 0
 				for i+1 < len(hist) && now.Sub(hist[i+1].at) >= timeout {
 					i++
 				}
 				hist = hist[i:]
 				if now.Sub(hist[0].at) >= timeout && cur-hist[0].n < StallMinBytes {
-					logf("spojení %s: data netečou (%d B za %v) – zavírám a navazuji", c.label, cur-hist[0].n, timeout)
+					logf("connection %s: no data (%d B in %v) – closing and resuming", c.label, cur-hist[0].n, timeout)
 					c.Close()
 					return
 				}
@@ -78,9 +77,9 @@ func watchStall(ctx context.Context, c *Conn, timeout time.Duration) func() {
 	return cancel
 }
 
-// --- omezení rychlosti ---
+// --- speed limit ---
 
-// limChunk: s limitem menší bloky (plynulejší rychlost), bez limitu 1 MB.
+// limChunk: smaller blocks with a limit (smoother speed), 1 MB without.
 func limChunk(l *rate.Limiter) int64 {
 	if l.Limit() == rate.Inf {
 		return chunk
@@ -110,8 +109,8 @@ func setLimit(l *rate.Limiter, kbps int) {
 	l.SetLimit(rate.Limit(bps))
 }
 
-// replan: hotové části zůstanou, zbytek se rozdělí tak, aby rozpracovaných segmentů bylo n
-// (změna počtu segmentů za běhu / u rozdělaného souboru – nic se nestahuje znovu).
+// replan: finished parts stay, the rest is split so that there are n unfinished segments
+// (segment count changed while running / for a partial file – nothing is downloaded again).
 func replan(segs []Segment, n int, minSeg int64) []Segment {
 	var done, rem []Segment
 	for _, s := range segs {
@@ -137,7 +136,7 @@ func replan(segs []Segment, n int, minSeg int64) []Segment {
 		rem[bi].End = mid
 		rem = append(rem, Segment{Start: mid, End: b.End})
 	}
-	// méně segmentů: navazující nedokončené kusy slít (nejmenší dvojice první)
+	// fewer segments: merge adjacent unfinished pieces (smallest pairs first)
 	sort.Slice(rem, func(i, j int) bool { return rem[i].Start < rem[j].Start })
 	for len(rem) > n {
 		bi := -1
@@ -147,12 +146,12 @@ func replan(segs []Segment, n int, minSeg int64) []Segment {
 			}
 		}
 		if bi < 0 {
-			break // nesouvislé zbytky – poběží max n naráz (semafor)
+			break // non-contiguous leftovers – at most n run at once (semaphore)
 		}
 		rem[bi].End = rem[bi+1].End
 		rem = append(rem[:bi+1], rem[bi+2:]...)
 	}
-	// hotové sousední kusy slít (ať seznam neroste)
+	// merge adjacent finished pieces (so the list does not grow)
 	sort.Slice(done, func(i, j int) bool { return done[i].Start < done[j].Start })
 	var merged []Segment
 	for _, d := range done {
@@ -177,7 +176,7 @@ func unfinished(segs []Segment) int {
 	return n
 }
 
-// planSegments rozdělí soubor na n segmentů (malé soubory = 1 segment).
+// planSegments splits a file into n segments (small files = 1 segment).
 func planSegments(size int64, n int, minSeg int64) []Segment {
 	if size <= 0 {
 		return []Segment{{Start: 0, End: 0}}
@@ -201,21 +200,21 @@ func planSegments(size int64, n int, minSeg int64) []Segment {
 	return segs
 }
 
-// segmentRunner: segment se přenáší ve smyčce s vlastním navazováním, dokud není hotový,
-// nepřijde fatální chyba nebo pauza (ctx).
+// segmentRunner: a segment transfers in a loop with its own resuming until it is done,
+// a fatal error occurs or it is paused (ctx).
 type segRun struct {
 	e    *Engine
 	it   *Item
 	srv  Server
 	idx  int
 	prog *progress
-	// commit uloží Done (pod zámkem enginu)
+	// commit stores Done (under the engine lock)
 	commit func(idx int, done int64)
 	active *atomic.Int32
-	retry  func(attempt int, err error) // hlášení navazování do UI
+	retry  func(attempt int, err error) // reports reconnecting to the UI
 }
 
-// backoff: 1,2,4,8,… s, strop z nastavení (výchozí 10 s – hotspot: po návratu signálu navázat rychle).
+// backoff: 1,2,4,8,… s, capped by settings (default 10 s – hotspot: reconnect quickly once the signal is back).
 func backoff(attempt int, maxDelay time.Duration) time.Duration {
 	d := time.Second << min(attempt, 10)
 	if d > maxDelay {
@@ -236,7 +235,7 @@ func (r *segRun) run(ctx context.Context) error {
 		err := r.once(ctx)
 		if err == nil {
 			attempt = 0
-			continue // kontrola hotovo nahoře
+			continue // done-check at the top
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -246,12 +245,12 @@ func (r *segRun) run(ctx context.Context) error {
 		}
 		var uh *UnknownHostError
 		if errors.As(err, &uh) {
-			return fatal(fmt.Errorf("%v – připoj se k serveru v prohlížeči a potvrď otisk", err))
+			return fatal(Errf("%v – connect to the server in the browser and confirm the fingerprint", err))
 		}
 		attempt++
-		logf("%s [seg %d]: výpadek, pokus %d: %v", r.it.Remote, r.idx, attempt, err)
+		logf("%s [seg %d]: outage, attempt %d: %v", r.it.Remote, r.idx, attempt, err)
 		if mr := r.e.Settings().MaxRetries; mr > 0 && attempt > mr {
-			return fatal(fmt.Errorf("vzdáno po %d pokusech: %w", mr, err))
+			return fatal(Errf("gave up after %d attempts: %w", mr, err))
 		}
 		r.retry(attempt, err)
 		select {
@@ -269,7 +268,7 @@ func (r *segRun) once(ctx context.Context) error {
 	}
 	ok := false
 	defer func() { release(ok) }()
-	// pauza / zrušení musí odblokovat i visící I/O
+	// pause / cancel must also unblock hanging I/O
 	stopCtx := context.AfterFunc(ctx, c.Close)
 	defer stopCtx()
 
@@ -285,7 +284,7 @@ func (r *segRun) once(ctx context.Context) error {
 		err = r.upload(ctx, c)
 	}
 	if err != nil && c.Dead() && ctx.Err() == nil {
-		err = fmt.Errorf("spojení přerušeno: %w", err)
+		err = Errf("connection interrupted: %w", err)
 	}
 	ok = err == nil
 	return err
@@ -300,7 +299,7 @@ func (r *segRun) download(ctx context.Context, c *Conn) error {
 	defer rf.Close()
 	lf, err := os.OpenFile(r.it.TempLocal(), os.O_RDWR, 0o644)
 	if err != nil {
-		return fatal(fmt.Errorf("lokální soubor: %w", err))
+		return fatal(Errf("local file: %w", err))
 	}
 	defer lf.Close()
 
@@ -312,7 +311,7 @@ func (r *segRun) download(ctx context.Context, c *Conn) error {
 		if pending == 0 {
 			return nil
 		}
-		if err := lf.Sync(); err != nil { // Done se posune až když je to fyzicky na disku
+		if err := lf.Sync(); err != nil { // Done advances only once it is physically on disk
 			return fatal(err)
 		}
 		r.commit(r.idx, pos-seg.Start)
@@ -333,7 +332,7 @@ func (r *segRun) download(ctx context.Context, c *Conn) error {
 		got, rerr := rf.ReadAt(buf[:n], pos)
 		if got > 0 {
 			if _, werr := lf.WriteAt(buf[:got], pos); werr != nil {
-				return fatal(fmt.Errorf("zápis na disk: %w", werr))
+				return fatal(Errf("writing to disk: %w", werr))
 			}
 			pos += int64(got)
 			pending += int64(got)
@@ -347,11 +346,11 @@ func (r *segRun) download(ctx context.Context, c *Conn) error {
 		if rerr != nil {
 			if errors.Is(rerr, io.EOF) && pos < seg.End {
 				flush()
-				// EOF vrací i spojení, které právě zavřel hlídač toku – soubor se ověří znovu
+				// EOF is also returned by a connection the flow watchdog just closed – the file is checked again
 				if fi, serr := rf.Stat(); serr != nil || fi.Size() >= seg.End {
-					return fmt.Errorf("čtení přerušeno (spojení zavřeno)")
+					return Err("read interrupted (connection closed)")
 				}
-				return fmt.Errorf("soubor na serveru je kratší, než byl (%d < %d)", pos, seg.End)
+				return Errf("the file on the server is shorter than it was (%d < %d)", pos, seg.End)
 			}
 			if !errors.Is(rerr, io.EOF) {
 				flush()
@@ -369,7 +368,7 @@ func (r *segRun) upload(ctx context.Context, c *Conn) error {
 	seg := r.e.segment(r.it.ID, r.idx)
 	lf, err := os.Open(r.it.Local)
 	if err != nil {
-		return fatal(fmt.Errorf("lokální soubor: %w", err))
+		return fatal(Errf("local file: %w", err))
 	}
 	defer lf.Close()
 	rf, err := c.FS.Create(r.it.TempRemote(), false)
@@ -392,11 +391,11 @@ func (r *segRun) upload(ctx context.Context, c *Conn) error {
 		got, rerr := lf.ReadAt(buf[:n], pos)
 		if rerr != nil && !(errors.Is(rerr, io.EOF) && int64(got) == n) {
 			if errors.Is(rerr, io.EOF) {
-				return fatal(errors.New("lokální soubor se během nahrávání zkrátil"))
+				return fatal(Err("the local file got shorter during upload"))
 			}
 			return fatal(rerr)
 		}
-		// WriteAt se vrátí až po potvrzení všech paketů serverem → Done je bezpečné
+		// WriteAt returns only after the server acknowledged all packets → Done is safe
 		if _, werr := rf.WriteAt(buf[:got], pos); werr != nil {
 			return werr
 		}
@@ -407,13 +406,13 @@ func (r *segRun) upload(ctx context.Context, c *Conn) error {
 	return nil
 }
 
-// uploadStream: nahrávání jedním proudem (FTP, WebDAV, S3). Kde jde navázat (FTP), začíná
-// od skutečné velikosti rozpracovaného souboru na serveru; jinak vždy od začátku a hotovo je
-// až po potvrzení serverem (Close).
+// uploadStream: single-stream upload (FTP, WebDAV, S3). Where resuming works (FTP) it starts
+// from the real size of the partial file on the server; otherwise always from the start, and done
+// only after the server confirmed it (Close).
 func (r *segRun) uploadStream(ctx context.Context, c *Conn, caps Caps) error {
 	seg := r.e.segment(r.it.ID, r.idx)
 	if seg.Start != 0 {
-		return fatal(errors.New("nahrávání po částech tenhle typ serveru neumí – dej „Přenést znovu“"))
+		return fatal(Err("this server type cannot upload in parts – use “Transfer again”"))
 	}
 	done := int64(0)
 	if caps.ResumeUpload && seg.Done > 0 {
@@ -428,7 +427,7 @@ func (r *segRun) uploadStream(ctx context.Context, c *Conn, caps Caps) error {
 	}
 	lf, err := os.Open(r.it.Local)
 	if err != nil {
-		return fatal(fmt.Errorf("lokální soubor: %w", err))
+		return fatal(Errf("local file: %w", err))
 	}
 	defer lf.Close()
 	rf, err := c.FS.Create(r.it.TempRemote(), done == 0)
@@ -455,7 +454,7 @@ func (r *segRun) uploadStream(ctx context.Context, c *Conn, caps Caps) error {
 		got, rerr := lf.ReadAt(buf[:n], pos)
 		if rerr != nil && !(errors.Is(rerr, io.EOF) && int64(got) == n) {
 			if errors.Is(rerr, io.EOF) {
-				return fatal(errors.New("lokální soubor se během nahrávání zkrátil"))
+				return fatal(Err("the local file got shorter during upload"))
 			}
 			return fatal(rerr)
 		}
@@ -464,8 +463,8 @@ func (r *segRun) uploadStream(ctx context.Context, c *Conn, caps Caps) error {
 		}
 		pos += int64(got)
 		r.prog.add(got)
-		// FTP: průběžně (po výpadku se stejně začne od velikosti na serveru), ale nikdy ne
-		// „hotovo“ – to až po potvrzení serverem; jinak by se přerušený segment už nezopakoval
+		// FTP: continuously (after an outage it restarts from the size on the server anyway), but never
+		// "done" – only after the server confirmed it; otherwise an interrupted segment would not be repeated
 		if caps.ResumeUpload {
 			r.commit(r.idx, min(pos, seg.End-1))
 		}
@@ -478,9 +477,9 @@ func (r *segRun) uploadStream(ctx context.Context, c *Conn, caps Caps) error {
 	return nil
 }
 
-// --- příprava a dokončení položky (na jednom spojení) ---
+// --- preparing and finishing an item (on one connection) ---
 
-// StallTimeout z nastavení (testy ho přepisují přes StallOverride).
+// StallTimeout from settings (tests override it via StallOverride).
 var StallOverride time.Duration
 
 func StallTimeout(s Settings) time.Duration {
@@ -494,13 +493,13 @@ func (e *Engine) withConn(ctx context.Context, srv Server, fn func(c *Conn) erro
 	return e.withConnT(ctx, srv, 0, fn)
 }
 
-// withConnT: krátká operace na spojení z poolu s navazováním. limit=0 → hlídač toku dat;
-// limit>0 → dlouhá operace (hash na serveru), kde data netečou – hlídá jen keepalive + tvrdý limit.
+// withConnT: a short operation on a pooled connection with resuming. limit=0 → data-flow watchdog;
+// limit>0 → long operation (hash on the server) without data flow – only keepalive + a hard limit.
 func (e *Engine) withConnT(ctx context.Context, srv Server, limit time.Duration, fn func(c *Conn) error) error {
 	return e.withConnX(ctx, srv, limit, false, fn)
 }
 
-// withConnX: extra = spojení mimo strop přenosů (jen kontrola hashe, viz pool.getX).
+// withConnX: extra = a connection outside the transfer cap (hash verification only, see pool.getX).
 func (e *Engine) withConnX(ctx context.Context, srv Server, limit time.Duration, extra bool, fn func(c *Conn) error) error {
 	attempt := 0
 	for {
@@ -510,7 +509,7 @@ func (e *Engine) withConnX(ctx context.Context, srv Server, limit time.Duration,
 			if limit > 0 {
 				err = callTimeout(c, limit, func() error { return fn(c) })
 			} else {
-				// metadata (stat/mkdir/rename) – odpověď musí přijít do StallTimeout
+				// metadata (stat/mkdir/rename) – the reply must arrive within StallTimeout
 				err = callTimeout(c, StallTimeout(e.Settings())+5*time.Second, func() error { return fn(c) })
 			}
 			stop()
@@ -524,7 +523,7 @@ func (e *Engine) withConnX(ctx context.Context, srv Server, limit time.Duration,
 		}
 		var uh *UnknownHostError
 		if errors.As(err, &uh) {
-			return fatal(fmt.Errorf("%v – připoj se k serveru v prohlížeči a potvrď otisk", err))
+			return fatal(Errf("%v – connect to the server in the browser and confirm the fingerprint", err))
 		}
 		attempt++
 		if mr := e.Settings().MaxRetries; mr > 0 && attempt > mr {
@@ -539,17 +538,17 @@ func (e *Engine) withConnX(ctx context.Context, srv Server, limit time.Duration,
 	}
 }
 
-// callTimeout: operace bez vlastního timeoutu (sftp) – po limitu se spojení zavře, tím se odblokuje.
+// callTimeout: operations without their own timeout (sftp) – after the limit the connection is closed, which unblocks them.
 func callTimeout(c *Conn, d time.Duration, fn func() error) error {
 	t := time.AfterFunc(d, c.Close)
 	err := fn()
 	if !t.Stop() && err != nil {
-		err = fmt.Errorf("server neodpověděl do %v: %w", d, err)
+		err = Errf("the server did not answer within %v: %w", d, err)
 	}
 	return err
 }
 
-// prepare: zjistí velikost/mtime zdroje, pozná změnu zdroje mezi navázáními, založí .part soubory.
+// prepare: gets size/mtime of the source, detects source changes between resumes, creates .part files.
 func (e *Engine) prepare(ctx context.Context, it *Item, srv Server) error {
 	if it.Dir == Download {
 		var size, mtime int64
@@ -559,7 +558,7 @@ func (e *Engine) prepare(ctx context.Context, it *Item, srv Server) error {
 				return err
 			}
 			if fi.IsDir() {
-				return fatal(errors.New("na serveru je to složka, ne soubor"))
+				return fatal(Err("that is a folder on the server, not a file"))
 			}
 			size, mtime = fi.Size(), fi.ModTime().Unix()
 			return nil
@@ -581,14 +580,14 @@ func (e *Engine) prepare(ctx context.Context, it *Item, srv Server) error {
 		changed := it.Segments != nil && (it.Size != size || it.Mtime != mtime)
 		if it.Segments == nil || changed || (partMissing && it.DoneBytes() > 0) {
 			if changed {
-				it.Note = "soubor se na serveru změnil – stahuji znovu od začátku"
+				it.Note = T("the file changed on the server – downloading again from the start")
 				it.Restarts++
 			} else if partMissing && it.DoneBytes() > 0 {
-				it.Note = "rozstažený soubor zmizel – stahuji znovu"
+				it.Note = T("the partial file disappeared – downloading again")
 			}
 			it.Size, it.Mtime = size, mtime
 			it.Segments = planSegments(size, e.settings.Segments, int64(e.settings.MinSegmentMB)<<20)
-			it.Existing, it.Adopted = false, 0 // od nuly: převzatý obsah se přepíše
+			it.Existing, it.Adopted = false, 0 // from zero: adopted content gets overwritten
 			partMissing = true
 		}
 		e.mu.Unlock()
@@ -606,7 +605,7 @@ func (e *Engine) prepare(ctx context.Context, it *Item, srv Server) error {
 		defer f.Close()
 		if fi, _ := f.Stat(); fi != nil && fi.Size() != size {
 			if err := f.Truncate(size); err != nil {
-				return fatal(fmt.Errorf("nedostatek místa? %w", err))
+				return fatal(Errf("out of disk space? %w", err))
 			}
 		}
 		return nil
@@ -630,7 +629,7 @@ func (e *Engine) prepare(ctx context.Context, it *Item, srv Server) error {
 	changed := it.Segments != nil && (it.Size != size || it.Mtime != mtime)
 	fresh := it.Segments == nil || changed
 	if changed {
-		it.Note = "lokální soubor se změnil – nahrávám znovu od začátku"
+		it.Note = T("the local file changed – uploading again from the start")
 		it.Restarts++
 	}
 	if fresh {
@@ -648,7 +647,7 @@ func (e *Engine) prepare(ctx context.Context, it *Item, srv Server) error {
 		if fresh || (err != nil && done > 0) {
 			if !fresh {
 				e.mu.Lock()
-				it.Note = "rozpracovaný soubor na serveru zmizel – nahrávám znovu"
+				it.Note = T("the partial file on the server disappeared – uploading again")
 				it.Segments = planSegments(size, e.segsFor(it, srv), int64(e.settings.MinSegmentMB)<<20)
 				e.mu.Unlock()
 			}
@@ -662,12 +661,12 @@ func (e *Engine) prepare(ctx context.Context, it *Item, srv Server) error {
 	})
 }
 
-// finish: hash (volitelně), přejmenování .part → cíl, mtime.
+// finish: hash (optional), rename .part → destination, mtime.
 func (e *Engine) finish(ctx context.Context, it *Item, srv Server) error {
 	verify := e.Settings().Verify
 	if verify {
 		e.setStatus(it.ID, StVerifying, "")
-		e.kick() // data jsou stažená → místo pro další soubor hned
+		e.kick() // the data is downloaded → free the slot for the next file right away
 		res, err := e.verify(ctx, it, srv)
 		if err != nil {
 			return err
@@ -678,13 +677,13 @@ func (e *Engine) finish(ctx context.Context, it *Item, srv Server) error {
 	}
 	e.mu.Lock()
 	if it.Adopted > 0 && it.Adopted == it.Size {
-		it.Note = "už byl hotový – nic se nepřenášelo"
+		it.Note = T("already complete – nothing was transferred")
 	} else if it.Adopted > 0 {
-		it.Note = fmt.Sprintf("navázáno na existující soubor (převzato %s)", humanBytes(it.Adopted))
+		it.Note = Tf("resumed an existing file (%s adopted)", humanBytes(it.Adopted))
 	}
 	e.mu.Unlock()
 	if it.Dir == Download {
-		// cílové jméno (přepsat / přejmenovat / přeskočit) se rozhodlo při zařazení do fronty
+		// the destination name (overwrite / rename / skip) was decided when queueing
 		if _, err := os.Stat(it.Local); err == nil {
 			os.Remove(it.Local)
 		}
@@ -697,7 +696,7 @@ func (e *Engine) finish(ctx context.Context, it *Item, srv Server) error {
 	}
 	return e.withConn(ctx, srv, func(c *Conn) error {
 		if err := c.FS.PosixRename(it.TempRemote(), it.Remote); err != nil {
-			// server bez posix-rename rozšíření
+			// server without the posix-rename extension
 			c.FS.Remove(it.Remote)
 			if err2 := c.FS.Rename(it.TempRemote(), it.Remote); err2 != nil {
 				return err2

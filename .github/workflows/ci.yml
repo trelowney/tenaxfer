@@ -8,7 +8,7 @@ on:
 
 permissions:
   contents: write
-  actions: write # úklid artefaktů a cache
+  actions: write # cleanup of artifacts and caches
 
 jobs:
   test-linux:
@@ -42,7 +42,7 @@ jobs:
           sudo useradd -M u
           sudo mkdir -p /srv/smbdata && sudo chmod 777 /srv/smbdata
           printf '[global]\nserver min protocol = SMB2\nsmb ports = 4450\nbind interfaces only = yes\ninterfaces = lo\nmap to guest = never\npid directory = /srv/smbstate\nlock directory = /srv/smbstate\nstate directory = /srv/smbstate\ncache directory = /srv/smbstate\nprivate dir = /srv/smbstate\nlog file = /srv/smbstate/log.smbd\nncalrpc dir = /srv/smbstate/ncalrpc\n[data]\npath = /srv/smbdata\nread only = no\nvalid users = u\nforce create mode = 0666\n' | sudo tee /etc/samba/spojka.conf >/dev/null
-          printf 'heslo\nheslo\n' | sudo smbpasswd -c /etc/samba/spojka.conf -a -s u >/dev/null
+          printf 'secret\nsecret\n' | sudo smbpasswd -c /etc/samba/spojka.conf -a -s u >/dev/null
           sudo smbd -s /etc/samba/spojka.conf -D
           for i in $(seq 20); do ss -ltn | grep -q ':4450 ' && break; sleep 0.5; done
           ss -ltn | grep ':4450 ' || { sudo sh -c 'cat /srv/smbstate/log.smbd'; exit 1; }
@@ -79,7 +79,7 @@ jobs:
           go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
           wails build -s -clean -trimpath -platform windows/amd64 -ldflags "-X main.version=$v"
           Get-Item build/bin/Spojka.exe | Format-List Name,Length
-      - name: Smoke test (spustit, okno, snímek)
+      - name: Smoke test (start, window, screenshot)
         shell: pwsh
         run: |
           $p = Start-Process build/bin/Spojka.exe -PassThru
@@ -91,9 +91,9 @@ jobs:
           [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
           $bmp.Save("smoke.png")
           $p.Refresh(); "okno: '$($p.MainWindowTitle)'"
-          if (-not (Test-Path build/bin/Spojka-data/settings.json) -and -not (Test-Path build/bin/Spojka-data)) { throw "portable data dir nevznikl" }
+          if (-not (Test-Path build/bin/Spojka-data/settings.json) -and -not (Test-Path build/bin/Spojka-data)) { throw "portable data dir was not created" }
           Stop-Process $p
-      - name: Okno si pamatuje pozici; chybějící monitor → hlavní
+      - name: Window remembers its position; missing monitor → primary
         shell: pwsh
         run: |
           Add-Type -AssemblyName System.Windows.Forms
@@ -105,30 +105,30 @@ jobs:
             [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int cx, int cy, uint f);
           }
           "@
-          $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea; "pracovní plocha: $wa"
+          $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea; "work area: $wa"
           $data = "build/bin/Spojka-data"
           function Run([scriptblock]$check) {
             $p = Start-Process build/bin/Spojka.exe -PassThru
             $h = [IntPtr]::Zero
             for ($i = 0; $i -lt 40 -and $h -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 500; $p.Refresh(); $h = $p.MainWindowHandle }
-            if ($h -eq [IntPtr]::Zero) { Stop-Process $p -ErrorAction SilentlyContinue; throw "okno se neukázalo" }
+            if ($h -eq [IntPtr]::Zero) { Stop-Process $p -ErrorAction SilentlyContinue; throw "the window did not appear" }
             Start-Sleep 2
             $r = New-Object RECT; [W]::GetWindowRect($h, [ref]$r) | Out-Null
             try { & $check $r $h } finally { Stop-Process $p; $p.WaitForExit() }
           }
           function Put($l, $t, $w, $hh) { "{`"normal`":{`"L`":$l,`"T`":$t,`"R`":$($l+$w),`"B`":$($t+$hh)},`"max`":false}" | Set-Content "$data/window.json" -NoNewline }
-          # 1) uložená pozice na hlavním monitoru → přesně tam
+          # 1) saved position on the primary monitor → exactly there
           $x = $wa.X + 30; $y = $wa.Y + 20
           Put $x $y 840 560
-          Run { param($r) "1: $($r.L),$($r.T),$($r.R),$($r.B)"; if ([math]::Abs($r.L-$x) -gt 2 -or [math]::Abs($r.T-$y) -gt 2 -or ($r.R-$r.L) -lt 838 -or [math]::Abs($r.B-$r.T-560) -gt 2) { throw "pozice se neobnovila" } }
-          # 2) monitor, který neexistuje (x = 9000) → na střed hlavního
+          Run { param($r) "1: $($r.L),$($r.T),$($r.R),$($r.B)"; if ([math]::Abs($r.L-$x) -gt 2 -or [math]::Abs($r.T-$y) -gt 2 -or ($r.R-$r.L) -lt 838 -or [math]::Abs($r.B-$r.T-560) -gt 2) { throw "the position was not restored" } }
+          # 2) a monitor that does not exist (x = 9000) → centred on the primary
           Put 9000 100 840 560
-          Run { param($r) "2: $($r.L),$($r.T),$($r.R),$($r.B)"; if ($r.L -lt $wa.Left -or $r.R -gt $wa.Right -or $r.T -lt $wa.Top -or $r.B -gt $wa.Bottom) { throw "okno není na hlavním monitoru" } }
-          # 3) uživatel okno přesune → uloží se
+          Run { param($r) "2: $($r.L),$($r.T),$($r.R),$($r.B)"; if ($r.L -lt $wa.Left -or $r.R -gt $wa.Right -or $r.T -lt $wa.Top -or $r.B -gt $wa.Bottom) { throw "the window is not on the primary monitor" } }
+          # 3) the user moves the window → it is saved
           Run { param($r, $h) [W]::SetWindowPos($h, [IntPtr]::Zero, $wa.X + 50, $wa.Y + 40, 860, 580, 0x14) | Out-Null; Start-Sleep 5
                 $q = New-Object RECT; [W]::GetWindowRect($h, [ref]$q) | Out-Null
                 $s = Get-Content "$data/window.json" | ConvertFrom-Json; "3: $($s.normal.L),$($s.normal.T),$($s.normal.R),$($s.normal.B) okno $($q.L),$($q.T),$($q.R),$($q.B)"
-                if ($s.normal.L -ne $wa.X + 50 -or $s.normal.T -ne $wa.Y + 40 -or ($s.normal.R - $s.normal.L) -ne ($q.R - $q.L)) { throw "nová pozice se neuložila" } }
+                if ($s.normal.L -ne $wa.X + 50 -or $s.normal.T -ne $wa.Y + 40 -or ($s.normal.R - $s.normal.L) -ne ($q.R - $q.L)) { throw "the new position was not saved" } }
       - name: Tray icon only when "close to tray" is on
         shell: pwsh
         run: |
@@ -163,9 +163,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # draft only – the publish job makes it public once ALL test jobs passed; no artifacts – exe only in the release; tag s pomlčkou (v0.2.0-rc1) = testovací pre-release i se snímkem okna
+          # draft only – the publish job makes it public once ALL test jobs passed; no artifacts – exe only in the release; a tag with a dash (v0.2.0-rc1) = test pre-release including the window screenshot
           if ("$env:GITHUB_REF_NAME".Contains("-")) {
-            gh release create "$env:GITHUB_REF_NAME" build/bin/Spojka.exe smoke.png --draft --prerelease --title "Spojka $env:GITHUB_REF_NAME (test)" --notes "Testovací build."
+            gh release create "$env:GITHUB_REF_NAME" build/bin/Spojka.exe smoke.png --draft --prerelease --title "Spojka $env:GITHUB_REF_NAME (test)" --notes "Test build."
           } else {
             gh release create "$env:GITHUB_REF_NAME" build/bin/Spojka.exe --draft --title "Spojka $env:GITHUB_REF_NAME" --notes-file CHANGELOG-release.md
           }
@@ -179,13 +179,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release edit "$GITHUB_REF_NAME" --draft=false -R "$GITHUB_REPOSITORY"
 
-  # pojistka: v repu nesmí zůstat žádné artefakty ani cache
+  # safety net: no artifacts or caches may remain in the repo
   cleanup:
     needs: [test-linux, windows-tests, windows, publish]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Smazat artefakty a cache
+      - name: Delete artifacts and caches
         env:
           GH_TOKEN: ${{ github.token }}
           R: ${{ github.repository }}

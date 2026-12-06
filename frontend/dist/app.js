@@ -1,14 +1,14 @@
 "use strict";
-/* Spojka – UI okna (dva panely: počítač | server, dole fronta). Backend: window.go.main.App (Wails). */
+/* Spojka – the window UI (two panels: this PC | server, the queue below). Backend: window.go.main.App (Wails). */
 
 const A = () => window.go.main.App;
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-/* ---------- formátování ---------- */
+/* ---------- formatting ---------- */
 const nf1 = new Intl.NumberFormat("cs-CZ", { maximumFractionDigits: 1 });
-// volné místo v panelech: během přenosů obnovit nejvýš jednou za 10 s, po doběhnutí hned
+// free space in the panels: during transfers refresh at most once per 10 s, right away when they finish
 let freeAt = 0, freeBusy = false;
 function freeTick() {
   const busy = st.queue.some((x) => ACTIVE.includes(x.status));
@@ -45,12 +45,12 @@ const kbToMB = (kb) => (kb > 0 ? Math.round((kb / 1024) * 10) / 10 : "");
 /* ---------- toast, modal, menu ---------- */
 let toastT;
 function toast(msg, err = false) {
-  const t = $("#toast");
-  t.textContent = msg;
-  t.className = "toast" + (err ? " err" : "");
-  t.hidden = false;
+  const tb = $("#toast");
+  tb.textContent = msg;
+  tb.className = "toast" + (err ? " err" : "");
+  tb.hidden = false;
   clearTimeout(toastT);
-  toastT = setTimeout(() => (t.hidden = true), err ? 6000 : 3000);
+  toastT = setTimeout(() => (tb.hidden = true), err ? 6000 : 3000);
 }
 const fail = (e) => toast(String(e?.message ?? e), true);
 
@@ -81,12 +81,12 @@ $("#modalBack").addEventListener("mousedown", (e) => { if (e.target.id === "moda
 
 function confirmBox(title, text, okLabel = "OK", danger = false) {
   return modal(`<h2>${esc(title)}</h2><p>${text}</p><div class="foot">
-    <button class="ghost" data-x="0">Zrušit</button><button class="${danger ? "danger" : ""}" data-x="1" autofocus>${esc(okLabel)}</button></div>`,
+    <button class="ghost" data-x="0">${t("Cancel")}</button><button class="${danger ? "danger" : ""}" data-x="1" autofocus>${esc(okLabel)}</button></div>`,
     (m, close) => $$("[data-x]", m).forEach((b) => (b.onclick = () => close(b.dataset.x === "1"))));
 }
 function promptBox(title, label, value = "") {
   return modal(`<h2>${esc(title)}</h2><div class="row"><label>${esc(label)}</label><input type="text" id="pv" value="${esc(value)}" autofocus spellcheck="false"></div>
-    <div class="foot"><button class="ghost" data-x="0">Zrušit</button><button data-x="1">OK</button></div>`,
+    <div class="foot"><button class="ghost" data-x="0">${t("Cancel")}</button><button data-x="1">OK</button></div>`,
     (m, close) => {
       const i = $("#pv", m);
       const dot = value.lastIndexOf(".");
@@ -122,7 +122,7 @@ function showMenu(x, y, items) {
 const hideMenu = () => ($("#menu").hidden = true);
 document.addEventListener("mousedown", (e) => { if (!e.target.closest("#menu")) hideMenu(); });
 
-/* ---------- stav ---------- */
+/* ---------- state ---------- */
 const st = {
   servers: [], cur: "", connected: false, settings: null, queue: [], edits: [],
   focus: "R", // "L" | "R" | "Q"
@@ -130,7 +130,7 @@ const st = {
 };
 
 /* =========================================================
-   Panel (společný pro počítač i server)
+   Panel (shared by this PC and the server)
    ========================================================= */
 class Pane {
   constructor(el, side) {
@@ -166,7 +166,7 @@ class Pane {
     this.tb.addEventListener("contextmenu", (e) => { e.preventDefault(); const tr = e.target.closest("tr"); if (tr?.dataset.up) this.bgMenu(e); else if (tr) this.rowMenu(e); });
     this.wrap.addEventListener("contextmenu", (e) => { if (e.target.closest("tbody tr")) return; e.preventDefault(); this.bgMenu(e); });
     this.wrap.addEventListener("mousedown", (e) => { if (!e.target.closest("tr") && e.target.closest(".listwrap") && !e.target.closest("thead")) { this.sel.clear(); this.render(); } });
-    // přetažení mezi panely
+    // dragging between panels
     this.tb.addEventListener("dragstart", (e) => {
       const tr = e.target.closest("tr");
       if (!tr || !this.sel.has(tr.dataset.p)) { e.preventDefault(); return; }
@@ -190,7 +190,7 @@ class Pane {
     });
   }
 
-  // load: vrací true, když se složka načetla. quiet = bez hlášky (zkouší se, jestli existuje).
+  // load: returns true when the folder loaded. quiet = no message (checking whether it exists).
   async load(dir, keepSel = false, quiet = false) {
     if (!this.ready) { this.render(); return false; }
     try {
@@ -217,8 +217,8 @@ class Pane {
       return false;
     }
   }
-  // loadNearest: naposledy otevřená složka už nemusí existovat → zkouší nadřazené, dokud
-  // se nějaká neotevře; nakonec náhradní (domovská / start). Vrací true, když se něco otevřelo.
+  // loadNearest: the last opened folder may no longer exist → tries parents until
+  // one opens; finally a fallback (home / start). Returns true when something opened.
   async loadNearest(dir, fallback) {
     for (let d = dir, i = 0; d && i < 64; i++) {
       if (await this.load(d, false, true)) return true;
@@ -228,7 +228,7 @@ class Pane {
     }
     return fallback ? this.load(fallback) : false;
   }
-  get root() { return this.local && this.dir === ""; } // „Tento počítač“: disky a známé složky
+  get root() { return this.local && this.dir === ""; } // "This PC": drives and known folders
   get hasParent() { return this.local ? !!this.dir : !!this.dir && this.dir !== "/"; }
   async up() {
     if (!this.ready) return;
@@ -250,7 +250,7 @@ class Pane {
   }
   entry(p) { return this.entries.find((e) => e.path === p); }
 
-  /* --- oblíbené a nedávné složky --- */
+  /* --- favourite and recent folders --- */
   histKey() { return this.local ? "spojka.hist.L" : "spojka.hist.R." + st.cur; }
   history() { try { return JSON.parse(localStorage.getItem(this.histKey())) || []; } catch (_) { return []; } }
   pushHistory(dir) {
@@ -274,7 +274,7 @@ class Pane {
         const sv = st.servers.find((x) => x.id === st.cur);
         if (sv) sv.bookmarks = list;
       }
-      toast(list.includes(this.dir) ? "Přidáno do oblíbených" : "Odebráno z oblíbených");
+      toast(list.includes(this.dir) ? t("Added to favourites") : t("Removed from favourites"));
       this.renderNav();
     } catch (e) { fail(e); }
   }
@@ -287,16 +287,16 @@ class Pane {
     fav.disabled = !this.ready || !this.dir;
     pl.disabled = !this.ready;
     const opt = (p, label) => `<option value="${esc(p)}">${esc(label || p)}</option>`;
-    let html = `<option value="">${this.local ? "Přejít…" : "Oblíbené…"}</option>`;
-    if (this.local && localPlaces.length) html += `<optgroup label="Disky a složky">${localPlaces.map((p) => opt(p.path, p.kind === "drive" ? "Disk " + p.name : p.name)).join("")}</optgroup>`;
-    if (favs.length) html += `<optgroup label="Oblíbené">${favs.map((p) => opt(p)).join("")}</optgroup>`;
+    let html = `<option value="">${this.local ? t("Go to…") : t("Favourites…")}</option>`;
+    if (this.local && localPlaces.length) html += `<optgroup label="${t("Drives and folders")}">${localPlaces.map((p) => opt(p.path, p.kind === "drive" ? t("Drive {0}", p.name) : p.name)).join("")}</optgroup>`;
+    if (favs.length) html += `<optgroup label="${t("Favourites")}">${favs.map((p) => opt(p)).join("")}</optgroup>`;
     const hist = this.ready ? this.history().filter((p) => p !== this.dir).slice(0, 10) : [];
-    if (hist.length) html += `<optgroup label="Nedávné">${hist.map((p) => opt(p)).join("")}</optgroup>`;
-    if (!favs.length && !this.local) html += `<option value="" disabled>(☆ přidá otevřenou složku)</option>`;
+    if (hist.length) html += `<optgroup label="${t("Recent")}">${hist.map((p) => opt(p)).join("")}</optgroup>`;
+    if (!favs.length && !this.local) html += `<option value="" disabled>${t("(☆ adds the open folder)")}</option>`;
     pl.innerHTML = html;
   }
 
-  /* --- porovnání s druhým panelem: jen tady / jiná velikost / stejné --- */
+  /* --- comparison with the other panel: only here / different size / same --- */
   cmpClass(e) {
     if (!st.compare || !this.ready || !other(this).ready) return "";
     const o = other(this).byName();
@@ -318,7 +318,7 @@ class Pane {
     const empty = $(".empty", this.el);
     if (!this.ready) {
       this.tb.innerHTML = "";
-      empty.textContent = st.servers.length ? "Vyber server nahoře a dej Připojit." : "Přidej server tlačítkem ＋ nahoře.";
+      empty.textContent = st.servers.length ? t("Pick a server at the top and click Connect.") : t("Add a server with the ＋ button at the top.");
       empty.classList.add("show");
       $(".path", this.el).value = "";
       this.foot();
@@ -327,8 +327,8 @@ class Pane {
       return;
     }
     const rows = this.visible();
-    // „..“ jako v Total Commanderu: dvojklik = o složku výš (není to položka, nejde vybrat ani přenést)
-    const upRow = this.hasParent ? `<tr class="updir" data-up="1" title="O složku výš (Backspace)"><td class="c-name"><span class="ico dir">▴</span>..</td><td class="c-size"></td><td class="c-date"></td>${this.local ? "" : `<td class="c-mode"></td>`}</tr>` : "";
+    // ".." like in Total Commander: double-click = one folder up (not an item, cannot be selected or transferred)
+    const upRow = this.hasParent ? `<tr class="updir" data-up="1" title="${t("Up one folder (Backspace)")}"><td class="c-name"><span class="ico dir">▴</span>..</td><td class="c-size"></td><td class="c-date"></td>${this.local ? "" : `<td class="c-mode"></td>`}</tr>` : "";
     this.tb.innerHTML = upRow + rows.map((e) => `
       <tr data-p="${esc(e.path)}" class="${this.sel.has(e.path) ? "sel" : ""} ${this.anchor === e.path ? "cur" : ""} ${this.cmpClass(e)}" draggable="true">
         <td class="c-name"><span class="ico ${e.isDir ? "dir" : ""}">${e.isDir ? "▸" : "·"}</span>${esc(e.name)}${e.isLink ? ` <span class="muted">↪</span>` : ""}</td>
@@ -340,13 +340,13 @@ class Pane {
       th.classList.toggle("sorted", th.dataset.sort === this.sort.key);
       th.classList.toggle("rev", th.dataset.sort === this.sort.key && this.sort.rev);
     });
-    empty.textContent = rows.length ? "" : this.filter ? "Nic neodpovídá filtru." : "Prázdná složka.";
+    empty.textContent = rows.length ? "" : this.filter ? t("Nothing matches the filter.") : t("Empty folder.");
     empty.classList.toggle("show", !rows.length);
     this.foot();
     this.updateActions();
     this.renderNav();
   }
-  // volné místo: zjišťuje se mimo výpis (pomalý server ho nezdrží); -1 = nejde zjistit
+  // free space: fetched outside the listing (a slow server does not delay it); -1 = unknown
   async loadFree() {
     const dir = this.dir, id = st.cur;
     if (!dir) { this.free = -1; this.foot(); return; }
@@ -358,19 +358,19 @@ class Pane {
     const f = $(".pane-foot", this.el);
     if (!this.ready) { f.textContent = ""; return; }
     this.footMain(f);
-    if (this.free >= 0 && this.dir) f.insertAdjacentHTML("beforeend", `<span class="free" title="Volné místo na ${this.local ? "disku" : "serveru"}">volno ${bytes(this.free)}</span>`);
+    if (this.free >= 0 && this.dir) f.insertAdjacentHTML("beforeend", `<span class="free" title="${this.local ? t("Free space on the disk") : t("Free space on the server")}">${t("{0} free", bytes(this.free))}</span>`);
   }
   footMain(f) {
     const files = this.entries.filter((e) => !e.isDir);
     const sel = this.selected();
     const sb = sel.reduce((a, e) => a + (e.isDir ? 0 : e.size), 0);
     f.textContent = sel.length
-      ? `vybráno ${sel.length}${sb ? " · " + bytes(sb) : ""}`
-      : `${this.entries.length - files.length} složek, ${files.length} souborů · ${bytes(files.reduce((a, e) => a + e.size, 0))}`;
+      ? t("{0} selected", sel.length) + (sb ? " · " + bytes(sb) : "")
+      : t("{0} folders, {1} files", this.entries.length - files.length, files.length) + " · " + bytes(files.reduce((a, e) => a + e.size, 0));
     if (st.compare && other(this).ready) {
       const c = { only: 0, diff: 0 };
       for (const e of this.entries) { const k = this.cmpClass(e); if (k === "cmp-only") c.only++; else if (k === "cmp-diff") c.diff++; }
-      f.innerHTML = `<span class="cmp-legend"><span><i style="background:var(--accent)"></i>jen tady ${c.only}</span><span><i style="background:var(--warn)"></i>jiná velikost ${c.diff}</span><span>šedě = stejné</span></span>`;
+      f.innerHTML = `<span class="cmp-legend"><span><i style="background:var(--accent)"></i>${t("only here {0}", c.only)}</span><span><i style="background:var(--warn)"></i>${t("different size {0}", c.diff)}</span><span>${t("grey = same")}</span></span>`;
     }
   }
   updateActions() {
@@ -387,7 +387,7 @@ class Pane {
     });
   }
 
-  // jen přebarvit výběr – NEpřestavovat řádky (nový řádek pod myší = dvojklik se nespáruje)
+  // only recolour the selection – do NOT rebuild rows (a new row under the mouse = the double-click would not pair)
   paintSel() {
     for (const tr of this.tb.rows) {
       const p = tr.dataset.p;
@@ -407,13 +407,13 @@ class Pane {
       return;
     }
     const p = tr.dataset.p;
-    if (e.button === 0 && e.detail === 2 && !e.ctrlKey && !e.shiftKey) { // dvojklik = otevřít
+    if (e.button === 0 && e.detail === 2 && !e.ctrlKey && !e.shiftKey) { // double-click = open
       this.pendingSingle = null;
       this.sel = new Set([p]); this.anchor = p;
       return this.activate(this.entry(p));
     }
     if (e.button === 2 && this.sel.has(p)) return;
-    // klik na už vybraný řádek bez modifikátorů: výběr se upraví až na "click" (aby šlo táhnout víc souborů)
+    // click on an already selected row without modifiers: the selection changes only on "click" (so several files can be dragged)
     if (e.button === 0 && this.sel.has(p) && !e.ctrlKey && !e.shiftKey) { this.pendingSingle = p; return; }
     this.pendingSingle = null;
     const rows = this.visible().map((x) => x.path);
@@ -460,7 +460,7 @@ class Pane {
 
   async mkdir() {
     if (this.root) return;
-    const n = await promptBox("Nová složka", "Název");
+    const n = await promptBox(t("New folder"), t("Name"));
     if (!n) return;
     try {
       if (this.local) await A().LocalMkdir(this.dir, n); else await A().Mkdir(st.cur, this.dir, n);
@@ -471,7 +471,7 @@ class Pane {
   }
   async rename(en) {
     if (this.root) return;
-    const n = await promptBox("Přejmenovat", "Nový název", en.name);
+    const n = await promptBox(t("Rename"), t("New name"), en.name);
     if (!n || n === en.name) return;
     try {
       if (this.local) await A().LocalRename(en.path, n); else await A().Rename(st.cur, en.path, n);
@@ -481,10 +481,10 @@ class Pane {
   async del(sel) {
     if (!sel.length || this.root) return;
     const dirs = sel.filter((x) => x.isDir).length;
-    const what = sel.length === 1 ? `<b>${esc(sel[0].name)}</b>` : `${sel.length} položek`;
+    const what = sel.length === 1 ? `<b>${esc(sel[0].name)}</b>` : t("{0} items", sel.length);
     const ok = this.local
-      ? await confirmBox("Smazat", `Přesunout ${what} do Koše?`, "Do Koše", true)
-      : await confirmBox("Smazat ze serveru", `Opravdu smazat ${what} na serveru?${dirs ? " Složky se smažou i s obsahem." : ""} <b>Nejde to vrátit.</b>`, "Smazat", true);
+      ? await confirmBox(t("Delete"), t("Move {0} to the Recycle Bin?", what), t("Move to Recycle Bin"), true)
+      : await confirmBox(t("Delete from server"), t("Really delete {0} on the server?", what) + (dirs ? " " + t("Folders are deleted with their contents.") : "") + " <b>" + t("This cannot be undone.") + "</b>", t("Delete"), true);
     if (!ok) return;
     try {
       if (this.local) await A().LocalDelete(sel.map((x) => x.path)); else await A().Delete(st.cur, sel.map((x) => x.path));
@@ -497,45 +497,45 @@ class Pane {
     if (!sel.length) return;
     const one = sel.length === 1 ? sel[0] : null;
     const can = other(this).ready;
-    const copy = () => { A().CopyText(sel.map((x) => x.path).join("\n")); toast("Zkopírováno"); };
+    const copy = () => { A().CopyText(sel.map((x) => x.path).join("\n")); toast(t("Copied")); };
     const items = this.root ? [
-      one && { label: "Otevřít", key: "Enter", run: () => this.activate(one) },
-      { label: "Ukázat v Průzkumníku", run: () => A().OpenLocal(sel[0].path) },
+      one && { label: t("Open"), key: "Enter", run: () => this.activate(one) },
+      { label: t("Show in Explorer"), run: () => A().OpenLocal(sel[0].path) },
     ] : this.local ? [
-      one && { label: "Otevřít", key: "Enter", run: () => this.activate(one) },
-      { label: "Nahrát na server →", disabled: !can, run: () => upload(sel.map((x) => x.path), panes.R.dir) },
+      one && { label: t("Open"), key: "Enter", run: () => this.activate(one) },
+      { label: t("Upload to server →"), disabled: !can, run: () => upload(sel.map((x) => x.path), panes.R.dir) },
       "-",
-      one && { label: "Přejmenovat…", key: "F2", run: () => this.rename(one) },
-      { label: "Ukázat v Průzkumníku", run: () => A().ShowInFolder(sel[0].path) },
-      { label: sel.length > 1 ? "Kopírovat cesty" : "Kopírovat cestu", key: "Ctrl+C", run: copy },
+      one && { label: t("Rename…"), key: "F2", run: () => this.rename(one) },
+      { label: t("Show in Explorer"), run: () => A().ShowInFolder(sel[0].path) },
+      { label: sel.length > 1 ? t("Copy paths") : t("Copy path"), key: "Ctrl+C", run: copy },
       "-",
-      { label: "Smazat (do Koše)…", key: "Delete", danger: true, run: () => this.del(sel) },
+      { label: t("Delete (to Recycle Bin)…"), key: "Delete", danger: true, run: () => this.del(sel) },
     ] : [
-      one && { label: "Otevřít", key: "Enter", run: () => this.activate(one) },
-      one && !one.isDir && { label: "Upravit v editoru", run: () => editRemote(one) },
-      { label: "← Stáhnout", disabled: !can, run: () => download(sel.map((x) => x.path), panes.L.dir) },
-      { label: "Stáhnout do…", run: () => downloadTo(sel.map((x) => x.path)) },
-      one && one.isDir && { label: "Synchronizovat složku…", disabled: !can, run: () => syncDialog(one.path) },
+      one && { label: t("Open"), key: "Enter", run: () => this.activate(one) },
+      one && !one.isDir && { label: t("Edit in editor"), run: () => editRemote(one) },
+      { label: t("← Download"), disabled: !can, run: () => download(sel.map((x) => x.path), panes.L.dir) },
+      { label: t("Download to…"), run: () => downloadTo(sel.map((x) => x.path)) },
+      one && one.isDir && { label: t("Synchronize folder…"), disabled: !can, run: () => syncDialog(one.path) },
       "-",
-      one && { label: "Přejmenovat…", key: "F2", run: () => this.rename(one) },
-      st.caps?.chmod !== false && { label: "Práva…", run: () => chmod(sel) },
-      { label: sel.length > 1 ? "Kopírovat cesty" : "Kopírovat cestu", key: "Ctrl+C", run: copy },
-      one && { label: "Informace", run: () => info(one) },
+      one && { label: t("Rename…"), key: "F2", run: () => this.rename(one) },
+      st.caps?.chmod !== false && { label: t("Permissions…"), run: () => chmod(sel) },
+      { label: sel.length > 1 ? t("Copy paths") : t("Copy path"), key: "Ctrl+C", run: copy },
+      one && { label: t("Info"), run: () => info(one) },
       "-",
-      { label: "Smazat…", key: "Delete", danger: true, run: () => this.del(sel) },
+      { label: t("Delete…"), key: "Delete", danger: true, run: () => this.del(sel) },
     ];
     showMenu(e.clientX, e.clientY, items);
   }
   bgMenu(e) {
     if (!this.ready || this.root) return;
     showMenu(e.clientX, e.clientY, [
-      { label: "Nová složka…", key: "F7", run: () => this.mkdir() },
-      !this.local && { label: "Nahrát soubory…", run: async () => { const f = await A().PickFiles("Nahrát soubory"); if (f?.length) upload(f, this.dir); } },
-      !this.local && { label: "Synchronizovat…", disabled: !other(this).ready, run: () => syncDialog() },
+      { label: t("New folder…"), key: "F7", run: () => this.mkdir() },
+      !this.local && { label: t("Upload files…"), run: async () => { const f = await A().PickFiles(t("Upload files")); if (f?.length) upload(f, this.dir); } },
+      !this.local && { label: t("Synchronize…"), disabled: !other(this).ready, run: () => syncDialog() },
       "-",
-      { label: "Obnovit", key: "F5", run: () => this.load(this.dir, true) },
-      { label: "Kopírovat cestu složky", run: () => { A().CopyText(this.dir); toast("Zkopírováno"); } },
-      this.local && { label: "Otevřít v Průzkumníku", run: () => A().OpenLocal(this.dir) },
+      { label: t("Refresh"), key: "F5", run: () => this.load(this.dir, true) },
+      { label: t("Copy folder path"), run: () => { A().CopyText(this.dir); toast(t("Copied")); } },
+      this.local && { label: t("Open in Explorer"), run: () => A().OpenLocal(this.dir) },
     ]);
   }
 
@@ -569,8 +569,8 @@ class Pane {
       case "Tab": e.preventDefault(); return setFocus(e.shiftKey ? (this.local ? "Q" : "L") : (this.local ? "R" : "Q"));
     }
     if (e.ctrlKey && (e.key === "a" || e.key === "A")) { e.preventDefault(); this.sel = new Set(rows); this.paintSel(); }
-    else if (e.ctrlKey && (e.key === "c" || e.key === "C") && sel.length) { A().CopyText(sel.map((x) => x.path).join("\n")); toast("Cesta zkopírována"); }
-    else if (e.key.length === 1 && !e.ctrlKey && !e.altKey && e.key !== " ") { // skok na položku začínající písmenem
+    else if (e.ctrlKey && (e.key === "c" || e.key === "C") && sel.length) { A().CopyText(sel.map((x) => x.path).join("\n")); toast(t("Path copied")); }
+    else if (e.key.length === 1 && !e.ctrlKey && !e.altKey && e.key !== " ") { // jump to an item starting with the letter
       const ch = e.key.toLowerCase();
       const list = this.visible();
       const start = cur + 1;
@@ -594,29 +594,29 @@ function setFocus(f) {
 }
 
 let saveLocalT;
-// poslední složka na serveru – zvlášť pro každý server
+// last folder on the server – separately for each server
 const remoteKey = (id) => "spojka.remoteDir." + id;
 let saveRemoteT;
 function rememberRemote(id, dir) { clearTimeout(saveRemoteT); saveRemoteT = setTimeout(() => localStorage.setItem(remoteKey(id), dir), 300); }
 function rememberLocal(dir) { clearTimeout(saveLocalT); saveLocalT = setTimeout(() => localStorage.setItem("spojka.localDir", dir), 300); }
 
-/* ---------- akce přenosů ---------- */
+/* ---------- transfer actions ---------- */
 function enqMsg(r, what) {
   if (!r) return;
   const parts = [];
   if (r.added) parts.push(`${r.added} ${what}`);
-  if (r.existing) parts.push(`${r.existing} z nich už v cíli je – ověří se a doplní jen chybějící data`);
-  if (r.skipped) parts.push(`přeskočeno ${r.skipped} (už existují)`);
-  if (r.dupes) parts.push(`${r.dupes} už ve frontě`);
-  if (r.added && r.need >= 0) parts.push(`přenese se ${bytes(r.need)}`);
-  if (parts.length) toast("Ve frontě: " + parts.join(" · "));
+  if (r.existing) parts.push(t("{0} of them already exist at the destination – they are verified and only missing data is transferred", r.existing));
+  if (r.skipped) parts.push(t("{0} skipped (already exist)", r.skipped));
+  if (r.dupes) parts.push(t("{0} already queued", r.dupes));
+  if (r.added && r.need >= 0) parts.push(t("{0} to transfer", bytes(r.need)));
+  if (parts.length) toast(t("Queued: {0}", parts.join(" · ")));
 }
-// zařadit; když se to nevejde na disk / do datového limitu, zeptat se a případně zařadit přesto
+// queue; when it does not fit on the disk / into the data limit, ask and possibly queue anyway
 async function enqueueChecked(call, what) {
   try {
     let r = await call(false);
     if (r.confirm) {
-      const ok = await confirmBox("Opravdu přenést?", esc(r.warn).replace(/\n/g, "<br>"), "Přenést přesto");
+      const ok = await confirmBox(t("Transfer anyway?"), esc(r.warn).replace(/\n/g, "<br>"), t("Transfer anyway"));
       if (!ok) return;
       r = await call(true);
     }
@@ -625,34 +625,34 @@ async function enqueueChecked(call, what) {
 }
 function download(paths, localDir) {
   if (!paths.length || !st.connected) return;
-  if (!localDir) return toast("V levém panelu nejdřív otevři složku, kam se má stahovat", true);
+  if (!localDir) return toast(t("First open the download folder in the left panel"), true);
   const id = st.cur;
-  return enqueueChecked((force) => A().Download(id, paths, localDir, force), "ke stažení");
+  return enqueueChecked((force) => A().Download(id, paths, localDir, force), t("to download"));
 }
 async function downloadTo(paths) {
-  const d = await A().PickFolder("Stáhnout do…");
+  const d = await A().PickFolder(t("Download to…"));
   if (d) return download(paths, d);
 }
 function upload(paths, remoteDir) {
   if (!paths.length) return;
-  if (!st.connected) return toast("Nejdřív se připoj k serveru", true);
+  if (!st.connected) return toast(t("Connect to a server first"), true);
   const id = st.cur;
-  return enqueueChecked((force) => A().UploadPaths(id, remoteDir, paths, force), "k nahrání");
+  return enqueueChecked((force) => A().UploadPaths(id, remoteDir, paths, force), t("to upload"));
 }
-async function openRemote(en) { try { await A().OpenRemote(st.cur, en.path); toast(`Stahuji ${en.name} – po dokončení se otevře`); } catch (e) { fail(e); } }
+async function openRemote(en) { try { await A().OpenRemote(st.cur, en.path); toast(t("Downloading {0} – it opens when done", en.name)); } catch (e) { fail(e); } }
 async function editRemote(en) {
-  try { await A().EditRemote(st.cur, en.path); toast(`${en.name}: po stažení se otevře; každé uložení se nahraje zpět`); } catch (e) { fail(e); }
+  try { await A().EditRemote(st.cur, en.path); toast(t("{0}: opens after download; every save is uploaded back", en.name)); } catch (e) { fail(e); }
 }
 
 async function chmod(sel) {
   if (!sel.length) return;
   const p0 = sel[0].perm & 0o777;
-  const bits = [["Vlastník", 6], ["Skupina", 3], ["Ostatní", 0]];
-  const res = await modal(`<h2>Práva</h2><p class="muted">${sel.length === 1 ? esc(sel[0].name) : sel.length + " položek"}</p>
-    <div class="perm-grid"><span></span><span>čtení</span><span>zápis</span><span>spouštění</span>
+  const bits = [[t("Owner"), 6], [t("Group"), 3], [t("Others"), 0]];
+  const res = await modal(`<h2>${t("Permissions")}</h2><p class="muted">${sel.length === 1 ? esc(sel[0].name) : t("{0} items", sel.length)}</p>
+    <div class="perm-grid"><span></span><span>${t("read")}</span><span>${t("write")}</span><span>${t("execute")}</span>
     ${bits.map(([l, sh]) => `<span>${l}</span>` + [4, 2, 1].map((b) => `<input type="checkbox" data-b="${b << sh}" ${p0 & (b << sh) ? "checked" : ""}>`).join("")).join("")}
-    </div><div class="row"><label>Číselně</label><input type="text" id="oct" value="${p0.toString(8).padStart(3, "0")}"></div>
-    <div class="foot"><button class="ghost" data-x="0">Zrušit</button><button data-x="1">Nastavit</button></div>`,
+    </div><div class="row"><label>${t("Octal")}</label><input type="text" id="oct" value="${p0.toString(8).padStart(3, "0")}"></div>
+    <div class="foot"><button class="ghost" data-x="0">${t("Cancel")}</button><button data-x="1">${t("Set")}</button></div>`,
     (m, close) => {
       const boxes = $$("[data-b]", m);
       const calc = () => boxes.reduce((a, b) => a | (b.checked ? +b.dataset.b : 0), 0);
@@ -666,12 +666,12 @@ async function chmod(sel) {
 }
 function info(en) {
   modal(`<h2>${esc(en.name)}</h2>
-    <div class="row"><label>Cesta</label><code>${esc(en.path)}</code></div>
-    <div class="row"><label>Typ</label><span>${en.isDir ? "složka" : "soubor"}${en.isLink ? " (odkaz)" : ""}</span></div>
-    ${en.isDir ? "" : `<div class="row"><label>Velikost</label><span>${bytes(en.size)} (${en.size.toLocaleString("cs-CZ")} B)</span></div>`}
-    <div class="row"><label>Změněno</label><span>${date(en.mtime)}</span></div>
-    <div class="row"><label>Práva</label><code>${esc(en.mode)} (${(en.perm & 0o7777).toString(8)})</code></div>
-    <div class="foot"><button data-x="1" autofocus>Zavřít</button></div>`,
+    <div class="row"><label>${t("Path")}</label><code>${esc(en.path)}</code></div>
+    <div class="row"><label>${t("Type")}</label><span>${en.isDir ? t("folder") : t("file")}${en.isLink ? " (" + t("link") + ")" : ""}</span></div>
+    ${en.isDir ? "" : `<div class="row"><label>${t("Size")}</label><span>${bytes(en.size)} (${en.size.toLocaleString("cs-CZ")} B)</span></div>`}
+    <div class="row"><label>${t("Modified")}</label><span>${date(en.mtime)}</span></div>
+    <div class="row"><label>${t("Permissions")}</label><code>${esc(en.mode)} (${(en.perm & 0o7777).toString(8)})</code></div>
+    <div class="foot"><button data-x="1" autofocus>${t("Close")}</button></div>`,
     (m, close) => ($("[data-x]", m).onclick = () => close()));
 }
 
@@ -679,25 +679,25 @@ function info(en) {
 function syncDialog(remoteDir) {
   remoteDir = remoteDir || panes.R.dir;
   const localDir = panes.L.dir;
-  return modal(`<h2>Synchronizovat složky</h2>
-    <div class="row"><label>Na serveru</label><code>${esc(remoteDir)}</code></div>
-    <div class="row"><label>V počítači</label><code>${esc(localDir)}</code></div>
-    <div class="row"><label>Směr</label><select id="sy-dir">
-      <option value="down">ze serveru do počítače</option><option value="up">z počítače na server</option></select></div>
-    <p class="muted">Přenese jen soubory, které na druhé straně chybí nebo se liší (velikost, novější čas). Nic se nemaže.</p>
+  return modal(`<h2>${t("Synchronize folders")}</h2>
+    <div class="row"><label>${t("On the server")}</label><code>${esc(remoteDir)}</code></div>
+    <div class="row"><label>${t("On this PC")}</label><code>${esc(localDir)}</code></div>
+    <div class="row"><label>${t("Direction")}</label><select id="sy-dir">
+      <option value="down">${t("server → this PC")}</option><option value="up">${t("this PC → server")}</option></select></div>
+    <p class="muted">${t("Transfers only files that are missing or different on the other side (size, newer time). Nothing is deleted.")}</p>
     <div id="sy-out"></div>
-    <div class="foot"><button class="ghost" data-x="0">Zavřít</button><button class="ghost" id="sy-plan">Porovnat znovu</button><button id="sy-run" disabled>Přenést</button></div>`,
+    <div class="foot"><button class="ghost" data-x="0">${t("Close")}</button><button class="ghost" id="sy-plan">${t("Compare again")}</button><button id="sy-run" disabled>${t("Transfer")}</button></div>`,
     (m, close) => {
       let plan = null;
       const out = $("#sy-out", m);
       const doPlan = async () => {
-        out.innerHTML = `<p class="muted">Porovnávám…</p>`;
+        out.innerHTML = `<p class="muted">${t("Comparing…")}</p>`;
         $("#sy-run", m).disabled = true;
         try {
           plan = await A().PlanSync(st.cur, remoteDir, localDir, $("#sy-dir", m).value === "up");
           const f = plan.files || [];
-          out.innerHTML = `<p><b>${f.length}</b> souborů k přenosu (${bytes(plan.bytes)}), ${plan.same} beze změny.</p>` +
-            (f.length ? `<div class="sync-list">${f.slice(0, 300).map((x) => `<div><span>${esc(plan.dir === "down" ? x.remote : x.local)}</span><span>${esc(x.why)}</span><span>${bytes(x.size)}</span></div>`).join("")}${f.length > 300 ? `<div><span class="muted">… a dalších ${f.length - 300}</span></div>` : ""}</div>` : "");
+          out.innerHTML = `<p>${t("<b>{0}</b> files to transfer ({1}), {2} unchanged.", f.length, bytes(plan.bytes), plan.same)}</p>` +
+            (f.length ? `<div class="sync-list">${f.slice(0, 300).map((x) => `<div><span>${esc(plan.dir === "down" ? x.remote : x.local)}</span><span>${esc(x.why)}</span><span>${bytes(x.size)}</span></div>`).join("")}${f.length > 300 ? `<div><span class="muted">${t("… and {0} more", f.length - 300)}</span></div>` : ""}</div>` : "");
           $("#sy-run", m).disabled = !f.length;
         } catch (e) { out.innerHTML = ""; fail(e); }
       };
@@ -721,17 +721,17 @@ async function loadServers() {
   }
   $("#srvSel").innerHTML = st.servers.length
     ? st.servers.map((s) => `<option value="${esc(s.id)}" ${s.id === st.cur ? "selected" : ""}>${esc(s.name)} (${s.proto ? esc(s.proto) + "://" : ""}${esc(s.user)}@${esc(s.host)})</option>`).join("")
-    : `<option value="">— žádný server —</option>`;
+    : `<option value="">${t("— no server —")}</option>`;
   updateConn();
 }
 function updateConn(state) {
   const c = $("#connState");
   c.className = "conn" + (st.connected ? " on" : state === "busy" ? " busy" : "");
-  $(".txt", c).textContent = state === "busy" ? "připojuji…" : st.connected ? "připojeno" : "nepřipojeno";
-  $("#srvConnect").textContent = st.connected ? "Odpojit" : "Připojit";
+  $(".txt", c).textContent = state === "busy" ? t("connecting…") : st.connected ? t("connected") : t("not connected");
+  $("#srvConnect").textContent = st.connected ? t("Disconnect") : t("Connect");
   $("#srvConnect").disabled = !st.cur || state === "busy";
   $("#srvEdit").disabled = !st.cur;
-  $("#pR .pane-title").textContent = st.connected ? st.servers.find((s) => s.id === st.cur)?.name || "Server" : "Server";
+  $("#pR .pane-title").textContent = st.connected ? st.servers.find((s) => s.id === st.cur)?.name || t("Server") : t("Server");
   panes.L.updateActions(); panes.R.updateActions();
 }
 function disconnect() {
@@ -758,9 +758,9 @@ async function connect() {
   try {
     let r = await A().Connect(id);
     if (r.hostKey) {
-      const ok = await confirmBox(r.hostKey.cert ? "Neověřený certifikát" : "Neznámý server", r.hostKey.cert
-        ? `Certifikát serveru <b>${esc(r.hostKey.host)}</b> nepodepsala žádná důvěryhodná autorita (vlastní / self-signed). Otisk certifikátu:<br><br><code>${esc(r.hostKey.fingerprint)}</code><br><br>Důvěřovat a uložit? (Když se certifikát později změní, Spojka se nepřipojí a upozorní tě.)`
-        : `Připojuješ se k <b>${esc(r.hostKey.host)}</b> poprvé. Otisk klíče serveru:<br><br><code>${esc(r.hostKey.fingerprint)}</code><br><br>Důvěřovat a uložit? (Když se klíč serveru později změní, Spojka se nepřipojí a upozorní tě.)`, "Důvěřovat");
+      const ok = await confirmBox(r.hostKey.cert ? t("Unverified certificate") : t("Unknown server"), r.hostKey.cert
+        ? t("The certificate of <b>{0}</b> is not signed by a trusted authority (own / self-signed). Certificate fingerprint:<br><br><code>{1}</code><br><br>Trust and remember it? (If the certificate changes later, Spojka will not connect and will warn you.)", esc(r.hostKey.host), esc(r.hostKey.fingerprint))
+        : t("You are connecting to <b>{0}</b> for the first time. Server key fingerprint:<br><br><code>{1}</code><br><br>Trust and remember it? (If the server key changes later, Spojka will not connect and will warn you.)", esc(r.hostKey.host), esc(r.hostKey.fingerprint)), t("Trust"));
       if (!ok) { updateConn(); return; }
       await A().AcceptHost(id, r.hostKey.fingerprint);
       r = await A().Connect(id);
@@ -771,7 +771,7 @@ async function connect() {
     updateConn();
     const s = st.servers.find((x) => x.id === id);
     panes.R.dir = "";
-    // naposledy otevřená složka; neexistuje-li, nejbližší nadřazená; jinak start ze serveru / domovská
+    // the last opened folder; if it does not exist, the nearest parent; otherwise the server start / home
     const last = localStorage.getItem(remoteKey(id)) || s?.remoteDir || r.home || "/";
     await panes.R.loadNearest(last, r.home || "/");
     if (s?.localDir) panes.L.load(s.localDir);
@@ -790,58 +790,58 @@ async function ifaceOptions(cur, curDesc, extra) {
   for (const n of list) {
     const sel = !found && (n.name === cur || (curDesc && n.desc === curDesc));
     if (sel) found = true;
-    const lbl = `${n.name}${n.desc && n.desc !== n.name ? " – " + n.desc : ""}${n.addrs?.length ? " (" + n.addrs.join(", ") + ")" : " (bez IP)"}`;
+    const lbl = `${n.name}${n.desc && n.desc !== n.name ? " – " + n.desc : ""}${n.addrs?.length ? " (" + n.addrs.join(", ") + ")" : " (" + t("no IP") + ")"}`;
     html += `<option value="${esc(n.name)}" data-desc="${esc(n.desc || "")}" ${sel ? "selected" : ""}>${esc(lbl)}</option>`;
   }
-  if (!found && cur) html += `<option value="${esc(cur)}" data-desc="${esc(curDesc || "")}" selected>${esc(cur)}${curDesc ? " – " + esc(curDesc) : ""} (teď nepřipojené)</option>`;
+  if (!found && cur) html += `<option value="${esc(cur)}" data-desc="${esc(curDesc || "")}" selected>${esc(cur)}${curDesc ? " – " + esc(curDesc) : ""} (${t("not connected now")})</option>`;
   return html;
 }
 const ifaceVal = (sel) => [sel.value, sel.selectedOptions[0]?.dataset.desc || ""];
 
-// typy serverů: SFTP je výchozí a hlavní
-const PROTOS = [["sftp", "SFTP (SSH)"], ["ftps", "FTPS – FTP se šifrováním (AUTH TLS)"], ["ftpsi", "FTPS implicitní (port 990)"], ["ftp", "FTP bez šifrování"],
-  ["davs", "WebDAV (HTTPS) – Nextcloud, NAS…"], ["dav", "WebDAV bez šifrování (HTTP)"], ["s3", "S3 – AWS, Backblaze B2, Wasabi, R2, MinIO…"], ["smb", "SMB – sdílená složka Windows / NAS"]];
+// server types: SFTP is the default and primary one
+const PROTOS = () => [["sftp", "SFTP (SSH)"], ["ftps", t("FTPS – FTP with encryption (AUTH TLS)")], ["ftpsi", t("FTPS implicit (port 990)")], ["ftp", t("FTP without encryption")],
+  ["davs", "WebDAV (HTTPS) – Nextcloud, NAS…"], ["dav", t("WebDAV without encryption (HTTP)")], ["s3", "S3 – AWS, Backblaze B2, Wasabi, R2, MinIO…"], ["smb", t("SMB – Windows / NAS shared folder")]];
 const PORT = { sftp: 22, ftp: 21, ftps: 21, ftpsi: 990, dav: 80, davs: 443, s3: 0, smb: 445 };
 const PROTO_HINT = {
-  ftp: "Pozor: heslo i data jdou sítí nešifrovaně. Kontrola souborů jen když server umí HASH, jinak vzorky dat.",
-  ftps: "Kontrola souborů hashem, když ho server umí (FileZilla Server, ProFTPD…), jinak vzorky dat. Nahrávání jedním proudem s navázáním.",
-  ftpsi: "Kontrola souborů hashem, když ho server umí, jinak vzorky dat. Nahrávání jedním proudem s navázáním.",
-  dav: "Pozor: heslo i data jdou sítí nešifrovaně. Kontrola souborů vzorky dat. Nahrávání po výpadku od začátku.",
-  davs: "Kontrola souborů vzorky dat (WebDAV hash nedává). Nahrávání po výpadku začne od začátku.",
-  s3: "Složky = buckety a prefixy. Kontrola MD5 (ETag), u velkých objektů vzorky dat. Nahrávání po výpadku od začátku.",
-  smb: "Kontrola souborů vzorky dat. Přes internet bývá SMB blokované – hodí se v síti doma nebo přes VPN.",
+  ftp: "Warning: the password and data travel unencrypted. Files are verified by hash only if the server supports HASH, otherwise by data samples.",
+  ftps: "Files are verified by hash when the server supports it (FileZilla Server, ProFTPD…), otherwise by data samples. Uploads use one stream and resume.",
+  ftpsi: "Files are verified by hash when the server supports it, otherwise by data samples. Uploads use one stream and resume.",
+  dav: "Warning: the password and data travel unencrypted. Files are verified by data samples. An interrupted upload starts over.",
+  davs: "Files are verified by data samples (WebDAV provides no hash). An interrupted upload starts over.",
+  s3: "Folders = buckets and prefixes. Verified by MD5 (ETag), large objects by data samples. An interrupted upload starts over.",
+  smb: "Files are verified by data samples. SMB is usually blocked on the internet – use it at home or over a VPN.",
 };
 
 async function editServer(s) {
   const isNew = !s;
   s = s || { proto: "", name: "", host: "", port: 22, user: "", auth: "password", keyPath: "", remoteDir: "", localDir: "", interface: "", ifaceDesc: "", path: "", region: "" };
   const pr0 = s.proto || "sftp";
-  const protoOpts = PROTOS.map(([v, l]) => `<option value="${v}" ${v === pr0 ? "selected" : ""}>${l}</option>`).join("");
-  const ifOpts = await ifaceOptions(s.interface || "", s.ifaceDesc, [["", "Podle nastavení"], ["-", "Automaticky (podle Windows)"]]);
+  const protoOpts = PROTOS().map(([v, l]) => `<option value="${v}" ${v === pr0 ? "selected" : ""}>${l}</option>`).join("");
+  const ifOpts = await ifaceOptions(s.interface || "", s.ifaceDesc, [["", t("As in Settings")], ["-", t("Automatic (as Windows decides)")]]);
   const res = await modal(`
-    <h2>${isNew ? "Nový server" : "Upravit server"}</h2>
-    <div class="row"><label>Typ</label><select id="f-proto">${protoOpts}</select>
+    <h2>${isNew ? t("New server") : t("Edit server")}</h2>
+    <div class="row"><label>${t("Type")}</label><select id="f-proto">${protoOpts}</select>
       <div class="hint" id="h-proto"></div></div>
-    <div class="row"><label>Název</label><input type="text" id="f-name" value="${esc(s.name)}" placeholder="např. Seedbox (nepovinné)"></div>
-    <div class="row"><label>Server</label><input type="text" id="f-host" value="${esc(s.host)}" placeholder="example.com nebo IP" spellcheck="false" autofocus></div>
-    <div class="row"><label>Port</label><input type="number" id="f-port" value="${s.port || ""}" min="1" max="65535" placeholder="výchozí"></div>
-    <div class="row" id="r-path"><label>Cesta (kořen)</label><input type="text" id="f-path" value="${esc(s.path || "")}" placeholder="např. /remote.php/dav/files/jmeno" spellcheck="false">
-      <div class="hint">Část adresy za serverem, kde WebDAV začíná (Nextcloud: /remote.php/dav/files/&lt;jméno&gt;). Prázdné = kořen.</div></div>
-    <div class="row" id="r-region"><label>Region</label><input type="text" id="f-region" value="${esc(s.region || "")}" placeholder="např. eu-central-1 (nepovinné)" spellcheck="false"></div>
-    <div class="row"><label id="l-user">Uživatel</label><input type="text" id="f-user" value="${esc(s.user)}" spellcheck="false"></div>
-    <div class="row" id="r-auth"><label>Přihlášení</label><select id="f-auth">
-      <option value="password" ${s.auth !== "key" ? "selected" : ""}>Heslo</option>
-      <option value="key" ${s.auth === "key" ? "selected" : ""}>SSH klíč</option></select></div>
-    <div class="row" id="r-key"><label>Soubor s klíčem</label><div class="inline"><input type="text" id="f-key" value="${esc(s.keyPath)}" spellcheck="false"><button class="ghost" id="pickKey">Vybrat…</button></div>
-      <div class="hint">OpenSSH formát (id_ed25519, id_rsa). PuTTY .ppk převeď v PuTTYgenu (Conversions → Export OpenSSH key).</div></div>
-    <div class="row"><label id="l-secret">Heslo</label><input type="password" id="f-secret" placeholder="${isNew ? "" : "beze změny"}"></div>
-    <div class="row"><label></label><div class="hint" style="margin:0">Uloží se zašifrovaně do složky Spojka-data vedle programu (ne do Windows).</div></div>
-    <div class="section">Výchozí složky a síť</div>
-    <div class="row"><label>Na serveru</label><input type="text" id="f-rdir" value="${esc(s.remoteDir)}" placeholder="domovská složka" spellcheck="false"></div>
-    <div class="row"><label>V počítači</label><div class="inline"><input type="text" id="f-ldir" value="${esc(s.localDir)}" placeholder="beze změny" spellcheck="false"><button class="ghost" id="pickL">Vybrat…</button></div></div>
-    <div class="row"><label>Síťové rozhraní</label><select id="f-if">${ifOpts}</select></div>
-    <div class="foot">${isNew ? "" : `<button class="ghost left" data-x="del" style="color:var(--err)">Smazat server</button>`}
-      <button class="ghost" data-x="0">Zrušit</button><button data-x="1">${isNew ? "Přidat a připojit" : "Uložit"}</button></div>`,
+    <div class="row"><label>${t("Name")}</label><input type="text" id="f-name" value="${esc(s.name)}" placeholder="${t("e.g. Seedbox (optional)")}"></div>
+    <div class="row"><label>${t(t("Server"))}</label><input type="text" id="f-host" value="${esc(s.host)}" placeholder="${t("example.com or IP")}" spellcheck="false" autofocus></div>
+    <div class="row"><label>${t(t("Port"))}</label><input type="number" id="f-port" value="${s.port || ""}" min="1" max="65535" placeholder="${t("default")}"></div>
+    <div class="row" id="r-path"><label>${t("Path (root)")}</label><input type="text" id="f-path" value="${esc(s.path || "")}" placeholder="${t("e.g. /remote.php/dav/files/name")}" spellcheck="false">
+      <div class="hint">${t("The part of the address after the server where WebDAV starts (Nextcloud: /remote.php/dav/files/&lt;name&gt;). Empty = root.")}</div></div>
+    <div class="row" id="r-region"><label>${t(t("Region"))}</label><input type="text" id="f-region" value="${esc(s.region || "")}" placeholder="${t("e.g. eu-central-1 (optional)")}" spellcheck="false"></div>
+    <div class="row"><label id="l-user">${t("User")}</label><input type="text" id="f-user" value="${esc(s.user)}" spellcheck="false"></div>
+    <div class="row" id="r-auth"><label>${t("Sign-in")}</label><select id="f-auth">
+      <option value="password" ${s.auth !== "key" ? "selected" : ""}>${t("Password")}</option>
+      <option value="key" ${s.auth === "key" ? "selected" : ""}>${t("SSH key")}</option></select></div>
+    <div class="row" id="r-key"><label>${t("Key file")}</label><div class="inline"><input type="text" id="f-key" value="${esc(s.keyPath)}" spellcheck="false"><button class="ghost" id="pickKey">${t("Browse…")}</button></div>
+      <div class="hint">${t("OpenSSH format (id_ed25519, id_rsa). Convert a PuTTY .ppk in PuTTYgen (Conversions → Export OpenSSH key).")}</div></div>
+    <div class="row"><label id="l-secret">${t("Password")}</label><input type="password" id="f-secret" placeholder="${isNew ? "" : t("unchanged")}"></div>
+    <div class="row"><label></label><div class="hint" style="margin:0">${t("Stored encrypted in the Spojka-data folder next to the program (not in Windows).")}</div></div>
+    <div class="section">${t("Default folders and network")}</div>
+    <div class="row"><label>${t("On the server")}</label><input type="text" id="f-rdir" value="${esc(s.remoteDir)}" placeholder="${t("home folder")}" spellcheck="false"></div>
+    <div class="row"><label>${t("On this PC")}</label><div class="inline"><input type="text" id="f-ldir" value="${esc(s.localDir)}" placeholder="${t("unchanged")}" spellcheck="false"><button class="ghost" id="pickL">${t("Browse…")}</button></div></div>
+    <div class="row"><label>${t("Network interface")}</label><select id="f-if">${ifOpts}</select></div>
+    <div class="foot">${isNew ? "" : `<button class="ghost left" data-x="del" style="color:var(--err)">${t("Delete server")}</button>`}
+      <button class="ghost" data-x="0">${t("Cancel")}</button><button data-x="1">${isNew ? t("Add and connect") : t("Save")}</button></div>`,
     (m, close) => {
       const auth = $("#f-auth", m), proto = $("#f-proto", m), port = $("#f-port", m);
       let prev = proto.value;
@@ -851,25 +851,25 @@ async function editServer(s) {
         $("#r-key", m).style.display = sftp && auth.value === "key" ? "" : "none";
         $("#r-path", m).style.display = p === "dav" || p === "davs" ? "" : "none";
         $("#r-region", m).style.display = p === "s3" ? "" : "none";
-        $("#l-user", m).textContent = p === "s3" ? "Access key" : "Uživatel";
-        $("#l-secret", m).textContent = sftp && auth.value === "key" ? "Heslo ke klíči" : p === "s3" ? "Secret key" : "Heslo";
-        $("#h-proto", m).textContent = PROTO_HINT[p] || "";
-        $("#f-host", m).placeholder = p === "s3" ? "s3.eu-central-1.amazonaws.com (http://… = bez TLS)" : "example.com nebo IP";
-        $("#f-user", m).placeholder = p === "smb" ? "uživatel nebo DOMÉNA\\uživatel" : "";
-        $("#f-rdir", m).placeholder = p === "s3" ? "/bucket/složka" : p === "smb" ? "/sdílená-složka" : "domovská složka";
-        // port: výchozí podle typu (vlastní nechat)
+        $("#l-user", m).textContent = p === "s3" ? "Access key" : t("User");
+        $("#l-secret", m).textContent = sftp && auth.value === "key" ? t("Key passphrase") : p === "s3" ? "Secret key" : t("Password");
+        $("#h-proto", m).textContent = t(PROTO_HINT[p] || "");
+        $("#f-host", m).placeholder = p === "s3" ? "s3.eu-central-1.amazonaws.com (http://… = " + t("no TLS") + ")" : t("example.com or IP");
+        $("#f-user", m).placeholder = p === "smb" ? t("user or DOMAIN\\user") : "";
+        $("#f-rdir", m).placeholder = p === "s3" ? t("/bucket/folder") : p === "smb" ? t("/share") : t("home folder");
+        // port: default by type (keep a custom one)
         if (!port.value || +port.value === PORT[prev]) port.value = PORT[p] || "";
         prev = p;
       };
       auth.onchange = upd; proto.onchange = upd; upd();
       $("#pickKey", m).onclick = async () => { const f = await A().PickKeyFile(); if (f) $("#f-key", m).value = f; };
-      $("#pickL", m).onclick = async () => { const d = await A().PickFolder("Výchozí složka v počítači"); if (d) $("#f-ldir", m).value = d; };
+      $("#pickL", m).onclick = async () => { const d = await A().PickFolder(t("Default folder on this PC")); if (d) $("#f-ldir", m).value = d; };
       $('[data-x="0"]', m).onclick = () => close(null);
       const del = $('[data-x="del"]', m);
       if (del) del.onclick = () => close({ del: true });
       $('[data-x="1"]', m).onclick = () => {
         const host = $("#f-host", m).value.trim(), user = $("#f-user", m).value.trim();
-        if (!host || !user) return toast("Vyplň server a uživatele", true);
+        if (!host || !user) return toast(t("Fill in the server and user"), true);
         const secret = $("#f-secret", m).value;
         const [ifn, ifd] = ifaceVal($("#f-if", m));
         close({
@@ -884,7 +884,7 @@ async function editServer(s) {
     });
   if (!res) return;
   if (res.del) {
-    if (!(await confirmBox("Smazat server", `Smazat server <b>${esc(s.name)}</b> i jeho uložené heslo? Přenosy ve frontě zůstanou.`, "Smazat", true))) return;
+    if (!(await confirmBox(t("Delete server"), t("Delete server <b>{0}</b> and its saved password? Queued transfers stay.", esc(s.name)), t("Delete"), true))) return;
     try {
       if (st.cur === s.id) disconnect();
       await A().DeleteServer(s.id);
@@ -904,27 +904,27 @@ async function editServer(s) {
 }
 
 /* =========================================================
-   Přenosy: záložky, skupiny (složky), výběr, klávesy
+   Transfers: tabs, groups (folders), selection, keys
    ========================================================= */
-const statusLabel = { queued: "čeká", running: "", retrying: "navazuji", verifying: "kontroluji", paused: "zastaveno", done: "hotovo", error: "chyba" };
+const statusLabel = new Proxy({}, { get: (_, k) => ({ queued: t("waiting"), running: "", retrying: t("resuming"), verifying: t("verifying"), paused: t("stopped"), done: t("done"), error: t("error") })[k] });
 const ACTIVE = ["running", "retrying", "verifying"];
 const STOPPABLE = ["running", "retrying", "verifying", "queued"];
-// Hotové a chybné mají svou záložku. Fronta bere hotové jen kvůli součtům složek (průběh, zbývá) – nezobrazí je.
+// Done and failed have their own tabs. The queue takes done items only for folder totals (progress, remaining) – it does not show them.
 const inTab = (it, tab) => (tab === "done" ? it.status === "done" : tab === "error" ? it.status === "error" : it.status !== "error");
 
-$$(".tab").forEach((t) => (t.onclick = () => {
-  st.tab = t.dataset.tab;
-  $$(".tab").forEach((x) => x.classList.toggle("active", x === t));
+$$(".tab").forEach((tab) => (tab.onclick = () => {
+  st.tab = tab.dataset.tab;
+  $$(".tab").forEach((x) => x.classList.toggle("active", x === tab));
   st.qsel.clear();
   $("#trList").innerHTML = "";
   renderQueue();
 }));
 $("#transfers").addEventListener("mousedown", (e) => { if (!e.target.closest("input, select")) setFocus("Q"); }, true);
 
-// řádky: skupina (stahovaná složka) nebo jednotlivý soubor; soubory skupiny jen když je rozbalená
+// rows: a group (downloaded folder) or a single file; a group's files only when it is expanded
 function buildRows() {
   let items = st.queue.filter((it) => inTab(it, st.tab));
-  if (st.qfilter) { // hledání: plochý seznam odpovídajících souborů (i ze složek)
+  if (st.qfilter) { // search: a flat list of matching files (also from folders)
     const f = st.qfilter.toLowerCase();
     return items.filter((it) => (st.tab !== "queue" || it.status !== "done") && (it.name.toLowerCase().includes(f) || (it.group || "").toLowerCase().includes(f) || it.remote.toLowerCase().includes(f)));
   }
@@ -940,7 +940,7 @@ function buildRows() {
   const fin = (r) => (r.isGroup ? r.items.every((x) => x.status === "done") : r.status === "done") ? 1 : 0;
   const doneLast = (a) => a.map((r, i) => [r, i]).sort((x, y) => fin(x[0]) - fin(y[0]) || x[1] - y[1]).map((x) => x[0]);
   const out = [];
-  const hideDone = st.tab === "queue"; // hotové jsou v záložce Hotové
+  const hideDone = st.tab === "queue"; // done items are in the Done tab
   for (const r of doneLast(rows)) {
     if (hideDone && fin(r)) continue;
     if (r.isGroup && r.items.length === 1) { out.push(r.items[0]); continue; }
@@ -969,7 +969,7 @@ function groupAgg(g) {
   return { size, done, speed, avg, status, nDone, nErr, nRun, nRetry, n: g.items.length, outages, downMs };
 }
 
-const avgSpeed = new Map(); // id → klouzavý průměr rychlosti
+const avgSpeed = new Map(); // id → moving average of speed
 function updateAvg(q) {
   const seen = new Set();
   for (const it of q) {
@@ -988,10 +988,10 @@ function renderQueue() {
   const box = $("#trList");
   const counts = { queue: 0, done: 0, error: 0 };
   for (const it of st.queue) counts[it.status === "done" ? "done" : it.status === "error" ? "error" : "queue"]++;
-  $$(".tab").forEach((t) => {
-    const k = t.dataset.tab;
+  $$(".tab").forEach((tab) => {
+    const k = tab.dataset.tab;
     const n = k === "edits" ? st.edits.length : counts[k];
-    const s = $(".n", t);
+    const s = $(".n", tab);
     s.textContent = n ? `(${n})` : "";
     s.classList.toggle("has", k === "error" && n > 0);
   });
@@ -999,7 +999,7 @@ function renderQueue() {
   if (st.tab === "edits") return renderEdits();
   const out = buildRows();
   if (!out.length) {
-    box.innerHTML = `<div class="tr-empty">${st.qfilter ? "Nic neodpovídá hledání." : st.tab === "queue" ? "Fronta je prázdná. Vyber soubory nebo složky a dej Stáhnout / Nahrát, nebo je přetáhni z jednoho panelu do druhého." : st.tab === "done" ? "Zatím nic hotového." : "Žádné chyby."}</div>`;
+    box.innerHTML = `<div class="tr-empty">${st.qfilter ? t("Nothing matches the search.") : st.tab === "queue" ? t("The queue is empty. Select files or folders and choose Download / Upload, or drag them from one panel to the other.") : st.tab === "done" ? t("Nothing finished yet.") : t("No errors.")}</div>`;
     return;
   }
   $(".tr-empty", box)?.remove();
@@ -1012,7 +1012,7 @@ function renderQueue() {
     let el = box.querySelector(`[data-id="${CSS.escape(key)}"]`);
     if (row.more) {
       if (!el) { el = document.createElement("div"); el.className = "more"; el.dataset.id = key; }
-      el.textContent = `… a dalších ${row.n} souborů`;
+      el.textContent = t("… and {0} more files", row.n);
     } else {
       if (!el) {
         el = document.createElement("div");
@@ -1036,40 +1036,40 @@ function fillRow(el, row, now) {
   const size = g ? g.size : row.size, done = g ? g.done : row.done, speed = g ? g.speed : row.speed || 0;
   const ids = qIds(row);
   const selected = ids.length > 0 && ids.every((id) => st.qsel.has(id));
-  const nobar = done <= 0 && !ACTIVE.includes(status); // čekající bez staženého kusu: prázdný pruh nemá smysl
+  const nobar = done <= 0 && !ACTIVE.includes(status); // waiting with nothing downloaded: an empty bar makes no sense
   setA(el, "className", `tr ${status}${row.child ? " child" : ""}${selected ? " sel" : ""}${nobar ? " nobar" : ""}`);
   setT($(".tw", el), row.isGroup ? (st.expanded.has(row.gid) ? "▾" : "▸") : "");
-  setA($(".tw", el), "title", row.isGroup ? "Rozbalit / sbalit (Enter, šipky ← →)" : "");
+  setA($(".tw", el), "title", row.isGroup ? t("Expand / collapse (Enter, arrows ← →)") : "");
   setT($(".dir", el), row.dir === "down" ? "↓" : "↑");
-  setA($(".dir", el), "title", row.dir === "down" ? "stahování" : "nahrávání");
+  setA($(".dir", el), "title", row.dir === "down" ? t("download") : t("upload"));
   const nm = $(".name", el);
   const nmHtml = row.isGroup
-    ? `${esc(row.name)}<small>složka · ${g.nDone}/${g.n} souborů${g.nErr ? ` · ${g.nErr} s chybou` : ""} · ${esc(row.serverName || "")}</small>`
+    ? `${esc(row.name)}<small>${t("folder · {0}/{1} files", g.nDone, g.n)}${g.nErr ? " · " + t("{0} failed", g.nErr) : ""} · ${esc(row.serverName || "")}</small>`
     : `${esc(row.name)}${row.child ? "" : `<small>${esc(row.serverName || "")}</small>`}`;
   if (nm.innerHTML !== nmHtml) nm.innerHTML = nmHtml;
   setA(nm, "title", (!g && row.note ? row.note + "\n" : "") + (row.isGroup ? row.name : row.dir === "down" ? `${row.remote}\n→ ${row.local}` : `${row.local}\n→ ${row.remote}`));
   const pct = size > 0 ? (done / size) * 100 : status === "done" ? 100 : 0;
   const bar = $(".bar > div", el), tf = `scaleX(${(pct / 100).toFixed(3)})`;
-  if (bar.style.transform !== tf) bar.style.transform = tf; // jen kompozice, žádný přepočet layoutu
+  if (bar.style.transform !== tf) bar.style.transform = tf; // compositing only, no layout recalculation
   const b = $(".badge", el);
   setA(b, "className", "badge " + status);
   let lbl = statusLabel[status] ?? status;
   if (!g && status === "retrying" && row.nextTry > now) lbl += ` za ${Math.ceil((row.nextTry - now) / 1000)} s`;
-  if (!g && status === "done") lbl = { ok: "hotovo · SHA-256 sedí", md5: "hotovo · MD5 sedí", sample: "hotovo · velikost a vzorky sedí", skipped: "hotovo · bez kontroly" }[row.verified] || "hotovo";
-  if (g && status === "retrying") lbl = `navazuji (${g.nRetry})`;
-  if (!g && status === "verifying" && row.hashWait) lbl = "čeká na kontrolu";
-  setA(b, "title", !g && status === "verifying" ? (row.hashWait ? "Na serveru se právě kontroluje jiný soubor. Kontroluje se vždy jen jeden najednou, aby se server nepřetížil; tenhle přijde na řadu hned po něm." : "Porovnává se kontrolní součet (SHA-256) souboru v počítači a na serveru.") : "");
+  if (!g && status === "done") lbl = { ok: t("done · SHA-256 matches"), md5: t("done · MD5 matches"), sample: t("done · size and samples match"), skipped: t("done · not verified") }[row.verified] || t("done");
+  if (g && status === "retrying") lbl = t("resuming ({0})", g.nRetry);
+  if (!g && status === "verifying" && row.hashWait) lbl = t("waiting for verification");
+  setA(b, "title", !g && status === "verifying" ? (row.hashWait ? t("Another file is being verified on the server right now. Only one at a time is verified so the server is not overloaded; this one is next.") : t("Comparing the SHA-256 checksum of the file on this PC and on the server.")) : "");
   setT(b, lbl);
   let s = `${bytes(done)} z ${bytes(size)}`;
   if (size > 0 && status !== "done") s += ` · ${Math.floor(pct)} %`;
   const avg = g ? g.avg : itemAvg(row);
   if (ACTIVE.includes(status) && status !== "verifying" && (speed > 0 || avg > 0)) {
     s += ` · ${bytes(speed)}/s`;
-    if (avg > 0) s += ` (průměr ${bytes(avg)}/s) · zbývá ${dur((size - done) / avg)}`;
-    if (!g && row.total > 1) s += ` · ${row.active}/${row.total} spojení`;
+    if (avg > 0) s += " " + t("(avg {0}/s) · {1} left", bytes(avg), dur((size - done) / avg));
+    if (!g && row.total > 1) s += " · " + t("{0}/{1} connections", row.active, row.total);
   }
   const outN = g ? g.outages : row.outages || 0, outMs = g ? g.downMs : row.downMs || 0;
-  if (outN) s += ` · výpadky ${outN}× (${dur(outMs / 1000) || "0 s"})`;
+  if (outN) s += " · " + t("outages {0}× ({1})", outN, dur(outMs / 1000) || "0 s");
   setT($(".stat", el), s);
   const msgEl = $(".msg", el);
   let msg = "", note = false;
@@ -1077,7 +1077,7 @@ function fillRow(el, row, now) {
     if (status === "retrying") msg = row.error ? `${row.error} (pokus ${row.attempts})` : "";
     else if (status === "error") msg = row.error || "";
     else if (row.note) { note = true; }
-  } else if (g.nErr && st.tab !== "done") msg = `${g.nErr} soubor(ů) s chybou – detail v záložce Chyby`;
+  } else if (g.nErr && st.tab !== "done") msg = t("{0} file(s) failed – details in the Errors tab", g.nErr);
   setT(msgEl, msg);
   msgEl.classList.toggle("note", note);
   const key = `${status}|${row.isGroup ? "g" : ""}|${row.dir}`;
@@ -1085,28 +1085,28 @@ function fillRow(el, row, now) {
   if (btns.dataset.k !== key) {
     btns.dataset.k = key;
     const bs = [];
-    if (STOPPABLE.includes(status)) bs.push(`<button class="mini" data-a="stop" title="Zastavit a odpojit (mezerník)">Stop</button>`);
-    if (["paused", "error"].includes(status)) bs.push(`<button class="mini" data-a="resume" title="Pokračovat tam, kde přestal (mezerník)">Navázat</button>`);
-    if (status === "done" && row.dir === "down" && !row.isGroup) bs.push(`<button class="mini" data-a="show" title="Ukázat ve složce">Složka</button>`);
-    bs.push(`<button class="mini x" data-a="remove" title="${status === "done" ? "Odebrat ze seznamu" : "Vyřadit z fronty"} (Delete)">✕</button>`);
+    if (STOPPABLE.includes(status)) bs.push(`<button class="mini" data-a="stop" title="${t("Stop and disconnect (Space)")}">${t(t("Stop"))}</button>`);
+    if (["paused", "error"].includes(status)) bs.push(`<button class="mini" data-a="resume" title="${t("Continue where it stopped (Space)")}">${t("Resume")}</button>`);
+    if (status === "done" && row.dir === "down" && !row.isGroup) bs.push(`<button class="mini" data-a="show" title="${t("Show in folder")}">${t("Folder")}</button>`);
+    bs.push(`<button class="mini x" data-a="remove" title="${status === "done" ? t("Remove from list") : t("Remove from queue")} (Delete)">✕</button>`);
     btns.innerHTML = bs.join("");
   }
   el._row = row;
 }
 
-// průměr celkové rychlosti za posledních 5 minut přenosu (z grafu) – jako JDownloader
+// average total speed over the last 5 minutes of transfer (from the graph) – like JDownloader
 function avgTotal() {
   const p = speedPts.filter((x) => x.act);
   return p.length ? p.reduce((a, x) => a + x.v, 0) / p.length : 0;
 }
-// Lišta fronty se zalamuje jen podle šířky okna: souhrn a záložky dostanou pevnou šířku
-// podle nejdelšího možného textu, takže změna počtů/rychlosti lištu nikdy nepřehodí.
+// The queue toolbar wraps only by window width: the summary and tabs get a fixed width
+// for the longest possible text, so changing counts/speed never re-wraps the bar.
 async function fixHeadWidths() {
   try { await document.fonts.ready; } catch {}
   const sum = $("#trSummary"), tabs = $(".tr-head .tabs");
   const keepS = sum.textContent, ns = $$(".tab .n", tabs), keepN = ns.map((n) => n.textContent);
   sum.style.width = tabs.style.width = "";
-  sum.textContent = "běží 12, čeká 999 · teď 99,9 MB/s · průměr 99,9 MB/s · zbývá celkem 99 h 59 min";
+  sum.textContent = t("running {0}, waiting {1}", 12, 999) + " · " + t("now {0}/s", "99,9 MB") + " · " + t("avg {0}/s · {1} left in total", "99,9 MB", "99 h 59 min");
   ns.forEach((n) => (n.textContent = "(999)"));
   sum.style.width = Math.ceil(sum.scrollWidth) + 2 + "px";
   tabs.style.width = Math.ceil(tabs.getBoundingClientRect().width) + 1 + "px";
@@ -1123,9 +1123,9 @@ function summary() {
   const avg = avgTotal();
   const el = $("#trSummary");
   if (!act && !waiting) { el.textContent = ""; return; }
-  el.textContent = `běží ${act}${waiting ? `, čeká ${waiting}` : ""} · teď ${bytes(speed)}/s` +
-    (avg > 0 ? ` · průměr ${bytes(avg)}/s · zbývá celkem ${dur(left / avg)}` : "");
-  el.title = `Zbývá přenést ${bytes(left)} (fronta bez zastavených)\nZbývající čas je podle průměrné rychlosti za posledních 5 minut, včetně výpadků.`;
+  el.textContent = (waiting ? t("running {0}, waiting {1}", act, waiting) : t("running {0}", act)) + " · " + t("now {0}/s", bytes(speed)) +
+    (avg > 0 ? " · " + t("avg {0}/s · {1} left in total", bytes(avg), dur(left / avg)) : "");
+  el.title = t("{0} left to transfer (queue without stopped items)\nThe remaining time uses the average speed of the last 5 minutes, outages included.", bytes(left));
 }
 
 const toggleGroup = (row) => { st.expanded.has(row.gid) ? st.expanded.delete(row.gid) : st.expanded.add(row.gid); renderQueue(); };
@@ -1173,20 +1173,20 @@ $("#trList").addEventListener("contextmenu", (e) => {
   const one = sel.length === 1 ? sel[0] : null;
   const q = st.tab === "queue";
   showMenu(e.clientX, e.clientY, [
-    anyRun && { label: "Stop", key: "mezerník", run: () => A().Stop(sel.map((x) => x.id)) },
-    anyStopped && { label: "Navázat", key: "mezerník", run: () => A().Resume(sel.map((x) => x.id)) },
-    sel.some((x) => ["queued", "paused", "error"].includes(x.status)) && { label: "Spustit hned (mimo pořadí)", run: () => A().StartNow(sel.filter((x) => ["queued", "paused", "error"].includes(x.status)).map((x) => x.id)) },
-    sel.some((x) => ["done", "error"].includes(x.status)) && { label: "Přenést znovu celé", run: () => A().Redo(sel.filter((x) => ["done", "error"].includes(x.status)).map((x) => x.id)) },
+    anyRun && { label: t("Stop"), key: t("Space"), run: () => A().Stop(sel.map((x) => x.id)) },
+    anyStopped && { label: t("Resume"), key: t("Space"), run: () => A().Resume(sel.map((x) => x.id)) },
+    sel.some((x) => ["queued", "paused", "error"].includes(x.status)) && { label: t("Start now (skip the queue)"), run: () => A().StartNow(sel.filter((x) => ["queued", "paused", "error"].includes(x.status)).map((x) => x.id)) },
+    sel.some((x) => ["done", "error"].includes(x.status)) && { label: t("Transfer again from scratch"), run: () => A().Redo(sel.filter((x) => ["done", "error"].includes(x.status)).map((x) => x.id)) },
     "-",
-    q && { label: "Na začátek fronty", key: "Ctrl+Home", run: () => A().Move([...st.qsel], "top") },
-    q && { label: "Posunout nahoru", key: "Ctrl+↑", run: () => A().Move([...st.qsel], "up") },
-    q && { label: "Posunout dolů", key: "Ctrl+↓", run: () => A().Move([...st.qsel], "down") },
-    q && { label: "Na konec fronty", key: "Ctrl+End", run: () => A().Move([...st.qsel], "bottom") },
+    q && { label: t("Move to top"), key: "Ctrl+Home", run: () => A().Move([...st.qsel], "top") },
+    q && { label: t("Move up"), key: "Ctrl+↑", run: () => A().Move([...st.qsel], "up") },
+    q && { label: t("Move down"), key: "Ctrl+↓", run: () => A().Move([...st.qsel], "down") },
+    q && { label: t("Move to bottom"), key: "Ctrl+End", run: () => A().Move([...st.qsel], "bottom") },
     "-",
-    one && one.dir === "down" && { label: "Ukázat ve složce", run: () => A().ShowInFolder(one.local) },
-    one && { label: "Kopírovat cestu na serveru", run: () => { A().CopyText(one.remote); toast("Zkopírováno"); } },
+    one && one.dir === "down" && { label: t("Show in folder"), run: () => A().ShowInFolder(one.local) },
+    one && { label: t("Copy server path"), run: () => { A().CopyText(one.remote); toast(t("Copied")); } },
     "-",
-    { label: sel.every((x) => x.status === "done") ? "Odebrat ze seznamu" : "Vyřadit z fronty…", key: "Delete", danger: !sel.every((x) => x.status === "done"), run: () => removeSel() },
+    { label: sel.every((x) => x.status === "done") ? t("Remove from list") : t("Remove from queue…"), key: "Delete", danger: !sel.every((x) => x.status === "done"), run: () => removeSel() },
   ]);
 });
 
@@ -1207,8 +1207,8 @@ async function removeItems(items) {
   const unfinished = items.filter((x) => x.status !== "done");
   const partial = unfinished.reduce((a, x) => a + x.done, 0);
   if (unfinished.length) {
-    const what = items.length === 1 ? `<b>${esc(items[0].name)}</b>` : `${items.length} přenosů`;
-    const ok = await confirmBox("Vyřadit z fronty", `Vyřadit ${what}?${partial ? ` Rozpracovaná data (${bytes(partial)}) se smažou.` : ""}<br>Pokud chceš jen přestat a později navázat, dej radši Stop.`, "Vyřadit", true);
+    const what = items.length === 1 ? `<b>${esc(items[0].name)}</b>` : t("{0} transfers", items.length);
+    const ok = await confirmBox(t("Remove from queue"), t("Remove {0}?", what) + (partial ? " " + t("The partial data ({0}) will be deleted.", bytes(partial)) : "") + "<br>" + t("If you only want to stop and resume later, use Stop instead."), t("Remove"), true);
     if (!ok) return;
   }
   A().Remove(items.map((x) => x.id));
@@ -1264,14 +1264,14 @@ function queueKey(e) {
 function renderEdits() {
   const box = $("#trList");
   if (!st.edits.length) {
-    box.innerHTML = `<div class="tr-empty">Žádné soubory v úpravách. Pravým tlačítkem na soubor na serveru → „Upravit v editoru“. Každé uložení v editoru se samo nahraje zpět.</div>`;
+    box.innerHTML = `<div class="tr-empty">${t("No files being edited. Right-click a file on the server → “Edit in editor”. Every save in the editor is uploaded back automatically.")}</div>`;
     return;
   }
   box.innerHTML = st.edits.map((e) => `<div class="tr" data-l="${esc(e.local)}"><span class="tw"></span><span class="dir">✎</span>
     <div class="mid"><div class="l1"><span class="name">${esc(e.name)}<small>${esc(e.remote)}</small></span>
-    <span class="badge ${e.state === "hlídám" ? "done" : "queued"}">${esc(e.state)}</span>
-    <span class="stat">${e.uploads ? `nahráno ${e.uploads}× · naposledy ${date(e.lastUpload)}` : "zatím neuloženo"}</span></div></div>
-    <div class="btns"><button class="ghost" data-e="open">Otevřít</button><button class="ghost" data-e="stop" title="Přestat hlídat změny">Ukončit úpravy</button></div></div>`).join("");
+    <span class="badge ${e.state === "watching" ? "done" : "queued"}">${e.state === "watching" ? t("watching") : t("downloading")}</span>
+    <span class="stat">${e.uploads ? t("uploaded {0}× · last {1}", e.uploads, date(e.lastUpload)) : t("not saved yet")}</span></div></div>
+    <div class="btns"><button class="ghost" data-e="open">${t("Open")}</button><button class="ghost" data-e="stop" title="${t("Stop watching for changes")}">${t("Stop editing")}</button></div></div>`).join("");
   $$("[data-e]", box).forEach((b) => (b.onclick = () => {
     const l = b.closest("[data-l]").dataset.l;
     if (b.dataset.e === "open") A().OpenLocal(l); else A().StopEdit(l);
@@ -1283,7 +1283,7 @@ $("#stopAll").onclick = () => A().StopAll();
 $("#resumeAll").onclick = () => A().ResumeAll();
 $("#clearDone").onclick = () => A().ClearDone();
 
-/* graf rychlosti za posledních 5 minut (červeně = výpadek) */
+/* speed graph for the last 5 minutes (red = outage) */
 const speedPts = [];
 let graphColors = null;
 function sampleSpeed() {
@@ -1291,7 +1291,7 @@ function sampleSpeed() {
   for (const it of st.queue) {
     if (ACTIVE.includes(it.status)) { act = true; v += it.speed || 0; if (it.status === "retrying") out = true; }
   }
-  if (!act && !speedPts.some((p) => p.act)) return; // v klidu nic nedělat
+  if (!act && !speedPts.some((p) => p.act)) return; // idle: do nothing
   speedPts.push({ v, out, act });
   if (speedPts.length > 300) speedPts.shift();
   if (!document.hidden) drawGraph();
@@ -1318,10 +1318,10 @@ function drawGraph() {
   g.stroke();
   const now = speedPts[speedPts.length - 1].v;
   const outs = speedPts.filter((p) => p.out).length;
-  c.title = `Rychlost za posledních 5 minut\nteď ${bytes(now)}/s · nejvíc ${bytes(maxV)}/s` + (outs ? `\nvýpadky: ${outs} s (červeně)` : "");
+  c.title = t("Speed over the last 5 minutes\nnow {0}/s · peak {1}/s", bytes(now), bytes(maxV)) + (outs ? "\n" + t("outages: {0} s (red)", outs) : "");
 }
 
-/* rychlé ovládání v hlavičce přenosů – platí hned */
+/* quick controls in the transfers header – apply immediately */
 function fillQuick(s) {
   st.settings = s;
   const set = (id, v) => { const el = $(id); if (document.activeElement !== el) el.value = v; };
@@ -1340,14 +1340,14 @@ function quickChanged() {
 }
 ["#q-files", "#q-segs", "#q-down", "#q-up"].forEach((id) => $(id).addEventListener("input", quickChanged));
 
-/* po dokončení fronty */
+/* after the queue finishes */
 $("#afterDone").onchange = (e) => A().SetAfterDone(e.target.value);
 async function afterDoneCountdown(mode) {
-  const names = { quit: "Ukončit Spojku", sleep: "Uspat počítač", hibernate: "Hibernovat počítač", shutdown: "Vypnout počítač" };
+  const names = { quit: t("Quit Spojka"), sleep: t("Sleep the PC"), hibernate: t("Hibernate the PC"), shutdown: t("Shut down the PC") };
   $("#afterDone").value = "";
   let left = 60, timer;
-  const go = await modal(`<h2>Přenosy jsou hotové</h2><p>${esc(names[mode] || mode)} za</p><div class="countdown" id="cd">60 s</div>
-    <div class="foot"><button class="ghost" data-x="0" autofocus>Zrušit</button><button data-x="1">Provést hned</button></div>`,
+  const go = await modal(`<h2>${t("Transfers are finished")}</h2><p>${t("{0} in", esc(names[mode] || mode))}</p><div class="countdown" id="cd">60 s</div>
+    <div class="foot"><button class="ghost" data-x="0" autofocus>${t("Cancel")}</button><button data-x="1">${t("Do it now")}</button></div>`,
     (m, close) => {
       m.dataset.sticky = "1";
       timer = setInterval(() => { left--; const c = $("#cd", m); if (c) c.textContent = left + " s"; if (left <= 0) close(true); }, 1000);
@@ -1355,10 +1355,10 @@ async function afterDoneCountdown(mode) {
     });
   clearInterval(timer);
   if (go) { try { await A().DoAfterDone(mode); } catch (e) { fail(e); } }
-  else toast("Zrušeno");
+  else toast(t("Cancelled"));
 }
 
-/* ---------- horní lišta: data, plán, záložní síť ---------- */
+/* ---------- top bar: data, schedule, fallback network ---------- */
 async function refreshStatus() {
   try {
     const [u, s] = await Promise.all([A().Usage(), A().Status()]);
@@ -1369,33 +1369,33 @@ async function refreshStatus() {
       today += x.today; month += x.month;
     }
     const chip = $("#usageChip");
-    chip.textContent = `Data: dnes ${bytes(today)} · měsíc ${bytes(month)}`;
+    chip.textContent = t("Data: today {0} · month {1}", bytes(today), bytes(month));
     const lim = (cfg.dataLimitMB || 0) * 1048576;
     const used = cfg.dataLimitPeriod === "day" ? today : month;
     chip.classList.toggle("over", lim > 0 && used >= lim);
-    chip.title = ((u || []).map((x) => `${x.iface}: dnes ${bytes(x.today)}, měsíc ${bytes(x.month)}`).join("\n") || "Zatím nic nepřeneseno") +
-      (lim ? `\nLimit: ${bytes(lim)} za ${cfg.dataLimitPeriod === "day" ? "den" : "měsíc"}` : "") + "\nKlikni pro nastavení limitu";
+    chip.title = ((u || []).map((x) => t("{0}: today {1}, month {2}", x.iface, bytes(x.today), bytes(x.month))).join("\n") || t("Nothing transferred yet")) +
+      (lim ? "\n" + t("Limit: {0} per {1}", bytes(lim), cfg.dataLimitPeriod === "day" ? t("day") : t("month")) : "") + "\n" + t("Click to set the limit");
     const b = [];
-    if (s.schedPaused) b.push(`<span class="badge-top" title="${esc(s.schedWhy)}">pozastaveno plánem</span>`);
-    if (s.fallback) b.push(`<span class="badge-top" title="Zvolené rozhraní nefunguje – jede se přes záložní">záložní rozhraní</span>`);
+    if (s.schedPaused) b.push(`<span class="badge-top" title="${esc(s.schedWhy)}">${t("paused by schedule")}</span>`);
+    if (s.fallback) b.push(`<span class="badge-top" title="${t("The chosen interface is down – using the fallback")}">${t("fallback interface")}</span>`);
     $("#badges").innerHTML = b.join("");
     if (s.afterDone !== undefined && document.activeElement !== $("#afterDone")) $("#afterDone").value = s.afterDone;
-  } catch (_) { /* další pokus za chvíli */ }
+  } catch (_) { /* another try in a moment */ }
 }
 
 /* =========================================================
-   Nastavení
+   Settings
    ========================================================= */
-const DAYS = ["Po", "Út", "St", "Čt", "Pá", "So", "Ne"];
+const DAYS = () => [t("Mon"), t("Tue"), t("Wed"), t("Thu"), t("Fri"), t("Sat"), t("Sun")];
 function schedRowHtml(r) {
   const days = r.days?.length ? r.days : [1, 2, 3, 4, 5, 6, 7];
   return `<div class="sched-row">
-    <div class="days">${DAYS.map((d, i) => `<button type="button" data-d="${i + 1}" class="${days.includes(i + 1) ? "on" : ""}">${d}</button>`).join("")}</div>
-    <input type="time" class="sr-from" value="${esc(r.from || "08:00")}" title="od">
-    <input type="time" class="sr-to" value="${esc(r.to || "17:00")}" title="do">
-    <select class="sr-mode"><option value="limit" ${r.mode !== "pause" ? "selected" : ""}>omezit rychlost</option><option value="pause" ${r.mode === "pause" ? "selected" : ""}>pozastavit</option></select>
+    <div class="days">${DAYS().map((d, i) => `<button type="button" data-d="${i + 1}" class="${days.includes(i + 1) ? "on" : ""}">${d}</button>`).join("")}</div>
+    <input type="time" class="sr-from" value="${esc(r.from || "08:00")}" title="${t("from")}">
+    <input type="time" class="sr-to" value="${esc(r.to || "17:00")}" title="${t("to")}">
+    <select class="sr-mode"><option value="limit" ${r.mode !== "pause" ? "selected" : ""}>${t("limit speed")}</option><option value="pause" ${r.mode === "pause" ? "selected" : ""}>${t("pause")}</option></select>
     <div class="inline sr-lim">↓<input type="number" class="sr-down" min="0" step="0.1" value="${kbToMB(r.downKB)}" placeholder="∞">↑<input type="number" class="sr-up" min="0" step="0.1" value="${kbToMB(r.upKB)}" placeholder="∞"><span class="muted">MB/s</span></div>
-    <button type="button" class="icon sr-del" title="Odebrat pravidlo">✕</button></div>`;
+    <button type="button" class="icon sr-del" title="${t("Remove rule")}">✕</button></div>`;
 }
 function bindSched(box) {
   $$(".days button", box).forEach((b) => (b.onclick = () => b.classList.toggle("on")));
@@ -1416,82 +1416,84 @@ $("#usageChip").onclick = () => openSettings("data");
 async function openSettings(tab = "transfer") {
   const s = await A().GetSettings();
   const [ifMain, ifFb, ifLim, usage, caps, sec, ver] = await Promise.all([
-    ifaceOptions(s.interface || "", s.interfaceDesc, [["", "Automaticky (podle Windows)"]]),
-    ifaceOptions(s.fallbackIface || "", s.fallbackIfaceDesc, [["", "žádné"]]),
-    ifaceOptions(s.dataLimitIface || "", "", [["", "všechna rozhraní"]]),
+    ifaceOptions(s.interface || "", s.interfaceDesc, [["", t("Automatic (as Windows decides)")]]),
+    ifaceOptions(s.fallbackIface || "", s.fallbackIfaceDesc, [["", t("none")]]),
+    ifaceOptions(s.dataLimitIface || "", "", [["", t("all interfaces")]]),
     A().Usage(), A().PowerCaps(), A().SecretsState(), A().Version(),
   ]);
   const num = (id, v, min, max, label, hint) => `<div class="row"><label>${label}</label><input type="number" id="${id}" value="${v}" min="${min}" max="${max}">${hint ? `<div class="hint">${hint}</div>` : ""}</div>`;
-  const res = await modal(`<h2>Nastavení</h2>
+  const res = await modal(`<h2>${t("Settings")}</h2>
     <div class="mtabs">
-      <button data-t="transfer">Přenosy</button><button data-t="net">Síť a výpadky</button>
-      <button data-t="data">Data a plán</button><button data-t="app">Aplikace a hesla</button>
+      <button data-t="transfer">${t("Transfers")}</button><button data-t="net">${t("Network and outages")}</button>
+      <button data-t="data">${t("Data and schedule")}</button><button data-t="app">${t("App and passwords")}</button>
     </div>
     <div class="mtab" data-t="transfer">
-      ${num("s-files", s.maxFiles, 1, 32, "Souborů naráz", "Kolik souborů se přenáší současně.")}
-      <div class="row"><label>Víc složek ve frontě</label><label class="chk"><input type="checkbox" id="s-pfold" ${s.parallelFolders ? "" : "checked"}> stahovat po jedné – další složka začne, až je předchozí hotová</label></div>
-      ${num("s-segs", s.segments, 1, 32, "Segmentů na soubor", "Velký soubor se přenáší po částech přes víc spojení najednou, části se zapisují rovnou na své místo v souboru. Změna platí hned i pro rozjeté přenosy.")}
-      ${num("s-minseg", s.minSegmentMB, 1, 4096, "Nedělit soubory pod (MB)", "Menší soubory jdou jedním spojením.")}
-      ${num("s-conns", s.maxConnsPerServer, 1, 64, "Max. spojení na server", "Strop celkem; některé servery víc nedovolí.")}
-      <div class="row"><label>Limit stahování</label><div class="inline"><input type="number" id="s-ldown" min="0" step="0.1" value="${kbToMB(s.limitDownKB)}" placeholder="neomezeno"><span class="muted">MB/s</span></div></div>
-      <div class="row"><label>Limit nahrávání</label><div class="inline"><input type="number" id="s-lup" min="0" step="0.1" value="${kbToMB(s.limitUpKB)}" placeholder="neomezeno"><span class="muted">MB/s</span></div></div>
-      <div class="row"><label>Kontrola po dokončení</label><label class="chk"><input type="checkbox" id="s-verify" ${s.verify ? "checked" : ""}> ověřit kontrolní součet SHA-256 (když to server umí)</label></div>
-      <div class="row"><label>Soubor už existuje</label><select id="s-conf">
-        <option value="resume" ${s.conflict === "resume" ? "selected" : ""}>ověřit a navázat (doplnit jen chybějící / nesedící)</option>
-        <option value="rename" ${s.conflict === "rename" ? "selected" : ""}>uložit jako „název (1)“</option>
-        <option value="overwrite" ${s.conflict === "overwrite" ? "selected" : ""}>přepsat</option>
-        <option value="skip" ${s.conflict === "skip" ? "selected" : ""}>přeskočit</option></select></div>
-      <div class="row"><label title="Platí pro „ověřit a navázat“: soubor v počítači se liší od serveru nebo je větší">Když nejde navázat</label><select id="s-mism">
-        <option value="overwrite" ${s.mismatch !== "keep" && s.mismatch !== "rename" ? "selected" : ""}>stáhnout znovu a přepsat (až po dokončení)</option>
-        <option value="rename" ${s.mismatch === "rename" ? "selected" : ""}>nechat původní, nový uložit jako „název (1)“</option>
-        <option value="keep" ${s.mismatch === "keep" ? "selected" : ""}>nechat původní a nahlásit (záložka Chyby)</option></select></div>
+      ${num("s-files", s.maxFiles, 1, 32, t("Files at once"), t("How many files transfer at the same time."))}
+      <div class="row"><label>${t("Several folders queued")}</label><label class="chk"><input type="checkbox" id="s-pfold" ${s.parallelFolders ? "" : "checked"}> ${t("one at a time – the next folder starts when the previous one is done")}</label></div>
+      ${num("s-segs", s.segments, 1, 32, t("Segments per file"), t("A large file is transferred in parts over several connections at once; parts are written straight to their place in the file. Changes apply immediately, even to running transfers."))}
+      ${num("s-minseg", s.minSegmentMB, 1, 4096, t("Do not split files under (MB)"), t("Smaller files use one connection."))}
+      ${num("s-conns", s.maxConnsPerServer, 1, 64, t("Max. connections per server"), t("Total cap; some servers allow no more."))}
+      <div class="row"><label>${t("Download limit")}</label><div class="inline"><input type="number" id="s-ldown" min="0" step="0.1" value="${kbToMB(s.limitDownKB)}" placeholder="${t("unlimited")}"><span class="muted">MB/s</span></div></div>
+      <div class="row"><label>${t("Upload limit")}</label><div class="inline"><input type="number" id="s-lup" min="0" step="0.1" value="${kbToMB(s.limitUpKB)}" placeholder="${t("unlimited")}"><span class="muted">MB/s</span></div></div>
+      <div class="row"><label>${t("Verify when done")}</label><label class="chk"><input type="checkbox" id="s-verify" ${s.verify ? "checked" : ""}> ${t("verify the SHA-256 checksum (when the server supports it)")}</label></div>
+      <div class="row"><label>${t("File already exists")}</label><select id="s-conf">
+        <option value="resume" ${s.conflict === "resume" ? "selected" : ""}>${t("verify and resume (transfer only missing / mismatching data)")}</option>
+        <option value="rename" ${s.conflict === "rename" ? "selected" : ""}>${t("save as “name (1)”")}</option>
+        <option value="overwrite" ${s.conflict === "overwrite" ? "selected" : ""}>${t("overwrite")}</option>
+        <option value="skip" ${s.conflict === "skip" ? "selected" : ""}>${t("skip")}</option></select></div>
+      <div class="row"><label title="${t("Applies to “verify and resume”: the file on this PC differs from the server or is bigger")}">${t("When resuming is not possible")}</label><select id="s-mism">
+        <option value="overwrite" ${s.mismatch !== "keep" && s.mismatch !== "rename" ? "selected" : ""}>${t("download again and overwrite (only once finished)")}</option>
+        <option value="rename" ${s.mismatch === "rename" ? "selected" : ""}>${t("keep the original, save the new one as “name (1)”")}</option>
+        <option value="keep" ${s.mismatch === "keep" ? "selected" : ""}>${t("keep the original and report it (Errors tab)")}</option></select></div>
     </div>
     <div class="mtab" data-t="net" hidden>
-      <div class="row"><label>Síťové rozhraní</label><select id="s-if">${ifMain}</select>
-        <div class="hint">Pamatuje se podle názvu adaptéru, ne podle IP – iPhone hotspot má po každém připojení jinou IP.</div></div>
-      <div class="row"><label>Záložní rozhraní</label><select id="s-fb">${ifFb}</select>
-        <div class="hint">Když zvolené rozhraní nefunguje, nová spojení půjdou přes záložní; jakmile hlavní zase funguje, vrátí se.</div></div>
-      ${num("s-fbafter", s.fallbackAfterSec, 10, 86400, "Přepnout na zálohu po (s)", "")}
-      <div class="section">Výpadky spojení</div>
-      ${num("s-stall", s.stallTimeoutSec, 5, 600, "Data netečou déle než (s)", "Když za tuto dobu neproteče skoro nic, spojení se zahodí a naváže se znovu od místa, kde přestalo.")}
-      ${num("s-ka", s.keepaliveSec, 1, 120, "Kontrola serveru každých (s)", "Jak často se ověřuje, že server ještě odpovídá.")}
-      ${num("s-kaw", s.keepaliveWaitSec, 3, 600, "Server neodpovídá po (s)", "Žádná odpověď a nepřišel ani bajt → spojení je mrtvé.")}
-      ${num("s-conn", s.connectTimeoutSec, 3, 120, "Timeout připojení (s)", "")}
-      ${num("s-retries", s.maxRetries, 0, 1000000, "Max. pokusů", "0 = zkoušet donekonečna (doporučeno pro hotspot).")}
-      ${num("s-delay", s.retryMaxDelaySec, 1, 600, "Max. prodleva mezi pokusy (s)", "Prodleva roste 1, 2, 4, 8… s až do tohoto stropu.")}
+      <div class="row"><label>${t("Network interface")}</label><select id="s-if">${ifMain}</select>
+        <div class="hint">${t("Remembered by adapter name, not IP – an iPhone hotspot gets a new IP on every connection.")}</div></div>
+      <div class="row"><label>${t("Fallback interface")}</label><select id="s-fb">${ifFb}</select>
+        <div class="hint">${t("When the chosen interface is down, new connections use the fallback; once the main one works again, they switch back.")}</div></div>
+      ${num("s-fbafter", s.fallbackAfterSec, 10, 86400, t("Switch to fallback after (s)"), "")}
+      <div class="section">${t("Connection outages")}</div>
+      ${num("s-stall", s.stallTimeoutSec, 5, 600, t("No data for longer than (s)"), t("When almost nothing flows for this long, the connection is dropped and resumed from where it stopped."))}
+      ${num("s-ka", s.keepaliveSec, 1, 120, t("Check the server every (s)"), t("How often to check that the server still responds."))}
+      ${num("s-kaw", s.keepaliveWaitSec, 3, 600, t("Server not responding after (s)"), t("No reply and not a single byte → the connection is dead."))}
+      ${num("s-conn", s.connectTimeoutSec, 3, 120, t("Connect timeout (s)"), "")}
+      ${num("s-retries", s.maxRetries, 0, 1000000, t("Max. attempts"), t("0 = retry forever (recommended for a hotspot)."))}
+      ${num("s-delay", s.retryMaxDelaySec, 1, 600, t("Max. delay between attempts (s)"), t("The delay grows 1, 2, 4, 8… s up to this cap."))}
     </div>
     <div class="mtab" data-t="data" hidden>
-      <div class="section" style="margin-top:0">Přenesená data</div>
-      <table class="usage-tbl"><tr><th>Rozhraní</th><th>Dnes</th><th>Tento měsíc</th></tr>
-        ${(usage || []).map((x) => `<tr><td>${esc(x.iface)}</td><td class="n">${bytes(x.today)}</td><td class="n">${bytes(x.month)}</td></tr>`).join("") || `<tr><td colspan="3" class="muted">zatím nic</td></tr>`}</table>
-      <div class="row"><label>Limit dat</label><div class="inline"><input type="number" id="s-dlim" min="0" step="0.1" value="${s.dataLimitMB ? Math.round((s.dataLimitMB / 1024) * 10) / 10 : ""}" placeholder="bez limitu"><span class="muted">GB za</span>
-        <select id="s-dper" style="width:auto"><option value="day" ${s.dataLimitPeriod === "day" ? "selected" : ""}>den</option><option value="month" ${s.dataLimitPeriod !== "day" ? "selected" : ""}>měsíc</option></select></div></div>
-      <div class="row"><label>Počítat</label><select id="s-dif">${ifLim}</select></div>
-      <div class="row"><label>Po překročení</label><select id="s-dact"><option value="warn" ${s.dataLimitAction !== "stop" ? "selected" : ""}>jen upozornit</option><option value="stop" ${s.dataLimitAction === "stop" ? "selected" : ""}>zastavit všechny přenosy</option></select></div>
-      <div class="row"><label></label><button class="ghost" id="s-dreset" style="justify-self:start">Vynulovat počítadlo</button></div>
-      <div class="section">Časový plán</div>
-      <div class="row"><label>Plán</label><label class="chk"><input type="checkbox" id="s-son" ${s.scheduleOn ? "checked" : ""}> zapnutý</label>
-        <div class="hint">V zadaných časech se rychlost omezí nebo se přenosy pozastaví a po konci okna samy pokračují. Platí první pravidlo, které sedí. Čas „do“ menší než „od“ = přes půlnoc.</div></div>
+      <div class="section" style="margin-top:0">${t("Transferred data")}</div>
+      <table class="usage-tbl"><tr><th>${t("Interface")}</th><th>${t("Today")}</th><th>${t("This month")}</th></tr>
+        ${(usage || []).map((x) => `<tr><td>${esc(x.iface)}</td><td class="n">${bytes(x.today)}</td><td class="n">${bytes(x.month)}</td></tr>`).join("") || `<tr><td colspan="3" class="muted">${t("nothing yet")}</td></tr>`}</table>
+      <div class="row"><label>${t("Data limit")}</label><div class="inline"><input type="number" id="s-dlim" min="0" step="0.1" value="${s.dataLimitMB ? Math.round((s.dataLimitMB / 1024) * 10) / 10 : ""}" placeholder="${t("no limit")}"><span class="muted">${t("GB per")}</span>
+        <select id="s-dper" style="width:auto"><option value="day" ${s.dataLimitPeriod === "day" ? "selected" : ""}>${t("day")}</option><option value="month" ${s.dataLimitPeriod !== "day" ? "selected" : ""}>${t("month")}</option></select></div></div>
+      <div class="row"><label>${t("Count")}</label><select id="s-dif">${ifLim}</select></div>
+      <div class="row"><label>${t("When exceeded")}</label><select id="s-dact"><option value="warn" ${s.dataLimitAction !== "stop" ? "selected" : ""}>${t("just warn")}</option><option value="stop" ${s.dataLimitAction === "stop" ? "selected" : ""}>${t("stop all transfers")}</option></select></div>
+      <div class="row"><label></label><button class="ghost" id="s-dreset" style="justify-self:start">${t("Reset counter")}</button></div>
+      <div class="section">${t("Schedule")}</div>
+      <div class="row"><label>${t("Schedule")}</label><label class="chk"><input type="checkbox" id="s-son" ${s.scheduleOn ? "checked" : ""}> ${t("on")}</label>
+        <div class="hint">${t("At the given times the speed is limited or transfers pause, and they continue by themselves when the window ends. The first matching rule applies. “To” earlier than “from” = across midnight.")}</div></div>
       <div id="s-sched">${(s.schedule || []).map(schedRowHtml).join("")}</div>
-      <button class="ghost" id="s-sadd">Přidat pravidlo</button>
+      <button class="ghost" id="s-sadd">${t("Add rule")}</button>
     </div>
     <div class="mtab" data-t="app" hidden>
-      <div class="row"><label>Zavření okna</label><label class="chk"><input type="checkbox" id="s-tray" ${s.closeToTray ? "checked" : ""}> schovat k hodinám (přenosy běží dál) – jen tehdy je u hodin ikona</label></div>
-      <div class="row"><label>Notifikace</label><label class="chk"><input type="checkbox" id="s-notify" ${s.notify ? "checked" : ""}> hotovo, chyby, limity, přepnutí sítě</label></div>
-      <div class="row"><label>Po spuštění</label><label class="chk"><input type="checkbox" id="s-auto" ${s.autoResume ? "checked" : ""}> automaticky navázat rozdělané přenosy</label></div>
-      <div class="row"><label>Hibernace</label><span class="muted">${caps.hibernate ? "dostupná" : esc(caps.why || "nedostupná")}</span></div>
-      <div class="section">Hesla k serverům</div>
-      <p class="muted">Hesla jsou uložená zašifrovaně ve složce <code>Spojka-data</code> vedle programu – jako u FileZilly nebo Cyberducku, ne ve Windows.
-        ${sec.master ? "Chrání je <b>hlavní heslo</b>, bez něj je nikdo nepřečte." : "Bez hlavního hesla chrání šifrování jen proti pohledu do souboru – kdo má celou složku i program, hesla přečte. S hlavním heslem ne."}</p>
-      <div class="inline"><button class="ghost" id="s-master">${sec.master ? "Změnit hlavní heslo…" : "Nastavit hlavní heslo…"}</button>
-        ${sec.master ? `<button class="ghost" id="s-nomaster">Zrušit hlavní heslo…</button>` : ""}</div>
-      <div class="section">Diagnostika</div>
-      <div class="inline"><button class="ghost" id="s-log">Otevřít log</button><button class="ghost" id="s-dir">Otevřít složku s daty</button></div>
-      <p class="muted" style="margin-top:6px">Log má nejvýš 1 MB, nejstarší záznamy se přepisují.</p>
+      <div class="row"><label>${t("Language")}</label><select id="s-lang"><option value="en" ${s.lang !== "cs" ? "selected" : ""}>English</option><option value="cs" ${s.lang === "cs" ? "selected" : ""}>Čeština</option></select></div>
+      <div class="row"><label>${t("Appearance")}</label><select id="s-theme"><option value="" ${!s.theme ? "selected" : ""}>${t("As in Windows")}</option><option value="light" ${s.theme === "light" ? "selected" : ""}>${t("Light")}</option><option value="dark" ${s.theme === "dark" ? "selected" : ""}>${t("Dark")}</option></select></div>
+      <div class="row"><label>${t("Closing the window")}</label><label class="chk"><input type="checkbox" id="s-tray" ${s.closeToTray ? "checked" : ""}> ${t("hide next to the clock (transfers keep running) – only then is there an icon by the clock")}</label></div>
+      <div class="row"><label>${t("Notifications")}</label><label class="chk"><input type="checkbox" id="s-notify" ${s.notify ? "checked" : ""}> ${t("done, errors, limits, network switch")}</label></div>
+      <div class="row"><label>${t("On start")}</label><label class="chk"><input type="checkbox" id="s-auto" ${s.autoResume ? "checked" : ""}> ${t("resume unfinished transfers automatically")}</label></div>
+      <div class="row"><label>${t("Hibernation")}</label><span class="muted">${caps.hibernate ? t("available") : esc(caps.why || t("unavailable"))}</span></div>
+      <div class="section">${t("Server passwords")}</div>
+      <p class="muted">${t("Passwords are stored encrypted in the <code>Spojka-data</code> folder next to the program – like FileZilla or Cyberduck, not in Windows.")}
+        ${sec.master ? t("They are protected by a <b>master password</b>; nobody can read them without it.") : t("Without a master password the encryption only protects against a glance into the file – anyone with the whole folder and the program can read the passwords. With a master password they cannot.")}</p>
+      <div class="inline"><button class="ghost" id="s-master">${sec.master ? t("Change master password…") : t("Set master password…")}</button>
+        ${sec.master ? `<button class="ghost" id="s-nomaster">${t("Remove master password…")}</button>` : ""}</div>
+      <div class="section">${t("Diagnostics")}</div>
+      <div class="inline"><button class="ghost" id="s-log">${t("Open log")}</button><button class="ghost" id="s-dir">${t("Open data folder")}</button></div>
+      <p class="muted" style="margin-top:6px">${t("The log is at most 1 MB; the oldest entries are overwritten.")}</p>
     </div>
-    <div class="foot"><span class="left muted">Spojka ${esc(ver)}</span><button class="ghost" data-x="0">Zrušit</button><button data-x="1">Uložit</button></div>`,
+    <div class="foot"><span class="left muted">Spojka ${esc(ver)}</span><button class="ghost" data-x="0">${t("Cancel")}</button><button data-x="1">${t("Save")}</button></div>`,
     (m, close) => {
-      const show = (t) => { $$(".mtabs button", m).forEach((b) => b.classList.toggle("active", b.dataset.t === t)); $$(".mtab", m).forEach((d) => (d.hidden = d.dataset.t !== t)); };
+      const show = (k) => { $$(".mtabs button", m).forEach((b) => b.classList.toggle("active", b.dataset.t === k)); $$(".mtab", m).forEach((d) => (d.hidden = d.dataset.t !== k)); };
       $$(".mtabs button", m).forEach((b) => (b.onclick = () => show(b.dataset.t)));
       show(tab);
       const sb = $("#s-sched", m);
@@ -1499,8 +1501,8 @@ async function openSettings(tab = "transfer") {
       $("#s-sadd", m).onclick = () => { sb.insertAdjacentHTML("beforeend", schedRowHtml({ mode: "limit" })); bindSched(sb); };
       const rb = $("#s-dreset", m);
       rb.onclick = async () => {
-        if (rb.dataset.arm) { await A().ResetUsage(""); rb.textContent = "Vynulováno"; rb.disabled = true; return; }
-        rb.dataset.arm = "1"; rb.textContent = "Opravdu vynulovat? Klikni znovu";
+        if (rb.dataset.arm) { await A().ResetUsage(""); rb.textContent = t("Reset"); rb.disabled = true; return; }
+        rb.dataset.arm = "1"; rb.textContent = t("Really reset? Click again");
       };
       $("#s-log", m).onclick = () => A().OpenLog();
       $("#s-dir", m).onclick = () => A().OpenDataDir();
@@ -1521,43 +1523,48 @@ async function openSettings(tab = "transfer") {
           connectTimeoutSec: +$("#s-conn", m).value, maxRetries: +$("#s-retries", m).value, retryMaxDelaySec: +$("#s-delay", m).value,
           dataLimitMB: dl > 0 ? Math.round(dl * 1024) : 0, dataLimitPeriod: $("#s-dper", m).value, dataLimitIface: $("#s-dif", m).value,
           dataLimitAction: $("#s-dact", m).value, scheduleOn: $("#s-son", m).checked, schedule: readSched(sb),
-          closeToTray: $("#s-tray", m).checked, notify: $("#s-notify", m).checked, autoResume: $("#s-auto", m).checked,
+          lang: $("#s-lang", m).value, theme: $("#s-theme", m).value, closeToTray: $("#s-tray", m).checked, notify: $("#s-notify", m).checked, autoResume: $("#s-auto", m).checked,
         });
       };
     }, true);
   if (!res) return;
-  try { fillQuick(await A().SetSettings(res)); toast("Nastavení uloženo"); refreshStatus(); } catch (e) { fail(e); }
+  try {
+    const saved = await A().SetSettings(res);
+    setTheme(saved.theme);
+    if (saved.lang !== LANG) { location.reload(); return; } // whole UI in the new language
+    fillQuick(saved); toast(t("Settings saved")); refreshStatus();
+  } catch (e) { fail(e); }
 }
 
-/* ---------- hlavní heslo ---------- */
+/* ---------- master password ---------- */
 async function masterDialog(has, remove = false) {
-  const res = await modal(`<h2>${remove ? "Zrušit hlavní heslo" : has ? "Změnit hlavní heslo" : "Nastavit hlavní heslo"}</h2>
-    ${remove ? `<p>Hesla k serverům zůstanou uložená, jen bez ochrany hlavním heslem.</p>` : `<p class="muted">Hlavní heslo chrání uložená hesla k serverům; zadáš ho po každém spuštění Spojky. <b>Když ho zapomeneš, hesla k serverům budeš muset zadat znovu.</b></p>`}
-    ${has ? `<div class="row"><label>Současné hlavní heslo</label><input type="password" id="mp-old" autofocus></div>` : ""}
-    ${remove ? "" : `<div class="row"><label>Nové hlavní heslo</label><input type="password" id="mp-new" ${has ? "" : "autofocus"}></div>
-    <div class="row"><label>Znovu</label><input type="password" id="mp-new2"></div>`}
-    <div class="foot"><button class="ghost" data-x="0">Zrušit</button><button data-x="1">${remove ? "Zrušit hlavní heslo" : "Uložit"}</button></div>`,
+  const res = await modal(`<h2>${remove ? t("Remove master password") : has ? t("Change master password") : t("Set master password")}</h2>
+    ${remove ? `<p>${t("Server passwords stay saved, just without master-password protection.")}</p>` : `<p class="muted">${t("The master password protects the saved server passwords; you enter it after every start of Spojka. <b>If you forget it, you will have to enter the server passwords again.</b>")}</p>`}
+    ${has ? `<div class="row"><label>${t("Current master password")}</label><input type="password" id="mp-old" autofocus></div>` : ""}
+    ${remove ? "" : `<div class="row"><label>${t("New master password")}</label><input type="password" id="mp-new" ${has ? "" : "autofocus"}></div>
+    <div class="row"><label>${t("Again")}</label><input type="password" id="mp-new2"></div>`}
+    <div class="foot"><button class="ghost" data-x="0">${t("Cancel")}</button><button data-x="1">${remove ? t("Remove master password") : t("Save")}</button></div>`,
     (m, close) => {
       $('[data-x="0"]', m).onclick = () => close(null);
       $('[data-x="1"]', m).onclick = () => {
         const old = has ? $("#mp-old", m).value : "";
         if (remove) return close({ old, nw: "" });
         const nw = $("#mp-new", m).value, nw2 = $("#mp-new2", m).value;
-        if (nw.length < 6) return toast("Hlavní heslo musí mít aspoň 6 znaků", true);
-        if (nw !== nw2) return toast("Hesla se neshodují", true);
+        if (nw.length < 6) return toast(t("The master password must have at least 6 characters"), true);
+        if (nw !== nw2) return toast(t("The passwords do not match"), true);
         close({ old, nw });
       };
     });
   if (!res) return;
-  try { await A().SetMasterPassword(res.old, res.nw); toast(res.nw ? "Hlavní heslo nastaveno" : "Hlavní heslo zrušeno"); } catch (e) { fail(e); }
+  try { await A().SetMasterPassword(res.old, res.nw); toast(res.nw ? t("Master password set") : t("Master password removed")); } catch (e) { fail(e); }
 }
 async function unlockIfNeeded() {
   const s = await A().SecretsState();
   if (!s.locked) return;
   for (;;) {
-    const pw = await modal(`<h2>Hlavní heslo</h2><p>Uložená hesla k serverům jsou chráněná hlavním heslem. Rozdělané přenosy počkají, než ho zadáš.</p>
-      <div class="row"><label>Hlavní heslo</label><input type="password" id="ul" autofocus></div>
-      <div class="foot"><button class="ghost" data-x="0">Později</button><button data-x="1">Odemknout</button></div>`,
+    const pw = await modal(`<h2>${t("Master password")}</h2><p>${t("The saved server passwords are protected by a master password. Unfinished transfers wait until you enter it.")}</p>
+      <div class="row"><label>${t("Master password")}</label><input type="password" id="ul" autofocus></div>
+      <div class="foot"><button class="ghost" data-x="0">${t("Later")}</button><button data-x="1">${t("Unlock")}</button></div>`,
       (m, close) => {
         const ok = () => close($("#ul", m).value);
         $("#ul", m).onkeydown = (e) => { if (e.key === "Enter") ok(); };
@@ -1565,19 +1572,19 @@ async function unlockIfNeeded() {
         $('[data-x="0"]', m).onclick = () => close(null);
       });
     if (pw == null) return;
-    try { await A().Unlock(pw); toast("Odemčeno"); return; } catch (e) { fail(e); }
+    try { await A().Unlock(pw); toast(t("Unlocked")); return; } catch (e) { fail(e); }
   }
 }
 
-/* ---------- přetažení z Průzkumníka (Wails OnFileDrop) ---------- */
+/* ---------- drag from Explorer (Wails OnFileDrop) ---------- */
 function onOsDrop(d) {
   $$(".pane").forEach((p) => p.classList.remove("dropping"));
   const el = document.elementFromPoint(d.x, d.y);
-  if (el?.closest("#pL")) return toast("Z Průzkumníka přetahuj na pravý panel (server) – tím se soubory nahrají.");
+  if (el?.closest("#pL")) return toast(t("Drag from Explorer onto the right panel (server) – that uploads the files."));
   upload(d.paths || [], panes.R.dir);
 }
 
-/* ---------- klávesy ---------- */
+/* ---------- keys ---------- */
 document.addEventListener("keydown", (e) => {
   if (modalOpen()) { if (e.key === "Escape" && !$("#modal").dataset.sticky) closeModal(null); return; }
   if (e.key === "Escape" && !$("#menu").hidden) return hideMenu();
@@ -1587,7 +1594,7 @@ document.addEventListener("keydown", (e) => {
   panes[st.focus].key(e);
 });
 
-/* ---------- rozdělovače panelů ---------- */
+/* ---------- panel splitters ---------- */
 function dragSplit(handle, onMove) {
   handle.addEventListener("mousedown", (e) => {
     e.preventDefault();
@@ -1610,6 +1617,8 @@ dragSplit($("#hsplit"), (ev) => {
 
 /* ---------- start ---------- */
 async function boot() {
+  const cfg0 = await A().GetSettings(); // language + theme before anything renders
+  setLang(cfg0.lang); setTheme(cfg0.theme); translateDOM(document.body);
   const f = parseFloat(localStorage.getItem("spojka.split"));
   if (f) { $("#pL").style.flex = `0 0 ${f * 100}%`; $("#pR").style.flex = "1 1 0"; }
   const qh = parseFloat(localStorage.getItem("spojka.qh"));
@@ -1624,10 +1633,10 @@ async function boot() {
   setInterval(() => { if (!document.hidden) refreshStatus(); }, 4000);
   setInterval(sampleSpeed, 1000);
 
-  fillQuick(await A().GetSettings());
+  fillQuick(cfg0);
   const caps = await A().PowerCaps();
   const hib = $('#afterDone option[value="hibernate"]');
-  if (!caps.hibernate) { hib.disabled = true; hib.textContent += " (vypnutá ve Windows)"; }
+  if (!caps.hibernate) { hib.disabled = true; hib.textContent += " (" + t("disabled in Windows") + ")"; }
   localPlaces = (await A().LocalPlaces()) || [];
   st.compare = localStorage.getItem("spojka.compare") === "1";
   $("#cmpToggle").checked = st.compare;
@@ -1647,4 +1656,4 @@ async function boot() {
   if (st.cur) connect();
 }
 if (window.go && window.runtime) boot();
-else window.addEventListener("load", () => { const t = setInterval(() => { if (window.go && window.runtime) { clearInterval(t); boot(); } }, 30); });
+else window.addEventListener("load", () => { const iv = setInterval(() => { if (window.go && window.runtime) { clearInterval(iv); boot(); } }, 30); });

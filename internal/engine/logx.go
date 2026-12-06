@@ -7,8 +7,8 @@ import (
 	"time"
 )
 
-// RotLog: log s pevným stropem – dva soubory (log + log.1) po max/2, nejstarší se přepisují.
-// Celkem tedy nikdy víc než max bajtů na disku.
+// RotLog: a log with a fixed cap – two files (log + log.1) of max/2 each, the oldest is overwritten.
+// So never more than max bytes on disk in total.
 type RotLog struct {
 	mu   sync.Mutex
 	path string
@@ -73,7 +73,7 @@ func (l *RotLog) Close() {
 	}
 }
 
-// Log = globální log aplikace (nil = nic, např. v testech).
+// Log = the global application log (nil = nothing, e.g. in tests).
 var Log *RotLog
 
 func logf(format string, args ...any) { Log.Printf(format, args...) }

@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"fmt"
 )
 
 func dialOther(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeouts) (*Conn, error) {
@@ -16,5 +15,5 @@ func dialOther(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm time
 	case "s3":
 		return dialS3(ctx, s, sec, hk, tm)
 	}
-	return nil, fatal(fmt.Errorf("neznámý typ serveru %q", s.Proto))
+	return nil, fatal(Errf("unknown server type %q", s.Proto))
 }

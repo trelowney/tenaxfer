@@ -20,7 +20,7 @@ func bindToIface(fd uintptr, idx int) error {
 	return windows.SetsockoptInt(windows.Handle(fd), windows.IPPROTO_IP, ipUnicastIf, int(v))
 }
 
-// ListInterfaces: jméno + popis adaptéru (GetAdaptersAddresses) + IPv4.
+// ListInterfaces: name + adapter description (GetAdaptersAddresses) + IPv4.
 func ListInterfaces() []NetIface {
 	desc := map[string]string{}
 	var size uint32 = 15000

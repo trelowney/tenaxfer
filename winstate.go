@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 )
 
-// Pamatování okna: pozice a velikost (souřadnice obrazovky, fyzické pixely),
-// maximalizace. Když monitor, na kterém okno bylo, není připojený, okno se
-// vycentruje na hlavním monitoru.
+// Window memory: position and size (screen coordinates, physical pixels),
+// maximized. If the monitor the window was on is not connected, the window is
+// centred on the primary monitor.
 
 type rect struct{ L, T, R, B int32 }
 
@@ -16,7 +16,7 @@ func (r rect) w() int32 { return r.R - r.L }
 func (r rect) h() int32 { return r.B - r.T }
 
 type winState struct {
-	Normal rect `json:"normal"` // pozice a velikost v normálním (ne maximalizovaném) stavu
+	Normal rect `json:"normal"` // position and size in the normal (not maximized) state
 	Max    bool `json:"max"`
 }
 
@@ -39,10 +39,10 @@ func saveWinState(dataDir string, s winState) {
 	}
 }
 
-// fitRect: kam okno dát. works = pracovní plochy připojených monitorů (bez hlavního
-// panelu), primary = pracovní plocha hlavního monitoru.
-// Okno patří monitoru, na kterém leží střed jeho titulkového pruhu; tam se jen
-// zmenší/posune, aby bylo celé vidět. Není-li takový monitor → střed hlavního.
+// fitRect: where to put the window. works = work areas of connected monitors (without the
+// taskbar), primary = work area of the primary monitor.
+// The window belongs to the monitor under the centre of its title bar; there it is only
+// shrunk/moved to be fully visible. No such monitor → centre of the primary one.
 func fitRect(saved rect, works []rect, primary rect) (rect, bool) {
 	px, py := saved.L+saved.w()/2, saved.T+15
 	for _, m := range works {

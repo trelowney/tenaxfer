@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -44,12 +43,12 @@ type App struct {
 	lastErrors map[string]bool
 }
 
-// dataDir: PORTABLE – stav vedle exe (Spojka-data). Když tam nejde zapisovat (Program Files…), %APPDATA%\Spojka.
+// dataDir: PORTABLE – state next to the exe (Spojka-data). If that is not writable (Program Files…), %APPDATA%\Spojka.
 func dataDir() string {
 	if exe, err := os.Executable(); err == nil {
 		d := filepath.Join(filepath.Dir(exe), "Spojka-data")
 		if os.MkdirAll(d, 0o700) == nil {
-			probe := filepath.Join(d, ".zapis-test")
+			probe := filepath.Join(d, ".write-test")
 			if f, err := os.Create(probe); err == nil {
 				f.Close()
 				os.Remove(probe)
@@ -73,7 +72,7 @@ func (a *App) showWindow() {
 
 func (a *App) DataDir() string { return a.dataDir }
 
-// domReady: okno vrátit na uloženou pozici/monitor (jinak střed hlavního) a teprve pak ukázat.
+// domReady: restore the window to its saved position/monitor (otherwise centre of the primary one), then show it.
 func (a *App) domReady(ctx context.Context) {
 	a.winOnce.Do(func() {
 		restoreWindow(a.dataDir)
@@ -87,7 +86,7 @@ func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	a.lastErrors = map[string]bool{}
 	os.MkdirAll(a.dataDir, 0o700)
-	// log max 1 MB (2 × 512 kB, přepisuje se) + pád Go runtime do vlastního souboru
+	// log max 1 MB (2 × 512 kB, rotating) + Go runtime crashes into their own file
 	if l, err := engine.OpenRotLog(filepath.Join(a.dataDir, "spojka.log"), 1<<20); err == nil {
 		engine.Log = l
 	}
@@ -103,7 +102,7 @@ func (a *App) startup(ctx context.Context) {
 	sec, err := engine.NewFileSecrets(a.dataDir)
 	if err != nil {
 		runtime.MessageDialog(ctx, runtime.MessageDialogOptions{Type: runtime.ErrorDialog, Title: "Spojka",
-			Message: "Soubor s hesly (secrets.json) nejde načíst:\n" + err.Error()})
+			Message: engine.T("The password file (secrets.json) cannot be read:") + "\n" + err.Error()})
 		os.Exit(1)
 	}
 	a.secrets = sec
@@ -111,7 +110,7 @@ func (a *App) startup(ctx context.Context) {
 	if err != nil {
 		engine.Log.Printf("start selhal: %v", err)
 		runtime.MessageDialog(ctx, runtime.MessageDialogOptions{Type: runtime.ErrorDialog, Title: "Spojka",
-			Message: "Nepodařilo se načíst uložený stav:\n" + err.Error()})
+			Message: engine.T("The saved state could not be loaded:") + "\n" + err.Error()})
 		os.Exit(1)
 	}
 	a.eng = eng
@@ -139,8 +138,8 @@ func (a *App) onItemDone(it engine.Item) {
 	}
 }
 
-// onChange: max ~5 aktualizací za sekundu do UI + PC nesmí usnout, dokud se přenáší
-// + akce/notifikace po dokončení celé fronty.
+// onChange: at most ~5 UI updates per second + the PC must not sleep while transferring
+// + action/notification when the whole queue has finished.
 func (a *App) onChange(v []engine.ItemView) {
 	active := false
 	for _, it := range v {
@@ -160,7 +159,7 @@ func (a *App) onChange(v []engine.ItemView) {
 	if a.timer != nil {
 		return
 	}
-	wait := time.Second - time.Since(a.lastEmit) // okno se překresluje max. 1× za sekundu
+	wait := time.Second - time.Since(a.lastEmit) // the window redraws at most once per second
 	if wait < 0 {
 		wait = 0
 	}
@@ -176,7 +175,7 @@ func (a *App) onChange(v []engine.ItemView) {
 
 func (a *App) checkFinished(v []engine.ItemView, active bool) {
 	a.stMu.Lock()
-	// nové chyby → notifikace (jednou na položku)
+	// new errors → notification (once per item)
 	var newErr []string
 	for _, it := range v {
 		if it.Status == engine.StError && !a.lastErrors[it.ID] {
@@ -189,12 +188,12 @@ func (a *App) checkFinished(v []engine.ItemView, active bool) {
 	mode := a.afterDone
 	a.stMu.Unlock()
 	for _, m := range newErr {
-		a.notify("Přenos selhal", m)
+		a.notify(engine.T("Transfer failed"), m)
 	}
 	if !was || active {
 		return
 	}
-	// fronta právě doběhla
+	// the queue has just finished
 	done, errs := 0, 0
 	for _, it := range v {
 		if it.Status == engine.StDone && time.Since(it.Finished) < 24*time.Hour {
@@ -204,12 +203,12 @@ func (a *App) checkFinished(v []engine.ItemView, active bool) {
 			errs++
 		}
 	}
-	msg := fmt.Sprintf("Všechny přenosy dokončeny (%d hotovo", done)
+	msg := engine.Tf("All transfers finished (%d done", done)
 	if errs > 0 {
-		msg += fmt.Sprintf(", %d s chybou", errs)
+		msg += engine.Tf(", %d failed", errs)
 	}
 	msg += ")"
-	engine.Log.Printf("fronta doběhla: %s", msg)
+	engine.Log.Printf("queue finished: %s", msg)
 	a.notify("Spojka", msg)
 	if mode != "" {
 		runtime.EventsEmit(a.ctx, "afterdone", mode)
@@ -231,7 +230,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 	a.stMu.Unlock()
 	if !quitting && a.eng.Settings().CloseToTray && a.plat != nil && a.plat.hasTray() {
 		runtime.WindowHide(ctx)
-		return true // přenosy běží dál, okno je v liště
+		return true // transfers keep running, the window is in the tray
 	}
 	busy := 0
 	for _, it := range a.eng.Snapshot() {
@@ -244,14 +243,14 @@ func (a *App) beforeClose(ctx context.Context) bool {
 	}
 	res, _ := runtime.MessageDialog(ctx, runtime.MessageDialogOptions{
 		Type: runtime.QuestionDialog, Title: "Spojka",
-		Message:       "Běží přenosy. Po dalším spuštění budou pokračovat tam, kde skončily.\n\nUkončit?",
-		Buttons:       []string{"Ukončit", "Zrušit"},
-		DefaultButton: "Ukončit", CancelButton: "Zrušit",
+		Message:       engine.T("Transfers are running. On the next start they continue where they stopped.\n\nQuit?"),
+		Buttons:       []string{engine.T("Quit"), engine.T("Cancel")},
+		DefaultButton: engine.T("Quit"), CancelButton: engine.T("Cancel"),
 	})
-	return res != "Ukončit" && res != "Yes" && res != "Ano"
+	return res != engine.T("Quit") && res != "Yes" && res != "Ano" // "Ano" = Yes on Czech Windows
 }
 
-// Quit: opravdu ukončit (z lišty / po dokončení).
+// Quit: really quit (from the tray / after the queue finished).
 func (a *App) Quit() {
 	a.stMu.Lock()
 	a.quitting = true
@@ -279,11 +278,11 @@ func (a *App) shutdown(ctx context.Context) {
 	engine.Log.Close()
 }
 
-// ---------- servery ----------
+// ---------- servers ----------
 
 func (a *App) Servers() []engine.Server { return a.eng.Servers() }
 
-// SaveServer: setSecret=false → heslo/passphrase beze změny.
+// SaveServer: setSecret=false → password/passphrase unchanged.
 func (a *App) SaveServer(s engine.Server, secret string, setSecret bool) (engine.Server, error) {
 	if setSecret {
 		return a.eng.SaveServer(s, &secret)
@@ -319,15 +318,15 @@ func humanize(err error) string {
 	l := strings.ToLower(s)
 	switch {
 	case strings.Contains(l, "no such host"):
-		return "Server nenalezen – zkontroluj adresu nebo připojení k internetu."
+		return engine.T("Server not found – check the address or the internet connection.")
 	case strings.Contains(l, "refused"):
-		return "Server odmítl spojení – zkontroluj port."
+		return engine.T("The server refused the connection – check the port.")
 	case strings.Contains(l, "timeout"), strings.Contains(l, "timed out"):
-		return "Server neodpovídá – zkontroluj adresu a připojení."
+		return engine.T("The server does not respond – check the address and the connection.")
 	case strings.Contains(l, "permission denied"):
-		return "Přístup odepřen (práva)."
+		return engine.T("Access denied (permissions).")
 	case strings.Contains(l, "file does not exist"), strings.Contains(l, "no such file"), strings.Contains(l, "cannot find"):
-		return "Soubor nebo složka neexistuje."
+		return engine.T("The file or folder does not exist.")
 	}
 	return s
 }
@@ -341,12 +340,12 @@ func wrap(err error) error {
 
 func validName(n string) error {
 	if n == "" || n == "." || n == ".." || strings.ContainsAny(n, `/\`) {
-		return errors.New("neplatné jméno")
+		return errors.New(engine.T("invalid name"))
 	}
 	return nil
 }
 
-// ---------- hesla (Spojka-data/secrets.json) ----------
+// ---------- passwords (Spojka-data/secrets.json) ----------
 
 type SecretsState struct {
 	Master bool `json:"master"`
@@ -361,7 +360,7 @@ func (a *App) Unlock(pw string) error {
 	if err := a.secrets.Unlock(pw); err != nil {
 		return err
 	}
-	engine.Log.Printf("hesla odemčena")
+	engine.Log.Printf("passwords unlocked")
 	return nil
 }
 
@@ -369,18 +368,18 @@ func (a *App) SetMasterPassword(old, new string) error {
 	if err := a.secrets.SetMaster(old, new); err != nil {
 		return err
 	}
-	engine.Log.Printf("hlavní heslo %s", map[bool]string{true: "nastaveno", false: "zrušeno"}[new != ""])
+	engine.Log.Printf("master password %s", map[bool]string{true: "set", false: "removed"}[new != ""])
 	return nil
 }
 
-// ---------- server: prohlížeč ----------
+// ---------- server: browser ----------
 
 func (a *App) ListDir(id, dir string) ([]engine.Entry, error) {
 	l, err := a.eng.ListDir(id, dir)
 	return l, wrap(err)
 }
 
-// FreeSpace / LocalFree: volné místo (bajty); -1 = nelze zjistit.
+// FreeSpace / LocalFree: free space (bytes); -1 = unknown.
 func (a *App) FreeSpace(id, dir string) int64 {
 	if n, ok := a.eng.FreeSpace(id, dir); ok {
 		return n
@@ -418,7 +417,7 @@ func (a *App) Chmod(id string, paths []string, perm uint32) error {
 	return wrap(a.eng.Chmod(id, paths, perm))
 }
 
-// ---------- počítač: levý panel ----------
+// ---------- this PC: left panel ----------
 
 type Place struct {
 	Name string `json:"name"`
@@ -429,7 +428,7 @@ type Place struct {
 func (a *App) LocalPlaces() []Place {
 	var out []Place
 	h, _ := os.UserHomeDir()
-	for _, f := range []struct{ n, p string }{{"Plocha", "Desktop"}, {"Stažené soubory", "Downloads"}, {"Dokumenty", "Documents"}, {"Domů", ""}} {
+	for _, f := range []struct{ n, p string }{{engine.T("Desktop"), "Desktop"}, {engine.T("Downloads"), "Downloads"}, {engine.T("Documents"), "Documents"}, {engine.T("Home"), ""}} {
 		p := filepath.Join(h, f.p)
 		if fi, err := os.Stat(p); err == nil && fi.IsDir() {
 			out = append(out, Place{f.n, p, "folder"})
@@ -459,7 +458,7 @@ func dirExists(p string) bool {
 	return err == nil && fi.IsDir()
 }
 
-// ListLocal("") = „Tento počítač“: známé složky a disky (úroveň nad kořenem disku).
+// ListLocal("") = "This PC": known folders and drives (the level above a drive root).
 func (a *App) ListLocal(dir string) ([]engine.Entry, error) {
 	if dir == "" {
 		out := []engine.Entry{}
@@ -526,21 +525,21 @@ func (a *App) LocalRename(p, newName string) error {
 	}
 	to := filepath.Join(filepath.Dir(p), newName)
 	if _, err := os.Lstat(to); err == nil {
-		return fmt.Errorf("%s už existuje", newName)
+		return engine.Errf("%s already exists", newName)
 	}
 	return wrap(os.Rename(p, to))
 }
 
-// LocalDelete: do Koše (jde vrátit).
+// LocalDelete: to the Recycle Bin (can be undone).
 func (a *App) LocalDelete(paths []string) error { return wrap(toRecycleBin(paths)) }
 
 func (a *App) OpenLocal(p string)    { openFile(p) }
 func (a *App) ShowInFolder(p string) { showInFolder(p) }
 
-// ---------- přenosy ----------
+// ---------- transfers ----------
 
-// Download: force=false → když se to nevejde na disk / do datového limitu, vrátí Confirm a UI se zeptá.
-// Soubory, které v cíli už jsou, se ověří / navážou (Nastavení → Soubor už existuje).
+// Download: force=false → if it does not fit on the disk / into the data limit, returns Confirm and the UI asks.
+// Files already at the destination are verified / resumed (Settings → File already exists).
 func (a *App) Download(id string, paths []string, localDir string, force bool) (engine.EnqueueResult, error) {
 	if localDir == "" {
 		localDir = a.LocalStart()
@@ -549,7 +548,7 @@ func (a *App) Download(id string, paths []string, localDir string, force bool) (
 	return r, wrap(err)
 }
 
-// OpenRemote: stáhne (taky s navazováním) do dočasné složky a otevře výchozím programem.
+// OpenRemote: downloads (with resuming too) into a temp folder and opens it with the default program.
 func (a *App) OpenRemote(id, p string) (engine.EnqueueResult, error) {
 	root := filepath.Join(os.TempDir(), "Spojka", engine.SafeName(id))
 	dir, err := engine.SafeJoin(root, path.Dir(p)+"/x")
@@ -559,7 +558,7 @@ func (a *App) OpenRemote(id, p string) (engine.EnqueueResult, error) {
 	dir = filepath.Dir(dir)
 	os.MkdirAll(dir, 0o755)
 	if local, err := engine.SafeJoin(dir, path.Base(p)); err == nil {
-		os.Remove(local) // vždy čerstvá kopie
+		os.Remove(local) // always a fresh copy
 	}
 	r, err := a.eng.EnqueueDownload(id, []string{p}, dir, true)
 	return r, wrap(err)
@@ -578,7 +577,7 @@ func (a *App) UploadPaths(id, remoteDir string, paths []string, force bool) (eng
 func (a *App) StartNow(ids []string) { a.eng.StartNow(ids) }
 func (a *App) Redo(ids []string)     { a.eng.Redo(ids) }
 
-// SetBookmarks: oblíbené složky na serveru (ukládají se k serveru do servers.json).
+// SetBookmarks: favourite folders on the server (stored with the server in servers.json).
 func (a *App) SetBookmarks(id string, list []string) error {
 	for _, s := range a.eng.Servers() {
 		if s.ID == id {
@@ -644,7 +643,7 @@ func (a *App) PlanSync(id, remoteDir, localDir string, up bool) (engine.SyncPlan
 
 func (a *App) RunSync(p engine.SyncPlan) engine.EnqueueResult { return a.eng.RunSync(p) }
 
-// ---------- po dokončení ----------
+// ---------- when finished ----------
 
 type PowerCaps struct {
 	Sleep     bool   `json:"sleep"`
@@ -658,19 +657,19 @@ func (a *App) SetAfterDone(mode string) {
 	a.stMu.Lock()
 	a.afterDone = mode
 	a.stMu.Unlock()
-	engine.Log.Printf("po dokončení: %q", mode)
+	engine.Log.Printf("when finished: %q", mode)
 }
 
-// DoAfterDone: UI po odpočtu (s možností zrušit) zavolá provedení.
+// DoAfterDone: the UI calls this after the countdown (which can be cancelled).
 func (a *App) DoAfterDone(mode string) error {
 	a.SetAfterDone("")
-	engine.Log.Printf("provádím po dokončení: %s", mode)
+	engine.Log.Printf("running when-finished action: %s", mode)
 	switch mode {
 	case "quit":
 		a.Quit()
 		return nil
 	case "shutdown", "sleep", "hibernate":
-		a.eng.Close() // uložit stav (po probuzení/zapnutí naváže)
+		a.eng.Close() // save state (resumes after wake / power-on)
 		return powerAction(mode)
 	}
 	return nil
@@ -682,11 +681,11 @@ func (a *App) EditRemote(id, p string) error { return a.edits.start(id, p) }
 func (a *App) Edits() []EditView             { return a.edits.list() }
 func (a *App) StopEdit(local string)         { a.edits.stop(local) }
 
-// ---- výběrové dialogy ----
+// ---- pickers ----
 
 func (a *App) PickKeyFile() string {
 	home, _ := os.UserHomeDir()
-	f, _ := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{Title: "Soubor se SSH klíčem", DefaultDirectory: filepath.Join(home, ".ssh"), ShowHiddenFiles: true})
+	f, _ := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{Title: engine.T("SSH key file"), DefaultDirectory: filepath.Join(home, ".ssh"), ShowHiddenFiles: true})
 	return f
 }
 

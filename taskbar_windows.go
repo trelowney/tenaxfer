@@ -12,12 +12,12 @@ import (
 	"spojka/internal/engine"
 )
 
-// Průběh na ikoně v hlavním panelu (ITaskbarList3): zelený pruh, žlutý při navazování.
+// Progress on the taskbar button (ITaskbarList3): green bar, yellow while reconnecting.
 
 const (
 	tbpfNoProgress = 0
 	tbpfNormal     = 2
-	tbpfPaused     = 8 // žlutá – výpadek, navazuje se
+	tbpfPaused     = 8 // yellow – outage, reconnecting
 )
 
 type tbState struct {
@@ -32,7 +32,7 @@ var (
 	iidITaskbarList3     = windows.GUID{Data1: 0xEA1AFB91, Data2: 0x9E28, Data3: 0x4B86, Data4: [8]byte{0x90, 0xE9, 0x9E, 0x9F, 0x8A, 0x5E, 0xEF, 0xAF}}
 )
 
-// taskbarInit: COM objekt na vlastním vlákně; vrací kanál pro změny stavu (nil = nejde).
+// taskbarInit: COM object on its own thread; returns a channel for state changes (nil = unavailable).
 func newTaskbar() chan tbState {
 	ch := make(chan tbState, 8)
 	ready := make(chan bool)
@@ -43,7 +43,7 @@ func newTaskbar() chan tbState {
 		hr, _, _ := procCoCreateInstance.Call(uintptr(unsafe.Pointer(&clsidTaskbarList)), 0, 1, // CLSCTX_INPROC_SERVER
 			uintptr(unsafe.Pointer(&iidITaskbarList3)), uintptr(unsafe.Pointer(&obj)))
 		if hr != 0 || obj == nil {
-			engine.Log.Printf("hlavní panel: ITaskbarList3 nejde (0x%x)", hr)
+			engine.Log.Printf("taskbar: ITaskbarList3 unavailable (0x%x)", hr)
 			ready <- false
 			return
 		}

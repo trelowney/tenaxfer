@@ -5,27 +5,27 @@ import (
 	"testing"
 )
 
-// Nad kořenem disku je „Tento počítač“ (""), odtud se jde do disků; výš už ne.
+// Above a drive root is "This PC" (""), from there into the drives; no higher.
 func TestLocalRootLevel(t *testing.T) {
 	a := &App{}
 	root := filepath.VolumeName(t.TempDir()) + string(filepath.Separator)
 	if p := a.LocalParent(root); p != "" {
-		t.Fatalf("rodič kořene %q má být \"\" (Tento počítač), je %q", root, p)
+		t.Fatalf("parent of root %q must be \"\" (This PC), got %q", root, p)
 	}
 	l, err := a.ListLocal("")
 	if err != nil || len(l) == 0 {
-		t.Fatalf("Tento počítač: %v, %d položek", err, len(l))
+		t.Fatalf("This PC: %v, %d entries", err, len(l))
 	}
 	found := false
 	for _, e := range l {
 		if !e.IsDir {
-			t.Fatalf("%s není složka", e.Name)
+			t.Fatalf("%s is not a folder", e.Name)
 		}
 		if e.Path == root {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("disk %q chybí v %+v", root, l)
+		t.Fatalf("drive %q missing in %+v", root, l)
 	}
 }

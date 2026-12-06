@@ -10,41 +10,41 @@ import (
 func TestFileSecrets(t *testing.T) {
 	dir := t.TempDir()
 	s, _ := NewFileSecrets(dir)
-	s.Set("a", "tajne-heslo-1")
+	s.Set("a", "secret-password-1")
 	b, _ := os.ReadFile(filepath.Join(dir, "secrets.json"))
-	if strings.Contains(string(b), "tajne-heslo-1") {
-		t.Fatal("heslo v souboru čitelně")
+	if strings.Contains(string(b), "secret-password-1") {
+		t.Fatal("password readable in the file")
 	}
 	s2, _ := NewFileSecrets(dir)
-	if v, _ := s2.Get("a"); v != "tajne-heslo-1" {
-		t.Fatalf("bez hlavního hesla: %q", v)
+	if v, _ := s2.Get("a"); v != "secret-password-1" {
+		t.Fatalf("without a master password: %q", v)
 	}
-	// zapnout hlavní heslo
+	// turn the master password on
 	if err := s2.SetMaster("", "master123"); err != nil {
 		t.Fatal(err)
 	}
 	s3, _ := NewFileSecrets(dir)
 	if !s3.Locked() {
-		t.Fatal("s hlavním heslem má být po startu zamčeno")
+		t.Fatal("with a master password it must be locked after start")
 	}
 	if _, err := s3.Get("a"); err != ErrLocked {
-		t.Fatalf("zamčeno, ale Get: %v", err)
+		t.Fatalf("locked, yet Get: %v", err)
 	}
 	if s3.Unlock("spatne") != ErrBadMaster {
-		t.Fatal("špatné hlavní heslo prošlo")
+		t.Fatal("a wrong master password passed")
 	}
 	if err := s3.Unlock("master123"); err != nil {
 		t.Fatal(err)
 	}
-	if v, _ := s3.Get("a"); v != "tajne-heslo-1" {
-		t.Fatalf("po odemčení: %q", v)
+	if v, _ := s3.Get("a"); v != "secret-password-1" {
+		t.Fatalf("after unlocking: %q", v)
 	}
-	// zrušit hlavní heslo
+	// remove the master password
 	if err := s3.SetMaster("master123", ""); err != nil {
 		t.Fatal(err)
 	}
 	s4, _ := NewFileSecrets(dir)
-	if v, _ := s4.Get("a"); s4.Locked() || v != "tajne-heslo-1" {
-		t.Fatalf("po zrušení: locked=%v %q", s4.Locked(), v)
+	if v, _ := s4.Get("a"); s4.Locked() || v != "secret-password-1" {
+		t.Fatalf("after removal: locked=%v %q", s4.Locked(), v)
 	}
 }

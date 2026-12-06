@@ -11,11 +11,11 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// Proti skutečnému OpenSSH (SPOJKA_OPENSSH=host:port, uživatel/heslo SPOJKA_OPENSSH_USER/_PASS).
+// Against a real OpenSSH (SPOJKA_OPENSSH=host:port, user/password SPOJKA_OPENSSH_USER/_PASS).
 func TestExecRealOpenSSH(t *testing.T) {
 	addr := os.Getenv("SPOJKA_OPENSSH")
 	if addr == "" {
-		t.Skip("bez SPOJKA_OPENSSH")
+		t.Skip("SPOJKA_OPENSSH not set")
 	}
 	kb, err := os.ReadFile(os.Getenv("SPOJKA_OPENSSH_KEY"))
 	if err != nil {
@@ -41,21 +41,21 @@ func TestExecRealOpenSSH(t *testing.T) {
 		select {
 		case <-ch:
 		case <-time.After(60 * time.Second):
-			t.Fatalf("Exec %d se nevrátil ani po 60 s", i)
+			t.Fatalf("Exec %d did not return even after 60 s", i)
 		}
 		t.Logf("exec %d: %v err=%v out=%q", i, time.Since(st), xerr, strings.TrimSpace(out))
 		if xerr != nil || len(strings.Fields(out)) < 1 {
-			t.Fatal("špatný výsledek")
+			t.Fatal("wrong result")
 		}
 	}
 }
 
-// Celé jádro (stažení + nahrání + SHA-256 kontrola) proti skutečnému OpenSSH a jeho sftp-server.
-// SPOJKA_OPENSSH_DIR = zapisovatelná složka na tom serveru.
+// The whole engine (download + upload + SHA-256 verification) against a real OpenSSH and its sftp-server.
+// SPOJKA_OPENSSH_DIR = a writable folder on that server.
 func TestEngineRealOpenSSH(t *testing.T) {
 	addr, dir := os.Getenv("SPOJKA_OPENSSH"), os.Getenv("SPOJKA_OPENSSH_DIR")
 	if addr == "" || dir == "" {
-		t.Skip("bez SPOJKA_OPENSSH / SPOJKA_OPENSSH_DIR")
+		t.Skip("SPOJKA_OPENSSH / SPOJKA_OPENSSH_DIR not set")
 	}
 	host, port, _ := strings.Cut(addr, ":")
 	ev := newEnv(t)
@@ -74,7 +74,7 @@ func TestEngineRealOpenSSH(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := e.Home(sv.ID); err == nil {
-		t.Fatal("čekal jsem dotaz na otisk")
+		t.Fatal("expected a fingerprint prompt")
 	}
 	hp := e.PendingHostKey(sv.ID)
 	if hp == nil || e.AcceptHost(sv.ID, hp.Fingerprint) != nil {
@@ -88,7 +88,7 @@ func TestEngineRealOpenSSH(t *testing.T) {
 	}
 	waitDone(t, e, 60*time.Second)
 	if v := item(e, 0); v.Verified != "ok" {
-		t.Fatalf("nahrání: verified=%q", v.Verified)
+		t.Fatalf("upload: verified=%q", v.Verified)
 	}
 	e.ClearDone()
 	out := filepath.Join(ev.ldir, "zpet")
@@ -98,7 +98,7 @@ func TestEngineRealOpenSSH(t *testing.T) {
 	waitDone(t, e, 60*time.Second)
 	checkFile(t, filepath.Join(out, "real.bin"), data)
 	if v := item(e, 0); v.Verified != "ok" {
-		t.Fatalf("stažení: verified=%q", v.Verified)
+		t.Fatalf("download: verified=%q", v.Verified)
 	}
 	if err := e.Delete(sv.ID, []string{rdir}); err != nil {
 		t.Fatal(err)

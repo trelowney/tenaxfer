@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -26,13 +27,13 @@ type runState struct {
 	done      chan struct{}
 	speed     float64
 	lastBytes int64
-	retryAt   int64 // unix nano posledního výpadku
-	downSince int64 // unix nano začátku probíhajícího výpadku (0 = data tečou)
+	retryAt   int64 // unix nano of the last outage
+	downSince int64 // unix nano when the current outage began (0 = data flowing)
 	nextTry   time.Time
 	segCancel context.CancelFunc
 	schedReq  bool
 	replanReq atomic.Bool
-	hashWait  atomic.Bool // hotovo, čeká, až doběhne kontrola jiného souboru (1 na server)
+	hashWait  atomic.Bool // done, waiting for another file's verification to finish (1 per server)
 }
 
 type Engine struct {
@@ -52,10 +53,10 @@ type Engine struct {
 	wg       sync.WaitGroup
 	loopDone chan struct{}
 	kickCh   chan struct{}
-	hashIdx  map[string]int           // server → index příkazu pro hash, který tam funguje
-	hashSem  map[string]chan struct{} // server → semafor: nejvýš 1 hash najednou
+	hashIdx  map[string]int           // server → index of the hash command that works there
+	hashSem  map[string]chan struct{} // server → semaphore: at most 1 hash at a time
 	lastTick time.Time
-	noSave   bool // test: simulace pádu
+	noSave   bool // test: simulated crash
 
 	browseMu sync.Mutex
 	browse   map[string]*Conn
@@ -80,7 +81,7 @@ func newID() string {
 	return hex.EncodeToString(b)
 }
 
-// New načte stav z dir (vytvoří ho). Rozdělané přenosy se podle nastavení rovnou rozjedou.
+// New loads state from dir (creating it). Unfinished transfers start right away, per settings.
 func New(dir string, sec Secrets) (*Engine, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -94,8 +95,16 @@ func New(dir string, sec Secrets) (*Engine, error) {
 			return nil, fmt.Errorf("settings.json: %w", err)
 		}
 		e.settings.legacyDefaults(e.p)
+	} else {
+		if !hasKey(e.p.settings(), "lang") {
+			e.settings.Lang = "cs" // saved by a Czech-only version
+		}
+		if !hasKey(e.p.settings(), "theme") {
+			e.settings.Theme = "dark" // saved by a dark-only version
+		}
 	}
 	e.settings.normalize()
+	SetLang(e.settings.Lang)
 	if err := readJSON(e.p.servers(), &e.servers); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("servers.json: %w", err)
 	}
@@ -115,7 +124,7 @@ func New(dir string, sec Secrets) (*Engine, error) {
 	}
 	e.usage = &usageStore{live: map[string]*ifCounter{}, Days: map[string]map[string][2]int64{}}
 	if err := readJSON(e.p.usage(), e.usage); err != nil && !errors.Is(err, os.ErrNotExist) {
-		e.usage.Days = map[string]map[string][2]int64{} // rozbité počítadlo nesmí zablokovat start
+		e.usage.Days = map[string]map[string][2]int64{} // a broken counter must not block startup
 	}
 	if e.usage.Days == nil {
 		e.usage.Days = map[string]map[string][2]int64{}
@@ -129,7 +138,7 @@ func New(dir string, sec Secrets) (*Engine, error) {
 	return e, nil
 }
 
-// Close: zastaví přenosy (stav zůstane pro příští spuštění) a uloží.
+// Close: stops transfers (state stays for the next start) and saves.
 func (e *Engine) Close() {
 	e.cancel()
 	<-e.loopDone
@@ -174,12 +183,13 @@ func (e *Engine) Settings() Settings {
 
 func (e *Engine) SetSettings(s Settings) (Settings, error) {
 	s.normalize()
+	SetLang(s.Lang)
 	e.mu.Lock()
 	old := e.settings
 	e.settings = s
 	err := writeJSON(e.p.settings(), s)
 	if old.Segments != s.Segments || old.MinSegmentMB != s.MinSegmentMB {
-		// rozjeté soubory: zbytek přerozdělit na nový počet segmentů hned
+		// running files: re-split the rest into the new segment count right away
 		for _, rs := range e.running {
 			rs.replanReq.Store(true)
 			if rs.segCancel != nil {
@@ -212,7 +222,7 @@ func (e *Engine) SetSettings(s Settings) (Settings, error) {
 	return s, err
 }
 
-// --- servery ---
+// --- servers ---
 
 func (e *Engine) Servers() []Server {
 	e.mu.Lock()
@@ -231,12 +241,12 @@ func (e *Engine) server(id string) (Server, bool) {
 	return Server{}, false
 }
 
-// SaveServer uloží záložku; secret=nil → heslo beze změny.
+// SaveServer saves a server entry; secret=nil → password unchanged.
 func (e *Engine) SaveServer(s Server, secret *string) (Server, error) {
 	s.Host = strings.TrimSpace(s.Host)
 	s.User = strings.TrimSpace(s.User)
 	if s.Host == "" || s.User == "" {
-		return s, errors.New("vyplň server a uživatele")
+		return s, Err("fill in the server and user")
 	}
 	if s.Port == 0 {
 		s.Port = 22
@@ -270,7 +280,7 @@ func (e *Engine) SaveServer(s Server, secret *string) (Server, error) {
 	}
 	if secret != nil {
 		if err := e.secrets.Set(s.ID, *secret); err != nil {
-			return s, fmt.Errorf("heslo se nepodařilo uložit do Správce pověření: %w", err)
+			return s, Errf("the password could not be saved: %w", err)
 		}
 	}
 	e.dropBrowse(s.ID)
@@ -283,7 +293,7 @@ func (e *Engine) DeleteServer(id string) error {
 	for _, it := range e.items {
 		if it.ServerID == id && it.Status != StDone {
 			e.mu.Unlock()
-			return errors.New("server má nedokončené přenosy – nejdřív je zruš")
+			return Err("the server has unfinished transfers – cancel them first")
 		}
 	}
 	out := e.servers[:0]
@@ -301,7 +311,7 @@ func (e *Engine) DeleteServer(id string) error {
 	return err
 }
 
-// --- fronta: stav ---
+// --- queue: state ---
 
 func (e *Engine) segment(id string, idx int) Segment {
 	e.mu.Lock()
@@ -326,8 +336,8 @@ func (e *Engine) noteRetry(ctx context.Context, attempt int, err error) {
 	id, _ := ctx.Value(ctxKey{}).(string)
 	e.mu.Lock()
 	if it := e.byID[id]; it != nil {
-		// Jen jedno spojení (segment) se nepřipojilo / spadlo, ale ostatní dál stahují → to není
-		// výpadek: nepočítat, neukazovat „navazuji“; segment to zkouší tiše znovu (vidět je to na „3/5 spojení“).
+		// Only one connection (segment) failed to connect / dropped while the others keep downloading → not an
+		// outage: do not count it, do not show "reconnecting"; the segment quietly retries (visible as "3/5 connections").
 		if rs := e.running[id]; rs != nil && it.Status == StRunning && rs.active.Load() > 0 &&
 			time.Since(time.Unix(0, rs.prog.last.Load())) < 3*time.Second {
 			e.mu.Unlock()
@@ -337,7 +347,7 @@ func (e *Engine) noteRetry(ctx context.Context, attempt int, err error) {
 			it.Outages++
 		}
 		if rs := e.running[id]; rs != nil && rs.downSince == 0 {
-			rs.downSince = rs.prog.last.Load() // od posledního bajtu, který přišel
+			rs.downSince = rs.prog.last.Load() // since the last byte that arrived
 		}
 		it.Status = StRetrying
 		it.Attempts++
@@ -352,7 +362,7 @@ func (e *Engine) noteRetry(ctx context.Context, attempt int, err error) {
 	e.emit()
 }
 
-// endOutageLocked: výpadek skončil (data zase tečou / položka skončila) → přičíst jeho délku.
+// endOutageLocked: the outage ended (data flowing again / item finished) → add its duration.
 func (e *Engine) endOutageLocked(it *Item, rs *runState) {
 	if rs.downSince > 0 {
 		if d := (time.Now().UnixNano() - rs.downSince) / 1e6; d > 0 {
@@ -370,23 +380,23 @@ func humanErr(err error) string {
 	low := strings.ToLower(s)
 	switch {
 	case strings.Contains(low, "no such host"):
-		return "server nenalezen (DNS) – chybí připojení k internetu?"
+		return T("server not found (DNS) – no internet connection?")
 	case strings.Contains(low, "network is unreachable"), strings.Contains(low, "no route to host"),
 		strings.Contains(low, "unreachable network"):
-		return "síť je nedostupná – čekám na připojení"
+		return T("network unreachable – waiting for a connection")
 	case strings.Contains(low, "connection refused"), strings.Contains(low, "actively refused"):
-		return "server odmítl spojení"
+		return T("the server refused the connection")
 	case strings.Contains(low, "i/o timeout"), strings.Contains(low, "timed out"):
-		return "vypršel časový limit – spojení vypadlo"
-	case strings.Contains(low, "spojení přerušeno"), strings.Contains(low, "connection lost"),
+		return T("timed out – the connection dropped")
+	case strings.Contains(low, "connection interrupted"), strings.Contains(low, strings.ToLower(T("connection interrupted"))), strings.Contains(low, "connection lost"),
 		strings.Contains(low, "use of closed network connection"), strings.Contains(low, "eof"),
 		strings.Contains(low, "connection reset"), strings.Contains(low, "forcibly closed"):
-		return "spojení přerušeno – navazuji"
+		return T("connection interrupted – reconnecting")
 	}
 	return s
 }
 
-// --- zařazení ---
+// --- enqueueing ---
 
 type Entry struct {
 	Name   string `json:"name"`
@@ -407,7 +417,7 @@ func splitExt(name string) (string, string) {
 	return strings.TrimSuffix(name, ext), ext
 }
 
-// uniqueName: "x.mkv" → "x (1).mkv" dokud exists() hlásí obsazeno.
+// uniqueName: "x.mkv" → "x (1).mkv" while exists() reports it taken.
 func uniqueName(dir, name string, exists func(string) bool, join func(...string) string) string {
 	base, ext := splitExt(name)
 	cand := join(dir, name)
@@ -417,7 +427,7 @@ func uniqueName(dir, name string, exists func(string) bool, join func(...string)
 	return cand
 }
 
-// claimedLocked: cíle, které už drží nedokončené položky (aby dvě položky nepsaly do stejného souboru).
+// claimedLocked: destinations already held by unfinished items (so two items never write the same file).
 func (e *Engine) claimedLocked(dir Direction) map[string]*Item {
 	m := map[string]*Item{}
 	for _, it := range e.items {
@@ -436,19 +446,19 @@ type EnqueueResult struct {
 	Added    int    `json:"added"`
 	Skipped  int    `json:"skipped"`
 	Dupes    int    `json:"dupes"`
-	Existing int    `json:"existing"` // cíl už existuje → ověří se / naváže
-	Need     int64  `json:"need"`     // kolik dat se ještě přenese
+	Existing int    `json:"existing"` // destination already exists → verified / resumed
+	Need     int64  `json:"need"`     // how much data is still to transfer
 	Warn     string `json:"warn,omitempty"`
-	Confirm  bool   `json:"confirm,omitempty"` // nic nezařazeno, UI se má zeptat a zavolat znovu s force
+	Confirm  bool   `json:"confirm,omitempty"` // nothing queued, the UI should ask and call again with force
 }
 
-// EnqueueDownload: soubory i složky (rekurzivně) z remotePaths do localDir.
+// EnqueueDownload: files and folders (recursively) from remotePaths into localDir.
 func (e *Engine) EnqueueDownload(serverID string, remotePaths []string, localDir string, openWhenDone bool) (EnqueueResult, error) {
 	return e.EnqueueDownloadChecked(serverID, remotePaths, localDir, openWhenDone, true)
 }
 
-// EnqueueDownloadChecked: force=false → když se to nevejde na disk nebo do datového limitu,
-// nic nezařadí a vrátí Confirm + Warn (UI se zeptá).
+// EnqueueDownloadChecked: force=false → if it does not fit on the disk or into the data limit,
+// queues nothing and returns Confirm + Warn (the UI asks).
 func (e *Engine) EnqueueDownloadChecked(serverID string, remotePaths []string, localDir string, openWhenDone, force bool) (EnqueueResult, error) {
 	var res EnqueueResult
 	type pair struct {
@@ -483,7 +493,7 @@ func (e *Engine) EnqueueDownloadChecked(serverID string, remotePaths []string, l
 				rel := strings.TrimPrefix(w.Path(), path.Dir(root))
 				lp, err := SafeJoin(localDir, rel)
 				if err != nil {
-					continue // jméno mířící mimo cíl se přeskočí
+					continue // a name pointing outside the destination is skipped
 				}
 				if w.Stat().IsDir() {
 					dirs = append(dirs, lp)
@@ -537,10 +547,10 @@ func (e *Engine) EnqueueDownloadChecked(serverID string, remotePaths []string, l
 			mode := conflict
 			if mode == "resume" {
 				if onDisk && claimed[strings.ToLower(local)] == nil {
-					existing = true // navázat / ověřit v prepare()
+					existing = true // resume / verify in prepare()
 					mode = ""
 				} else {
-					mode = "rename" // cíl drží jiná položka fronty
+					mode = "rename" // another queue item holds the destination
 				}
 			}
 			switch mode {
@@ -570,7 +580,7 @@ func (e *Engine) EnqueueDownloadChecked(serverID string, remotePaths []string, l
 	return res, nil
 }
 
-// EnqueueUpload: lokální soubory i složky do remoteDir.
+// EnqueueUpload: local files and folders into remoteDir.
 func (e *Engine) EnqueueUpload(serverID string, localPaths []string, remoteDir string) (EnqueueResult, error) {
 	return e.EnqueueUploadChecked(serverID, localPaths, remoteDir, true)
 }
@@ -606,8 +616,8 @@ func (e *Engine) EnqueueUploadChecked(serverID string, localPaths []string, remo
 			return nil
 		})
 	}
-	// existující jména na serveru (po složkách)
-	existing := map[string]int64{} // jméno na serveru → velikost (-1 = složka/jiné)
+	// existing names on the server (per folder)
+	existing := map[string]int64{} // name on the server → size (-1 = folder/other)
 	err := e.browseDo(serverID, 10*time.Minute, func(c *Conn) error {
 		for _, d := range rdirs {
 			if err := c.FS.MkdirAll(d); err != nil {
@@ -712,10 +722,10 @@ func (e *Engine) EnqueueUploadChecked(serverID string, localPaths []string, remo
 	return res, nil
 }
 
-// --- ovládání ---
+// --- control ---
 
-// Pause = tlačítko Stop: přeruší přenos A zavře jeho spojení; když na server už nic neběží,
-// zavřou se i nečinná spojení v poolu. Navázat = Resume (pokračuje od uloženého místa).
+// Pause = the Stop button: interrupts the transfer AND closes its connections; when nothing runs on the
+// server anymore, idle pooled connections close too. Resume continues from the saved position.
 func (e *Engine) Pause(ids []string) {
 	var waits []chan struct{}
 	servers := map[string]bool{}
@@ -755,7 +765,7 @@ func (e *Engine) Pause(ids []string) {
 	e.emit()
 }
 
-// StopAll = zastavit všechny přenosy a odpojit se úplně (i prohlížeč).
+// StopAll = stop all transfers and disconnect completely (the browser too).
 func (e *Engine) StopAll() {
 	e.Pause(e.all(func(it *Item) bool { return it.Status != StDone && it.Status != StError && it.Status != StPaused }))
 	e.browseMu.Lock()
@@ -800,7 +810,7 @@ func (e *Engine) ResumeAll() {
 	e.Resume(e.all(func(it *Item) bool { return it.Status == StPaused }))
 }
 
-// Remove: zruší a smaže rozdělané dočasné soubory (hotové soubory nechá být).
+// Remove: cancels and deletes partial temp files (finished files are left alone).
 func (e *Engine) Remove(ids []string) {
 	var cleanup []*Item
 	e.mu.Lock()
@@ -812,7 +822,7 @@ func (e *Engine) Remove(ids []string) {
 		if rs := e.running[id]; rs != nil {
 			rs.removeReq = true
 			rs.cancel()
-			continue // úklid po doběhnutí v runItem
+			continue // cleanup happens when runItem finishes
 		}
 		if it.Status != StDone {
 			cleanup = append(cleanup, it)
@@ -875,7 +885,7 @@ func (e *Engine) cleanupTemp(it *Item) {
 	}()
 }
 
-// --- plánovač ---
+// --- scheduler ---
 
 func (e *Engine) kick() {
 	select {
@@ -908,7 +918,7 @@ func (e *Engine) loop() {
 		e.applySchedule(now)
 		if e.usage.flush(now) {
 			usageDirty = true
-			e.checkDataLimit() // každý tik s přenosem – na rychlé lince nesmí limit přestřelit o moc
+			e.checkDataLimit() // every tick with a transfer – on a fast link the limit must not overshoot by much
 		}
 		if usageDirty && now.Sub(lastUsage) > 10*time.Second {
 			lastUsage = now
@@ -922,7 +932,7 @@ func (e *Engine) loop() {
 			e.probeFallback()
 		}
 		e.mu.Lock()
-		// v klidu (nic neběží, nic se nezměnilo) se nic neposílá ani nezapisuje → nulová zátěž přes noc
+		// idle (nothing running, nothing changed) → nothing is sent or written = zero load overnight
 		busy := len(e.running) > 0 || e.dirty
 		if e.dirty && time.Since(lastSave) > 2*time.Second {
 			e.saveLocked()
@@ -953,7 +963,7 @@ func (e *Engine) tick() {
 			rs.speed = 0
 		}
 		it := e.byID[id]
-		// znovu teče → zpět na "přenáší se"
+		// flowing again → back to "transferring"
 		if it != nil && it.Status == StRetrying && rs.prog.last.Load() > rs.retryAt {
 			it.Status = StRunning
 			it.Error = ""
@@ -963,7 +973,7 @@ func (e *Engine) tick() {
 	}
 }
 
-var testOnStart func(remote string) // testy: pořadí spouštění
+var testOnStart func(remote string) // tests: start order
 
 func (e *Engine) schedule() {
 	e.mu.Lock()
@@ -971,16 +981,16 @@ func (e *Engine) schedule() {
 	if e.ctx.Err() != nil || e.schedPaused {
 		return
 	}
-	// ověřování hashe (server čte celý soubor – u velkých i minuty) nezabírá místo pro stahování
+	// hash verification (the server reads the whole file – minutes for big ones) does not take a download slot
 	n := 0
 	for id := range e.running {
 		if it := e.byID[id]; it == nil || it.Status != StVerifying {
 			n++
 		}
 	}
-	// Složky jedna po druhé: soubor ze složky se spustí, jen když žádná dřívější složka
-	// (podle pořadí ve frontě) nemá nic ČEKAJÍCÍHO. Když předchozí složce dobíhají poslední
-	// soubory, volná místa už doplní další složka (jinak by místa zůstala ležet ladem).
+	// Folders one after another: a file from a folder starts only when no earlier folder
+	// (in queue order) has anything WAITING. When the previous folder is finishing its last
+	// files, the next folder fills the free slots (otherwise they would sit idle).
 	openGroup := ""
 	if !e.settings.ParallelFolders {
 		for _, it := range e.items {
@@ -999,15 +1009,15 @@ func (e *Engine) schedule() {
 		it.Status = StRunning
 		it.Error = ""
 		n++
-		logf("%s: start (%s, %s, hotovo %d/%d B)", it.Remote, it.Dir, it.Local, it.DoneBytes(), it.Size)
+		logf("%s: start (%s, %s, done %d/%d B)", it.Remote, it.Dir, it.Local, it.DoneBytes(), it.Size)
 		if testOnStart != nil {
 			testOnStart(it.Remote)
 		}
 		e.wg.Add(1)
 		go e.runItem(ctx, it, rs)
 	}
-	// Nejdřív soubory, které už v cíli jsou (ověřit / dokončit / přepsat) a rozpracované –
-	// mají přednost před úplně novými, i mimo pořadí složek.
+	// First files already at the destination (verify / finish / overwrite) and partial ones –
+	// they take priority over entirely new ones, even outside folder order.
 	for _, it := range e.items {
 		if it.Status != StQueued || e.running[it.ID] != nil || it.Now || n >= e.settings.MaxFiles {
 			continue
@@ -1020,7 +1030,7 @@ func (e *Engine) schedule() {
 		if it.Status != StQueued || e.running[it.ID] != nil {
 			continue
 		}
-		if !it.Now { // „Spustit hned“ jde mimo limit souborů naráz i mimo pořadí složek
+		if !it.Now { // "Start now" ignores the files-at-once limit and folder order
 			if n >= e.settings.MaxFiles {
 				continue
 			}
@@ -1051,9 +1061,9 @@ func (e *Engine) runItem(ctx context.Context, it *Item, rs *runState) {
 		e.dropLocked(it.ID)
 	case rs.pauseReq:
 		it.Status = StPaused
-	case rs.schedReq && e.ctx.Err() == nil: // časový plán: čeká ve frontě na konec okna
+	case rs.schedReq && e.ctx.Err() == nil: // schedule: waits in the queue for the window to end
 		it.Status = StQueued
-	case ctx.Err() != nil: // zavírání aplikace: zůstane ve frontě pro příští spuštění
+	case ctx.Err() != nil: // app closing: stays queued for the next start
 		it.Status = StQueued
 	case err == nil:
 		it.Status = StDone
@@ -1066,13 +1076,13 @@ func (e *Engine) runItem(ctx context.Context, it *Item, rs *runState) {
 	done := it.Status == StDone && !removed
 	switch {
 	case removed:
-		logf("%s: zrušeno", it.Remote)
+		logf("%s: cancelled", it.Remote)
 	case it.Status == StDone:
-		logf("%s: HOTOVO (%d B, navazování %d×)", it.Remote, it.Size, it.Attempts)
+		logf("%s: DONE (%d B, reconnects %d×)", it.Remote, it.Size, it.Attempts)
 	case it.Status == StError:
-		logf("%s: CHYBA: %s", it.Remote, it.Error)
+		logf("%s: ERROR: %s", it.Remote, it.Error)
 	case it.Status == StPaused:
-		logf("%s: zastaveno (Stop) na %d/%d B", it.Remote, it.DoneBytes(), it.Size)
+		logf("%s: stopped (Stop) at %d/%d B", it.Remote, it.DoneBytes(), it.Size)
 	}
 	snap := *it
 	e.saveLocked()
@@ -1087,8 +1097,8 @@ func (e *Engine) runItem(ctx context.Context, it *Item, rs *runState) {
 	e.emit()
 }
 
-// segsFor: počet segmentů položky. Nahrávání na server bez zápisu na libovolné místo
-// (FTP, WebDAV, S3) jde jedním proudem.
+// segsFor: number of segments for an item. Uploads to servers without random-offset writes
+// (FTP, WebDAV, S3) use a single stream.
 func (e *Engine) segsFor(it *Item, srv Server) int {
 	if it.Dir == Upload && !protoCaps(srv.Proto).ParallelUpload {
 		return 1
@@ -1099,7 +1109,7 @@ func (e *Engine) segsFor(it *Item, srv Server) int {
 func (e *Engine) attempt(ctx context.Context, it *Item, rs *runState) error {
 	srv, ok := e.server(it.ServerID)
 	if !ok {
-		return fatal(errors.New("server byl smazán"))
+		return fatal(Err("the server was deleted"))
 	}
 	if err := e.prepare(ctx, it, srv); err != nil {
 		return err
@@ -1117,7 +1127,7 @@ func (e *Engine) attempt(ctx context.Context, it *Item, rs *runState) error {
 	rs.segCancel = segCancel
 	rs.replanReq.Store(false)
 	e.mu.Unlock()
-	sem := make(chan struct{}, n) // víc rozpracovaných kusů než n (nešly slít) → běží max n naráz
+	sem := make(chan struct{}, n) // more partial pieces than n (could not merge) → at most n at a time
 	var wg sync.WaitGroup
 	var firstErr error
 	var errMu sync.Mutex
@@ -1146,7 +1156,7 @@ func (e *Engine) attempt(ctx context.Context, it *Item, rs *runState) error {
 					firstErr = err
 				}
 				errMu.Unlock()
-				segCancel() // fatální chyba jednoho segmentu = stop celé položky
+				segCancel() // a fatal error in one segment = stop the whole item
 			}
 		}()
 	}
@@ -1155,7 +1165,7 @@ func (e *Engine) attempt(ctx context.Context, it *Item, rs *runState) error {
 		return ctx.Err()
 	}
 	if rs.replanReq.Load() && firstErr == nil {
-		return errRestart // změna počtu segmentů za běhu → nový plán od uloženého místa
+		return errRestart // segment count changed while running → new plan from the saved position
 	}
 	if firstErr != nil {
 		return firstErr
@@ -1185,7 +1195,7 @@ func (e *Engine) Snapshot() []ItemView {
 			v.Name = path.Base(it.Remote)
 		}
 		if rs := e.running[it.ID]; rs != nil {
-			if rs.downSince > 0 { // probíhající výpadek – ukázat živě
+			if rs.downSince > 0 { // outage in progress – show it live
 				v.DownMs += (time.Now().UnixNano() - rs.downSince) / 1e6
 			}
 			v.Speed = rs.speed
@@ -1194,10 +1204,10 @@ func (e *Engine) Snapshot() []ItemView {
 				v.NextTry = rs.nextTry.UnixMilli()
 			}
 		}
-		// kolik spojení soubor může mít: nedokončené segmenty, nejvýš podle nastavení
+		// how many connections the file may have: unfinished segments, at most per settings
 		v.Total = min(unfinished(it.Segments), max(1, e.settings.Segments))
 		if it.Status == StVerifying {
-			v.Speed, v.Active, v.Total = 0, 0, 0 // přenos skončil; kontrola nemá rychlost ani segmenty
+			v.Speed, v.Active, v.Total = 0, 0, 0 // transfer finished; verification has no speed or segments
 			if rs := e.running[it.ID]; rs != nil {
 				v.HashWait = rs.hashWait.Load()
 			}
@@ -1211,4 +1221,14 @@ func (e *Engine) emit() {
 	if e.OnChange != nil {
 		e.OnChange(e.Snapshot())
 	}
+}
+
+// hasKey: does the JSON object in file f contain key k?
+func hasKey(f, k string) bool {
+	var m map[string]json.RawMessage
+	if readJSON(f, &m) != nil {
+		return false
+	}
+	_, ok := m[k]
+	return ok
 }

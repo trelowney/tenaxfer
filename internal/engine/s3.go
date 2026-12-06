@@ -17,12 +17,12 @@ import (
 	"github.com/minio/minio-go/v7/pkg/credentials"
 )
 
-// S3 a kompatibilní (AWS, Backblaze B2, Wasabi, Cloudflare R2, MinIO…). Cesta = /bucket/klíč;
-// složky jsou prefixy. Čtení s Range → segmenty a navázání stahování jako u SFTP. Nahrávání
-// jedním proudem (multipart) bez navázání. Kontrola: ETag = MD5 u objektů nahraných vcelku,
+// S3 and compatibles (AWS, Backblaze B2, Wasabi, Cloudflare R2, MinIO…). Path = /bucket/key;
+// folders are prefixes. Reads with Range → segments and resumable downloads like SFTP. Uploads
+// are one stream (multipart) without resuming. Verification: ETag = MD5 for objects uploaded in one piece,
 // jinak vzorky.
 
-func init() { minio.MaxRetry = 1 } // opakování řídí jádro (navazování, hlídač toku)
+func init() { minio.MaxRetry = 1 } // retries are driven by the engine (resuming, flow watchdog)
 
 type s3FS struct {
 	cl     *minio.Client
@@ -69,10 +69,10 @@ func dialS3(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeout
 	}
 	cctx, cancel := context.WithCancel(context.Background())
 	f := &s3FS{cl: cl, core: minio.Core{Client: cl}, region: s.Region, ctx: cctx, cancel: cancel}
-	// ověření přístupu: kořenová složka (bucket z cesty), jinak seznam bucketů
+	// access check: the root folder (bucket from the path), otherwise the bucket list
 	t := time.AfterFunc(tm.dial+10*time.Second, k.closeAll)
 	stop := context.AfterFunc(ctx, k.closeAll)
-	// klíč omezený na jeden bucket (B2, R2…) seznam bucketů nesmí → ověřit bucket z výchozí složky
+	// a key limited to one bucket (B2, R2…) may not list buckets → check the bucket of the default folder
 	root := "/"
 	if b, _ := s3split(s.RemoteDir); b != "" {
 		root = "/" + b
@@ -82,7 +82,7 @@ func dialS3(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeout
 	} else {
 		_, err = f.Stat(root)
 	}
-	err = s3Err("přihlášení", root, err)
+	err = s3Err(T("login"), root, err)
 	stop()
 	timedOut := !t.Stop()
 	if err != nil {
@@ -93,13 +93,13 @@ func dialS3(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeout
 			return nil, uh
 		}
 		if errors.Is(err, os.ErrPermission) {
-			return nil, fatal(errors.New("přístup odmítnut – zkontroluj klíč (Access key / Secret key), případně oprávnění klíče"))
+			return nil, fatal(Err("access denied – check the key (Access key / Secret key) or the key's permissions"))
 		}
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, fatal(fmt.Errorf("kořenová složka %s neexistuje", root))
+			return nil, fatal(Errf("the root folder %s does not exist", root))
 		}
 		if timedOut {
-			err = fmt.Errorf("server neodpověděl do %v: %w", tm.dial+10*time.Second, err)
+			err = Errf("the server did not answer within %v: %w", tm.dial+10*time.Second, err)
 		}
 		if ctx.Err() == nil {
 			logf("S3 k %s selhalo: %v", label, err)
@@ -109,7 +109,7 @@ func dialS3(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeout
 	if tm.primary && tm.result != nil {
 		tm.result(nil)
 	}
-	logf("připojeno %s (S3)", label)
+	logf("connected %s (S3)", label)
 	c := newConn(s, label, tm, k)
 	c.FS = f
 	return c, nil
@@ -143,7 +143,7 @@ func s3Err(op, p string, err error) error {
 	return fmt.Errorf("%s %s: %w", op, p, err)
 }
 
-// split: /bucket/klíč → bucket, klíč (klíč bez úvodního /).
+// split: /bucket/key → bucket, key (key without a leading /).
 func s3split(p string) (bucket, key string) {
 	p = strings.TrimPrefix(path.Clean("/"+p), "/")
 	bucket, key, _ = strings.Cut(p, "/")
@@ -157,7 +157,7 @@ func (f *s3FS) ReadDir(p string) ([]os.FileInfo, error) {
 	if b == "" {
 		l, err := f.cl.ListBuckets(f.ctx)
 		if err != nil {
-			return nil, s3Err("výpis", p, err)
+			return nil, s3Err(T("list"), p, err)
 		}
 		var out []os.FileInfo
 		for _, x := range l {
@@ -173,12 +173,12 @@ func (f *s3FS) ReadDir(p string) ([]os.FileInfo, error) {
 	n := 0
 	for o := range f.cl.ListObjects(f.ctx, b, minio.ListObjectsOptions{Prefix: prefix}) {
 		if o.Err != nil {
-			return nil, s3Err("výpis", p, o.Err)
+			return nil, s3Err(T("list"), p, o.Err)
 		}
 		n++
 		name := strings.TrimPrefix(o.Key, prefix)
 		if name == "" {
-			continue // značka složky samotné
+			continue // the folder marker itself
 		}
 		if strings.HasSuffix(name, "/") {
 			out = append(out, &finfo{name: strings.TrimSuffix(name, "/"), dir: true})
@@ -186,7 +186,7 @@ func (f *s3FS) ReadDir(p string) ([]os.FileInfo, error) {
 		}
 		out = append(out, &finfo{name: name, size: o.Size, mtime: o.LastModified})
 	}
-	if n == 0 && key != "" { // prázdný výpis: neexistuje, nebo prázdná „složka“ bez značky
+	if n == 0 && key != "" { // empty listing: does not exist, or an empty "folder" without a marker
 		if _, err := f.Stat(p); err != nil {
 			return nil, err
 		}
@@ -217,7 +217,7 @@ func (f *s3FS) Stat(p string) (os.FileInfo, error) {
 	if e := s3Err("stat", p, err); !errors.Is(e, os.ErrNotExist) {
 		return nil, e
 	}
-	// složka = existuje něco s prefixem klíč/
+	// folder = something exists with the prefix key/
 	for o := range f.cl.ListObjects(f.ctx, b, minio.ListObjectsOptions{Prefix: key + "/", MaxKeys: 1}) {
 		if o.Err != nil {
 			return nil, s3Err("stat", p, o.Err)
@@ -246,7 +246,7 @@ func (f *s3FS) MkdirAll(p string) error {
 	if b == "" {
 		return nil
 	}
-	// „složky“ v S3 vznikají samy s klíčem; stačí, že existuje bucket
+	// S3 "folders" appear with their keys; it is enough that the bucket exists
 	_, err := f.Stat("/" + b)
 	return err
 }
@@ -259,7 +259,7 @@ func (f *s3FS) copyObj(from, to string) error {
 	if err != nil {
 		return s3Err("kopie", from, err)
 	}
-	if o.Size > 5<<30 { // jednorázová kopie má strop 5 GB → po částech na serveru
+	if o.Size > 5<<30 { // a single copy is capped at 5 GB → in parts on the server
 		_, err = f.cl.ComposeObject(f.ctx, dst, src)
 	} else {
 		_, err = f.cl.CopyObject(f.ctx, dst, src)
@@ -269,12 +269,12 @@ func (f *s3FS) copyObj(from, to string) error {
 
 func (f *s3FS) Rename(from, to string) error {
 	if _, err := f.Stat(to); err == nil {
-		return fmt.Errorf("%s už existuje", path.Base(to))
+		return Errf("%s already exists", path.Base(to))
 	}
 	return f.PosixRename(from, to)
 }
 
-// PosixRename: S3 přejmenovat neumí → kopie na serveru + smazání (složka = všechno s prefixem).
+// PosixRename: S3 cannot rename → server-side copy + delete (folder = everything with the prefix).
 func (f *s3FS) PosixRename(from, to string) error {
 	fi, err := f.Stat(from)
 	if err != nil {
@@ -288,18 +288,18 @@ func (f *s3FS) PosixRename(from, to string) error {
 	}
 	fb, fk := s3split(from)
 	if fk == "" {
-		return fmt.Errorf("bucket nejde přejmenovat: %w", ErrUnsupported)
+		return Errf("a bucket cannot be renamed: %w", ErrUnsupported)
 	}
 	for o := range f.cl.ListObjects(f.ctx, fb, minio.ListObjectsOptions{Prefix: fk + "/", Recursive: true}) {
 		if o.Err != nil {
-			return s3Err("přejmenování", from, o.Err)
+			return s3Err(T("rename"), from, o.Err)
 		}
 		rel := strings.TrimPrefix(o.Key, fk+"/")
 		if err := f.copyObj("/"+fb+"/"+o.Key, path.Join(to, rel)+map[bool]string{true: "/"}[strings.HasSuffix(rel, "/") || rel == ""]); err != nil {
 			return err
 		}
 		if err := f.cl.RemoveObject(f.ctx, fb, o.Key, minio.RemoveObjectOptions{}); err != nil {
-			return s3Err("přejmenování", from, err)
+			return s3Err(T("rename"), from, err)
 		}
 	}
 	return nil
@@ -312,17 +312,17 @@ func (f *s3FS) Chtimes(string, time.Time, time.Time) error { return nil }
 func (f *s3FS) Remove(p string) error {
 	b, key := s3split(p)
 	if key == "" {
-		return s3Err("mazání", p, f.cl.RemoveBucket(f.ctx, b))
+		return s3Err(T("delete"), p, f.cl.RemoveBucket(f.ctx, b))
 	}
 	if _, err := f.cl.StatObject(f.ctx, b, key, minio.StatObjectOptions{}); err != nil {
-		if e := s3Err("mazání", p, err); errors.Is(e, os.ErrNotExist) {
-			// složka: smazat značku (obsah musí být prázdný – jinak RemoveAll)
-			return s3Err("mazání", p, f.cl.RemoveObject(f.ctx, b, key+"/", minio.RemoveObjectOptions{}))
+		if e := s3Err(T("delete"), p, err); errors.Is(e, os.ErrNotExist) {
+			// folder: delete the marker (contents must be empty – otherwise RemoveAll)
+			return s3Err(T("delete"), p, f.cl.RemoveObject(f.ctx, b, key+"/", minio.RemoveObjectOptions{}))
 		} else {
 			return e
 		}
 	}
-	return s3Err("mazání", p, f.cl.RemoveObject(f.ctx, b, key, minio.RemoveObjectOptions{}))
+	return s3Err(T("delete"), p, f.cl.RemoveObject(f.ctx, b, key, minio.RemoveObjectOptions{}))
 }
 
 func (f *s3FS) RemoveAll(p string) error {
@@ -343,14 +343,14 @@ func (f *s3FS) RemoveAll(p string) error {
 	}
 	for o := range f.cl.ListObjects(f.ctx, b, minio.ListObjectsOptions{Prefix: prefix, Recursive: true}) {
 		if o.Err != nil {
-			return s3Err("mazání", p, o.Err)
+			return s3Err(T("delete"), p, o.Err)
 		}
 		if err := f.cl.RemoveObject(f.ctx, b, o.Key, minio.RemoveObjectOptions{}); err != nil {
-			return s3Err("mazání", p, err)
+			return s3Err(T("delete"), p, err)
 		}
 	}
 	if key == "" {
-		return s3Err("mazání", p, f.cl.RemoveBucket(f.ctx, b))
+		return s3Err(T("delete"), p, f.cl.RemoveBucket(f.ctx, b))
 	}
 	return nil
 }
@@ -364,12 +364,12 @@ func (f *s3FS) Close() error {
 	return nil
 }
 
-// Hash: ETag je MD5 obsahu jen u objektu nahraného vcelku (ne multipart „…-N“, ne SSE-KMS).
+// Hash: the ETag is the content MD5 only for an object uploaded in one piece (not multipart "…-N", not SSE-KMS).
 func (f *s3FS) Hash(p string) (string, string, error) {
 	b, key := s3split(p)
 	o, err := f.cl.StatObject(f.ctx, b, key, minio.StatObjectOptions{})
 	if err != nil {
-		return "", "", s3Err("kontrola", p, err)
+		return "", "", s3Err(T("verification"), p, err)
 	}
 	et := strings.Trim(o.ETag, `"`)
 	if len(et) == 32 && !strings.Contains(et, "-") && parseHash(et, "md5", false) != "" {
@@ -384,7 +384,7 @@ func (f *s3FS) Open(p string) (RFile, error) {
 		return nil, err
 	}
 	if fi.IsDir() {
-		return nil, fmt.Errorf("%s je složka", p)
+		return nil, Errf("%s is a folder", p)
 	}
 	b, key := s3split(p)
 	return &rangeFile{fi: fi, open: func(off int64) (io.ReadCloser, error) {
@@ -397,20 +397,20 @@ func (f *s3FS) Open(p string) (RFile, error) {
 		}
 		rc, _, _, err := f.core.GetObject(f.ctx, b, key, o)
 		if err != nil {
-			return nil, s3Err("čtení", p, err)
+			return nil, s3Err(T("read"), p, err)
 		}
 		return rc, nil
 	}}, nil
 }
 
-// Create: multipart nahrávání proudem (části 16 MB v paměti); objekt vznikne až po dokončení.
+// Create: streamed multipart upload (16 MB parts in memory); the object appears only when finished.
 func (f *s3FS) Create(p string, _ bool) (WFile, error) {
 	b, key := s3split(p)
 	if key == "" {
-		return nil, fmt.Errorf("soubor musí být v bucketu: %w", ErrUnsupported)
+		return nil, Errf("the file must be in a bucket: %w", ErrUnsupported)
 	}
 	return newPipeWriter(func(body io.Reader) error {
 		_, err := f.cl.PutObject(f.ctx, b, key, body, -1, minio.PutObjectOptions{PartSize: 16 << 20, ContentType: "application/octet-stream"})
-		return s3Err("nahrávání", p, err)
+		return s3Err(T("upload"), p, err)
 	}), nil
 }
