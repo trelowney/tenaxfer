@@ -229,14 +229,24 @@ func (e *Engine) restoreAdopted(it *Item) bool {
 	}
 	if it.Dir == Download {
 		if _, err := os.Stat(it.Local); err == nil {
-			return false
+			return false // původní jméno mezitím obsadil jiný soubor → .spojka-part je jen náš rozdělaný
 		}
-		if os.Rename(it.TempLocal(), it.Local) == nil {
-			// .spojka-part je předalokovaný na plnou velikost → zkrátit na souvisle stažený začátek
-			os.Truncate(it.Local, prefixDone(it.Segments))
-			return true
+		// Windows (antivir, indexování) drží čerstvě zapsaný soubor ještě chvíli otevřený → zkoušet znovu
+		var err error
+		for i := 0; i < 50; i++ {
+			if err = os.Rename(it.TempLocal(), it.Local); err == nil {
+				// .spojka-part je předalokovaný na plnou velikost → zkrátit na souvisle stažený začátek
+				os.Truncate(it.Local, prefixDone(it.Segments))
+				return true
+			}
+			if os.IsNotExist(err) {
+				return true
+			}
+			time.Sleep(100 * time.Millisecond)
 		}
-		return false
+		// nikdy nemazat data, která tam uživatel měl – nechat jako .spojka-part
+		logf("%s: převzatý soubor nejde vrátit pod původní jméno, nechávám %s: %v", it.Remote, it.TempLocal(), err)
+		return true
 	}
 	srv, ok := e.server(it.ServerID)
 	if !ok {

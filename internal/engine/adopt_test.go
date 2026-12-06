@@ -188,6 +188,11 @@ func TestRemoveAdoptedKeepsFile(t *testing.T) {
 	waitFor(t, 30*time.Second, "navazuje", func() bool { return item(e, 0).Done > 11<<20 })
 	e.Remove([]string{item(e, 0).ID})
 	waitFor(t, 10*time.Second, "vyřazeno", func() bool { return len(e.Snapshot()) == 0 })
+	// vrácení pod původní jméno běží hned po vyřazení (na Windows i s opakováním)
+	waitFor(t, 10*time.Second, "soubor vrácen", func() bool {
+		_, err := os.Stat(filepath.Join(ev.ldir, "film.mkv"))
+		return err == nil
+	})
 	got, err := os.ReadFile(filepath.Join(ev.ldir, "film.mkv"))
 	if err != nil {
 		t.Fatalf("soubor zmizel: %v", err)
