@@ -8,6 +8,18 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 
 /* ---------- formátování ---------- */
 const nf1 = new Intl.NumberFormat("cs-CZ", { maximumFractionDigits: 1 });
+// volné místo v panelech: během přenosů obnovit nejvýš jednou za 10 s, po doběhnutí hned
+let freeAt = 0, freeBusy = false;
+function freeTick() {
+  const busy = st.queue.some((x) => ACTIVE.includes(x.status));
+  const now = Date.now();
+  if ((busy && now - freeAt >= 10000) || (freeBusy && !busy)) {
+    freeAt = now;
+    for (const p of [panes.L, panes.R]) if (p.ready && p.dir) p.loadFree();
+  }
+  freeBusy = busy;
+}
+
 function bytes(n) {
   if (n == null || isNaN(n)) return "";
   const u = ["B", "kB", "MB", "GB", "TB"];
@@ -124,7 +136,7 @@ class Pane {
   constructor(el, side) {
     this.el = el; this.side = side; this.local = side === "L";
     this.dir = ""; this.entries = []; this.sel = new Set(); this.anchor = null;
-    this.sort = { key: "name", rev: false }; this.filter = ""; this.hidden = false;
+    this.sort = { key: "name", rev: false }; this.filter = ""; this.hidden = false; this.free = -1;
     this.tb = $("tbody", el); this.wrap = $(".listwrap", el);
     this.bind();
   }
@@ -151,8 +163,8 @@ class Pane {
     }));
     this.tb.addEventListener("mousedown", (e) => this.onRowDown(e));
     this.tb.addEventListener("click", (e) => this.onRowClick(e));
-    this.tb.addEventListener("contextmenu", (e) => { e.preventDefault(); if (e.target.closest("tr")) this.rowMenu(e); });
-    this.wrap.addEventListener("contextmenu", (e) => { if (e.target.closest("tr")) return; e.preventDefault(); this.bgMenu(e); });
+    this.tb.addEventListener("contextmenu", (e) => { e.preventDefault(); const tr = e.target.closest("tr"); if (tr?.dataset.up) this.bgMenu(e); else if (tr) this.rowMenu(e); });
+    this.wrap.addEventListener("contextmenu", (e) => { if (e.target.closest("tbody tr")) return; e.preventDefault(); this.bgMenu(e); });
     this.wrap.addEventListener("mousedown", (e) => { if (!e.target.closest("tr") && e.target.closest(".listwrap") && !e.target.closest("thead")) { this.sel.clear(); this.render(); } });
     // přetažení mezi panely
     this.tb.addEventListener("dragstart", (e) => {
@@ -184,6 +196,7 @@ class Pane {
     try {
       const list = this.local ? await A().ListLocal(dir) : await A().ListDir(st.cur, dir);
       const same = dir === this.dir;
+      if (!same) this.free = -1;
       this.dir = dir;
       this.entries = list || [];
       if (!same || !keepSel) { this.sel.clear(); this.anchor = null; }
@@ -196,6 +209,7 @@ class Pane {
       if (st.compare) other(this).render();
       if (this.local && dir) rememberLocal(dir);
       if (!this.local && dir && st.cur) rememberRemote(st.cur, dir);
+      this.loadFree();
       return true;
     } catch (e) {
       if (!quiet) fail(e);
@@ -215,6 +229,7 @@ class Pane {
     return fallback ? this.load(fallback) : false;
   }
   get root() { return this.local && this.dir === ""; } // „Tento počítač“: disky a známé složky
+  get hasParent() { return this.local ? !!this.dir : !!this.dir && this.dir !== "/"; }
   async up() {
     if (!this.ready) return;
     if (this.local) { if (this.root) return; const p = await A().LocalParent(this.dir); this.load(p); }
@@ -312,7 +327,9 @@ class Pane {
       return;
     }
     const rows = this.visible();
-    this.tb.innerHTML = rows.map((e) => `
+    // „..“ jako v Total Commanderu: dvojklik = o složku výš (není to položka, nejde vybrat ani přenést)
+    const upRow = this.hasParent ? `<tr class="updir" data-up="1" title="O složku výš (Backspace)"><td class="c-name"><span class="ico dir">▴</span>..</td><td class="c-size"></td><td class="c-date"></td>${this.local ? "" : `<td class="c-mode"></td>`}</tr>` : "";
+    this.tb.innerHTML = upRow + rows.map((e) => `
       <tr data-p="${esc(e.path)}" class="${this.sel.has(e.path) ? "sel" : ""} ${this.anchor === e.path ? "cur" : ""} ${this.cmpClass(e)}" draggable="true">
         <td class="c-name"><span class="ico ${e.isDir ? "dir" : ""}">${e.isDir ? "▸" : "·"}</span>${esc(e.name)}${e.isLink ? ` <span class="muted">↪</span>` : ""}</td>
         <td class="c-size">${e.isDir ? "" : bytes(e.size)}</td>
@@ -329,9 +346,21 @@ class Pane {
     this.updateActions();
     this.renderNav();
   }
+  // volné místo: zjišťuje se mimo výpis (pomalý server ho nezdrží); -1 = nejde zjistit
+  async loadFree() {
+    const dir = this.dir, id = st.cur;
+    if (!dir) { this.free = -1; this.foot(); return; }
+    const n = await (this.local ? A().LocalFree(dir) : A().FreeSpace(id, dir)).catch(() => -1);
+    if (dir !== this.dir || (!this.local && id !== st.cur)) return;
+    this.free = n; this.foot();
+  }
   foot() {
     const f = $(".pane-foot", this.el);
     if (!this.ready) { f.textContent = ""; return; }
+    this.footMain(f);
+    if (this.free >= 0 && this.dir) f.insertAdjacentHTML("beforeend", `<span class="free" title="Volné místo na ${this.local ? "disku" : "serveru"}">volno ${bytes(this.free)}</span>`);
+  }
+  footMain(f) {
     const files = this.entries.filter((e) => !e.isDir);
     const sel = this.selected();
     const sb = sel.reduce((a, e) => a + (e.isDir ? 0 : e.size), 0);
@@ -371,6 +400,12 @@ class Pane {
   onRowDown(e) {
     const tr = e.target.closest("tr");
     if (!tr) return;
+    if (tr.dataset.up) {
+      this.pendingSingle = null;
+      if (e.button === 0 && e.detail === 2) return this.up();
+      if (e.button === 0 && !e.ctrlKey && !e.shiftKey) { this.sel.clear(); this.anchor = null; this.paintSel(); }
+      return;
+    }
     const p = tr.dataset.p;
     if (e.button === 0 && e.detail === 2 && !e.ctrlKey && !e.shiftKey) { // dvojklik = otevřít
       this.pendingSingle = null;
@@ -1542,7 +1577,7 @@ async function boot() {
   const qh = parseFloat(localStorage.getItem("spojka.qh"));
   if (qh) $("#transfers").style.height = Math.min(qh, innerHeight - 220) + "px";
 
-  window.runtime.EventsOn("queue", (q) => { st.queue = q || []; updateAvg(st.queue); if (!document.hidden) renderQueue(); });
+  window.runtime.EventsOn("queue", (q) => { st.queue = q || []; updateAvg(st.queue); if (!document.hidden) renderQueue(); freeTick(); });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) { renderQueue(); drawGraph(); } });
   window.runtime.EventsOn("edits", (l) => { st.edits = l || []; renderQueue(); });
   window.runtime.EventsOn("drop", onOsDrop);

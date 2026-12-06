@@ -145,6 +145,23 @@ func (e *Engine) ListDir(id, dir string) ([]Entry, error) {
 	return out, err
 }
 
+// FreeSpace: volné místo na serveru pro složku dir (rozšíření statvfs@openssh.com).
+// ok=false, když ho server nepodporuje – UI pak nic neukáže.
+func (e *Engine) FreeSpace(id, dir string) (free int64, ok bool) {
+	err := e.browseDo(id, 10*time.Second, func(c *Conn) error {
+		v, err := c.SFTP.StatVFS(dir)
+		if err != nil {
+			return err
+		}
+		free = int64(v.FreeSpace())
+		return nil
+	})
+	return free, err == nil
+}
+
+// LocalFree: volné místo na disku se složkou dir.
+func LocalFree(dir string) (int64, bool) { return diskFree(dir) }
+
 func (e *Engine) Mkdir(id, p string) error {
 	return e.browseDo(id, 20*time.Second, func(c *Conn) error { return c.SFTP.Mkdir(p) })
 }

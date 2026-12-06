@@ -122,7 +122,8 @@ td.c-date { color: var(--muted); font-size: 12px; }
   align-items: center; justify-content: center; font-size: 14px; pointer-events: none; z-index: 5;
 }
 .pane.dropping .drop-hint, .pane.wails-drop-target-active .drop-hint { display: flex; }
-.pane-foot { padding: 1px 8px; border-top: 1px solid var(--line); min-height: 19px; font-size: 11.5px; }
+.pane-foot { padding: 1px 8px; border-top: 1px solid var(--line); min-height: 19px; font-size: 11.5px; display: flex; gap: 8px; }
+.pane-foot .free { margin-left: auto; white-space: nowrap; }
 #pR { --wails-drop-target: drop; }
 #pL { --wails-drop-target: drop; }
 

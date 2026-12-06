@@ -379,6 +379,24 @@ func (a *App) ListDir(id, dir string) ([]engine.Entry, error) {
 	return l, wrap(err)
 }
 
+// FreeSpace / LocalFree: volné místo (bajty); -1 = nelze zjistit.
+func (a *App) FreeSpace(id, dir string) int64 {
+	if n, ok := a.eng.FreeSpace(id, dir); ok {
+		return n
+	}
+	return -1
+}
+
+func (a *App) LocalFree(dir string) int64 {
+	if dir == "" {
+		return -1
+	}
+	if n, ok := engine.LocalFree(dir); ok {
+		return n
+	}
+	return -1
+}
+
 func (a *App) Mkdir(id, dir, name string) error {
 	if err := validName(name); err != nil {
 		return err

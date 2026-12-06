@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -346,5 +347,24 @@ func TestVerifyDoesNotHoldSlot(t *testing.T) {
 	}
 	if !ok {
 		t.Fatal("během ověřování se nestahoval plný počet souborů")
+	}
+}
+
+func TestFreeSpace(t *testing.T) {
+	ev := newEnv(t)
+	e := ev.engine(settings(1, 1))
+	defer e.Close()
+	if n, ok := LocalFree(ev.ldir); !ok || n <= 0 {
+		t.Fatalf("lokální volné místo: %d %v", n, ok)
+	}
+	n, ok := e.FreeSpace(ev.sv.ID, ev.rp(""))
+	if !ok {
+		if runtime.GOOS == "windows" { // sftp server na Windows statvfs neumí
+			t.Skip("statvfs nepodporováno")
+		}
+		t.Fatal("volné místo na serveru nejde zjistit")
+	}
+	if want, _ := LocalFree(ev.rdir); n <= 0 || n > want*2 || n < want/2 {
+		t.Fatalf("volno na serveru %d, čekal jsem ~%d", n, want)
 	}
 }

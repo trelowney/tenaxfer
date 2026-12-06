@@ -1,5 +1,9 @@
 Portable – stačí spustit `Spojka.exe`, data se ukládají do složky `Spojka-data` vedle něj. Aktualizace: aplikaci ukonči (tray → Ukončit) a nový `Spojka.exe` dej na místo starého – fronta, servery i nastavení zůstanou.
 
+**Novinky ve v0.2.7**
+- V obou panelech je v patičce vpravo **volné místo** (na disku počítače a na serveru). Během přenosů se obnovuje zhruba každých 10 s a hned po jejich doběhnutí. Když server zjištění volného místa nepodporuje, údaj se neukáže.
+- Nahoře ve výpisu je řádek **„..“** (jako v Total Commanderu) – dvojklik na něj otevře nadřazenou složku, není potřeba klikat na šipku. Nejde vybrat ani přenést; Backspace funguje dál.
+
 **Oprava ve v0.2.6 – kontrola dalšího souboru visela**
 - Opraveno: když se jeden soubor kontroloval a dostahoval další, kontrola toho dalšího se nespustila, dokud nedostahoval ještě další soubor (a tak pořád dokola; poslední soubor se nezkontroloval nikdy). Kontrola čekala na volné spojení, které ale pokaždé dřív obsadil běžící přenos. Teď má kontrola vlastní spojení a nečeká na přenosy (pořád se kontroluje jen jeden soubor na server).
 - Soubor, který čeká, až doběhne kontrola jiného, ukazuje „čeká na kontrolu“ místo „kontroluji“. U kontrolovaného souboru se už neukazuje stará rychlost ani počet spojení.
