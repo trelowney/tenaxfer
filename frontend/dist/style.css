@@ -55,7 +55,6 @@ button, input, select { font: inherit; color: inherit; }
 
 /* --- horní lišta --- */
 #bar { display: flex; align-items: center; gap: 6px; padding: 3px 8px; border-bottom: 1px solid var(--line); background: var(--bg); }
-.brand { font: 600 13.5px "Segoe UI Variable Display", "Segoe UI", sans-serif; margin-right: 10px; }
 .srv { display: flex; align-items: center; gap: 6px; }
 #srvSel { min-width: 200px; max-width: 300px; padding: 1px 6px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
 .conn { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; margin-left: 4px; }
