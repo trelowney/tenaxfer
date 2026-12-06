@@ -293,7 +293,7 @@ func (r *segRun) once(ctx context.Context) error {
 
 func (r *segRun) download(ctx context.Context, c *Conn) error {
 	seg := r.e.segment(r.it.ID, r.idx)
-	rf, err := c.SFTP.Open(r.it.Remote)
+	rf, err := c.FS.Open(r.it.Remote)
 	if err != nil {
 		return err
 	}
@@ -363,13 +363,16 @@ func (r *segRun) download(ctx context.Context, c *Conn) error {
 }
 
 func (r *segRun) upload(ctx context.Context, c *Conn) error {
+	if caps := c.FS.Caps(); !caps.ParallelUpload {
+		return r.uploadStream(ctx, c, caps)
+	}
 	seg := r.e.segment(r.it.ID, r.idx)
 	lf, err := os.Open(r.it.Local)
 	if err != nil {
 		return fatal(fmt.Errorf("lokální soubor: %w", err))
 	}
 	defer lf.Close()
-	rf, err := c.SFTP.OpenFile(r.it.TempRemote(), os.O_WRONLY|os.O_CREATE)
+	rf, err := c.FS.Create(r.it.TempRemote(), false)
 	if err != nil {
 		return err
 	}
@@ -401,6 +404,77 @@ func (r *segRun) upload(ctx context.Context, c *Conn) error {
 		r.prog.add(got)
 		r.commit(r.idx, pos-seg.Start)
 	}
+	return nil
+}
+
+// uploadStream: nahrávání jedním proudem (FTP, WebDAV, S3). Kde jde navázat (FTP), začíná
+// od skutečné velikosti rozpracovaného souboru na serveru; jinak vždy od začátku a hotovo je
+// až po potvrzení serverem (Close).
+func (r *segRun) uploadStream(ctx context.Context, c *Conn, caps Caps) error {
+	seg := r.e.segment(r.it.ID, r.idx)
+	if seg.Start != 0 {
+		return fatal(errors.New("nahrávání po částech tenhle typ serveru neumí – dej „Přenést znovu“"))
+	}
+	done := int64(0)
+	if caps.ResumeUpload && seg.Done > 0 {
+		if fi, err := c.FS.Stat(r.it.TempRemote()); err == nil {
+			done = min(fi.Size(), seg.End)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if done != seg.Done {
+		r.commit(r.idx, done)
+	}
+	lf, err := os.Open(r.it.Local)
+	if err != nil {
+		return fatal(fmt.Errorf("lokální soubor: %w", err))
+	}
+	defer lf.Close()
+	rf, err := c.FS.Create(r.it.TempRemote(), done == 0)
+	if err != nil {
+		return err
+	}
+	closed := false
+	defer func() {
+		if !closed {
+			rf.Close()
+		}
+	}()
+	buf := make([]byte, chunk)
+	pos := done
+	lim := r.e.limUp
+	for pos < seg.End {
+		n := limChunk(lim)
+		if rem := seg.End - pos; rem < n {
+			n = rem
+		}
+		if err := limWait(ctx, c, lim, n); err != nil {
+			return err
+		}
+		got, rerr := lf.ReadAt(buf[:n], pos)
+		if rerr != nil && !(errors.Is(rerr, io.EOF) && int64(got) == n) {
+			if errors.Is(rerr, io.EOF) {
+				return fatal(errors.New("lokální soubor se během nahrávání zkrátil"))
+			}
+			return fatal(rerr)
+		}
+		if _, werr := rf.WriteAt(buf[:got], pos); werr != nil {
+			return werr
+		}
+		pos += int64(got)
+		r.prog.add(got)
+		// FTP: průběžně (po výpadku se stejně začne od velikosti na serveru), ale nikdy ne
+		// „hotovo“ – to až po potvrzení serverem; jinak by se přerušený segment už nezopakoval
+		if caps.ResumeUpload {
+			r.commit(r.idx, min(pos, seg.End-1))
+		}
+	}
+	closed = true
+	if err := rf.Close(); err != nil {
+		return err
+	}
+	r.commit(r.idx, pos)
 	return nil
 }
 
@@ -480,7 +554,7 @@ func (e *Engine) prepare(ctx context.Context, it *Item, srv Server) error {
 	if it.Dir == Download {
 		var size, mtime int64
 		err := e.withConn(ctx, srv, func(c *Conn) error {
-			fi, err := c.SFTP.Stat(it.Remote)
+			fi, err := c.FS.Stat(it.Remote)
 			if err != nil {
 				return err
 			}
@@ -561,24 +635,24 @@ func (e *Engine) prepare(ctx context.Context, it *Item, srv Server) error {
 	}
 	if fresh {
 		it.Size, it.Mtime = size, mtime
-		it.Segments = planSegments(size, e.settings.Segments, int64(e.settings.MinSegmentMB)<<20)
+		it.Segments = planSegments(size, e.segsFor(it, srv), int64(e.settings.MinSegmentMB)<<20)
 		it.Existing, it.Adopted = false, 0
 	}
 	done := it.DoneBytes()
 	e.mu.Unlock()
 	return e.withConn(ctx, srv, func(c *Conn) error {
-		if err := c.SFTP.MkdirAll(path.Dir(it.Remote)); err != nil {
+		if err := c.FS.MkdirAll(path.Dir(it.Remote)); err != nil {
 			return err
 		}
-		_, err := c.SFTP.Stat(it.TempRemote())
+		_, err := c.FS.Stat(it.TempRemote())
 		if fresh || (err != nil && done > 0) {
 			if !fresh {
 				e.mu.Lock()
 				it.Note = "rozpracovaný soubor na serveru zmizel – nahrávám znovu"
-				it.Segments = planSegments(size, e.settings.Segments, int64(e.settings.MinSegmentMB)<<20)
+				it.Segments = planSegments(size, e.segsFor(it, srv), int64(e.settings.MinSegmentMB)<<20)
 				e.mu.Unlock()
 			}
-			f, err := c.SFTP.OpenFile(it.TempRemote(), os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+			f, err := c.FS.Create(it.TempRemote(), true)
 			if err != nil {
 				return err
 			}
@@ -622,15 +696,15 @@ func (e *Engine) finish(ctx context.Context, it *Item, srv Server) error {
 		return nil
 	}
 	return e.withConn(ctx, srv, func(c *Conn) error {
-		if err := c.SFTP.PosixRename(it.TempRemote(), it.Remote); err != nil {
+		if err := c.FS.PosixRename(it.TempRemote(), it.Remote); err != nil {
 			// server bez posix-rename rozšíření
-			c.SFTP.Remove(it.Remote)
-			if err2 := c.SFTP.Rename(it.TempRemote(), it.Remote); err2 != nil {
+			c.FS.Remove(it.Remote)
+			if err2 := c.FS.Rename(it.TempRemote(), it.Remote); err2 != nil {
 				return err2
 			}
 		}
 		mt := time.Unix(it.Mtime, 0)
-		c.SFTP.Chtimes(it.Remote, mt, mt)
+		c.FS.Chtimes(it.Remote, mt, mt)
 		return nil
 	})
 }

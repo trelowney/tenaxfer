@@ -74,7 +74,7 @@ func (e *Engine) samplesMatchX(ctx context.Context, srv Server, local, remote st
 	}
 	same := true
 	err = e.withConnX(ctx, srv, 0, extra, func(c *Conn) error {
-		rf, err := c.SFTP.Open(remote)
+		rf, err := c.FS.Open(remote)
 		if err != nil {
 			return err
 		}
@@ -156,7 +156,7 @@ func (e *Engine) adoptDownload(ctx context.Context, it *Item, srv Server, size, 
 func (e *Engine) adoptUpload(ctx context.Context, it *Item, srv Server, size, mtime int64) error {
 	var rs int64 = -1
 	err := e.withConn(ctx, srv, func(c *Conn) error {
-		fi, err := c.SFTP.Stat(it.Remote)
+		fi, err := c.FS.Stat(it.Remote)
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil
@@ -196,9 +196,9 @@ func (e *Engine) adoptUpload(ctx context.Context, it *Item, srv Server, size, mt
 		}
 	}
 	err = e.withConn(ctx, srv, func(c *Conn) error {
-		c.SFTP.Remove(it.TempRemote())
-		if err := c.SFTP.PosixRename(it.Remote, it.TempRemote()); err != nil {
-			return c.SFTP.Rename(it.Remote, it.TempRemote())
+		c.FS.Remove(it.TempRemote())
+		if err := c.FS.PosixRename(it.Remote, it.TempRemote()); err != nil {
+			return c.FS.Rename(it.Remote, it.TempRemote())
 		}
 		return nil
 	})
@@ -259,12 +259,12 @@ func (e *Engine) restoreAdopted(it *Item) bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		e.withConnT(ctx, srv, 15*time.Second, func(c *Conn) error {
-			if _, err := c.SFTP.Stat(it.Remote); err == nil {
-				return c.SFTP.Remove(it.TempRemote())
+			if _, err := c.FS.Stat(it.Remote); err == nil {
+				return c.FS.Remove(it.TempRemote())
 			}
-			c.SFTP.Truncate(it.TempRemote(), keep)
-			if err := c.SFTP.PosixRename(it.TempRemote(), it.Remote); err != nil {
-				return c.SFTP.Rename(it.TempRemote(), it.Remote)
+			c.FS.Truncate(it.TempRemote(), keep)
+			if err := c.FS.PosixRename(it.TempRemote(), it.Remote); err != nil {
+				return c.FS.Rename(it.TempRemote(), it.Remote)
 			}
 			return nil
 		})

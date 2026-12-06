@@ -296,6 +296,7 @@ func (a *App) DeleteServer(id string) error { return a.eng.DeleteServer(id) }
 type ConnectResult struct {
 	Home    string                `json:"home"`
 	HostKey *engine.HostKeyPrompt `json:"hostKey,omitempty"`
+	Caps    engine.Caps           `json:"caps"`
 }
 
 func (a *App) Connect(id string) (ConnectResult, error) {
@@ -307,7 +308,7 @@ func (a *App) Connect(id string) (ConnectResult, error) {
 		}
 		return ConnectResult{}, errors.New(humanize(err))
 	}
-	return ConnectResult{Home: home}, nil
+	return ConnectResult{Home: home, Caps: a.eng.Caps(id)}, nil
 }
 
 func (a *App) AcceptHost(id, fingerprint string) error { return a.eng.AcceptHost(id, fingerprint) }

@@ -534,7 +534,7 @@ func (e *Engine) PlanSync(serverID, remoteDir, localDir string, dir Direction) (
 		for k := range remote {
 			delete(remote, k)
 		}
-		w := c.SFTP.Walk(plan.Remote)
+		w := c.FS.Walk(plan.Remote)
 		for w.Step() {
 			if w.Err() != nil {
 				if w.Path() == plan.Remote {

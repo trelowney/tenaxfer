@@ -21,7 +21,19 @@ jobs:
           go-version-file: go.mod
           cache: false
       - run: go vet ./internal/...
+      - name: Samba for SMB tests
+        run: |
+          sudo apt-get -qq update >/dev/null
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y samba >/dev/null
+          sudo useradd -M u
+          sudo mkdir -p /srv/smbdata && sudo chmod 777 /srv/smbdata
+          printf '[global]\nserver min protocol = SMB2\nsmb ports = 4450\nbind interfaces only = yes\ninterfaces = lo\nmap to guest = never\n[data]\npath = /srv/smbdata\nread only = no\nvalid users = u\nforce create mode = 0666\n' | sudo tee /etc/samba/spojka.conf >/dev/null
+          printf 'heslo\nheslo\n' | sudo smbpasswd -c /etc/samba/spojka.conf -a -s u >/dev/null
+          sudo smbd -s /etc/samba/spojka.conf -D
       - run: go test -race -count=2 -timeout 30m ./internal/...
+        env:
+          SPOJKA_SMB: 127.0.0.1:4450
+          SPOJKA_SMB_DIR: /srv/smbdata
 
   windows:
     runs-on: windows-latest

@@ -111,6 +111,25 @@ func (e *Engine) remoteHash(ctx context.Context, it *Item, srv Server, p string)
 	// štědrý limit (10 min + 2 MB/s; 200 GB ≈ 28 h): skutečný výpadek pozná keepalive; po limitu se spojení
 	// zavře a hash na serveru tím skončí – nevzniká další souběžný
 	limit := 10*time.Minute + time.Duration(it.Size/(2<<20))*time.Second
+	if !protoCaps(srv.Proto).ServerExec {
+		// FTP (HASH), S3 (ETag/checksum): hash dává server sám, nebo nic → vzorky
+		err := e.withConnX(ctx, srv, limit, true, func(c *Conn) error {
+			h, ok := c.FS.(serverHasher)
+			if !ok {
+				return nil
+			}
+			var err error
+			kind, sum, err = h.Hash(p)
+			if errors.Is(err, ErrUnsupported) {
+				kind, sum, err = "", "", nil
+			}
+			return err
+		})
+		if err != nil {
+			return "", "", err
+		}
+		return kind, strings.ToLower(sum), nil
+	}
 	for _, i := range order {
 		hc := hashCmds[i]
 		var out string
@@ -139,6 +158,12 @@ func (e *Engine) remoteHash(ctx context.Context, it *Item, srv Server, p string)
 		}
 	}
 	return "", "", nil
+}
+
+// serverHasher: protokol, kde hash souboru spočítá/zná server (FTP HASH, S3 ETag).
+// kind "sha256" | "md5"; ErrUnsupported = neumí.
+type serverHasher interface {
+	Hash(p string) (kind, sum string, err error)
 }
 
 // hashSlot: semafor 1 hash na server; čeká, dokud předchozí neskončí (nebo do zrušení ctx).

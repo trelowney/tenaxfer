@@ -518,7 +518,7 @@ class Pane {
       one && one.isDir && { label: "Synchronizovat složku…", disabled: !can, run: () => syncDialog(one.path) },
       "-",
       one && { label: "Přejmenovat…", key: "F2", run: () => this.rename(one) },
-      { label: "Práva…", run: () => chmod(sel) },
+      st.caps?.chmod !== false && { label: "Práva…", run: () => chmod(sel) },
       { label: sel.length > 1 ? "Kopírovat cesty" : "Kopírovat cestu", key: "Ctrl+C", run: copy },
       one && { label: "Informace", run: () => info(one) },
       "-",
@@ -720,7 +720,7 @@ async function loadServers() {
     st.cur = st.servers.some((s) => s.id === last) ? last : st.servers[0].id;
   }
   $("#srvSel").innerHTML = st.servers.length
-    ? st.servers.map((s) => `<option value="${esc(s.id)}" ${s.id === st.cur ? "selected" : ""}>${esc(s.name)} (${esc(s.user)}@${esc(s.host)})</option>`).join("")
+    ? st.servers.map((s) => `<option value="${esc(s.id)}" ${s.id === st.cur ? "selected" : ""}>${esc(s.name)} (${s.proto ? esc(s.proto) + "://" : ""}${esc(s.user)}@${esc(s.host)})</option>`).join("")
     : `<option value="">— žádný server —</option>`;
   updateConn();
 }
@@ -758,13 +758,15 @@ async function connect() {
   try {
     let r = await A().Connect(id);
     if (r.hostKey) {
-      const ok = await confirmBox("Neznámý server",
-        `Připojuješ se k <b>${esc(r.hostKey.host)}</b> poprvé. Otisk klíče serveru:<br><br><code>${esc(r.hostKey.fingerprint)}</code><br><br>Důvěřovat a uložit? (Když se klíč serveru později změní, Spojka se nepřipojí a upozorní tě.)`, "Důvěřovat");
+      const ok = await confirmBox(r.hostKey.cert ? "Neověřený certifikát" : "Neznámý server", r.hostKey.cert
+        ? `Certifikát serveru <b>${esc(r.hostKey.host)}</b> nepodepsala žádná důvěryhodná autorita (vlastní / self-signed). Otisk certifikátu:<br><br><code>${esc(r.hostKey.fingerprint)}</code><br><br>Důvěřovat a uložit? (Když se certifikát později změní, Spojka se nepřipojí a upozorní tě.)`
+        : `Připojuješ se k <b>${esc(r.hostKey.host)}</b> poprvé. Otisk klíče serveru:<br><br><code>${esc(r.hostKey.fingerprint)}</code><br><br>Důvěřovat a uložit? (Když se klíč serveru později změní, Spojka se nepřipojí a upozorní tě.)`, "Důvěřovat");
       if (!ok) { updateConn(); return; }
       await A().AcceptHost(id, r.hostKey.fingerprint);
       r = await A().Connect(id);
     }
     if (st.cur !== id) return;
+    st.caps = r.caps || {};
     st.connected = true;
     updateConn();
     const s = st.servers.find((x) => x.id === id);
@@ -796,17 +798,38 @@ async function ifaceOptions(cur, curDesc, extra) {
 }
 const ifaceVal = (sel) => [sel.value, sel.selectedOptions[0]?.dataset.desc || ""];
 
+// typy serverů: SFTP je výchozí a hlavní
+const PROTOS = [["sftp", "SFTP (SSH)"], ["ftps", "FTPS – FTP se šifrováním (AUTH TLS)"], ["ftpsi", "FTPS implicitní (port 990)"], ["ftp", "FTP bez šifrování"],
+  ["davs", "WebDAV (HTTPS) – Nextcloud, NAS…"], ["dav", "WebDAV bez šifrování (HTTP)"], ["s3", "S3 – AWS, Backblaze B2, Wasabi, R2, MinIO…"], ["smb", "SMB – sdílená složka Windows / NAS"]];
+const PORT = { sftp: 22, ftp: 21, ftps: 21, ftpsi: 990, dav: 80, davs: 443, s3: 0, smb: 445 };
+const PROTO_HINT = {
+  ftp: "Pozor: heslo i data jdou sítí nešifrovaně. Kontrola souborů jen když server umí HASH, jinak vzorky dat.",
+  ftps: "Kontrola souborů hashem, když ho server umí (FileZilla Server, ProFTPD…), jinak vzorky dat. Nahrávání jedním proudem s navázáním.",
+  ftpsi: "Kontrola souborů hashem, když ho server umí, jinak vzorky dat. Nahrávání jedním proudem s navázáním.",
+  dav: "Pozor: heslo i data jdou sítí nešifrovaně. Kontrola souborů vzorky dat. Nahrávání po výpadku od začátku.",
+  davs: "Kontrola souborů vzorky dat (WebDAV hash nedává). Nahrávání po výpadku začne od začátku.",
+  s3: "Složky = buckety a prefixy. Kontrola MD5 (ETag), u velkých objektů vzorky dat. Nahrávání po výpadku od začátku.",
+  smb: "Kontrola souborů vzorky dat. Přes internet bývá SMB blokované – hodí se v síti doma nebo přes VPN.",
+};
+
 async function editServer(s) {
   const isNew = !s;
-  s = s || { name: "", host: "", port: 22, user: "", auth: "password", keyPath: "", remoteDir: "", localDir: "", interface: "", ifaceDesc: "" };
+  s = s || { proto: "", name: "", host: "", port: 22, user: "", auth: "password", keyPath: "", remoteDir: "", localDir: "", interface: "", ifaceDesc: "", path: "", region: "" };
+  const pr0 = s.proto || "sftp";
+  const protoOpts = PROTOS.map(([v, l]) => `<option value="${v}" ${v === pr0 ? "selected" : ""}>${l}</option>`).join("");
   const ifOpts = await ifaceOptions(s.interface || "", s.ifaceDesc, [["", "Podle nastavení"], ["-", "Automaticky (podle Windows)"]]);
   const res = await modal(`
     <h2>${isNew ? "Nový server" : "Upravit server"}</h2>
+    <div class="row"><label>Typ</label><select id="f-proto">${protoOpts}</select>
+      <div class="hint" id="h-proto"></div></div>
     <div class="row"><label>Název</label><input type="text" id="f-name" value="${esc(s.name)}" placeholder="např. Seedbox (nepovinné)"></div>
     <div class="row"><label>Server</label><input type="text" id="f-host" value="${esc(s.host)}" placeholder="example.com nebo IP" spellcheck="false" autofocus></div>
-    <div class="row"><label>Port</label><input type="number" id="f-port" value="${s.port || 22}" min="1" max="65535"></div>
-    <div class="row"><label>Uživatel</label><input type="text" id="f-user" value="${esc(s.user)}" spellcheck="false"></div>
-    <div class="row"><label>Přihlášení</label><select id="f-auth">
+    <div class="row"><label>Port</label><input type="number" id="f-port" value="${s.port || ""}" min="1" max="65535" placeholder="výchozí"></div>
+    <div class="row" id="r-path"><label>Cesta (kořen)</label><input type="text" id="f-path" value="${esc(s.path || "")}" placeholder="např. /remote.php/dav/files/jmeno" spellcheck="false">
+      <div class="hint">Část adresy za serverem, kde WebDAV začíná (Nextcloud: /remote.php/dav/files/&lt;jméno&gt;). Prázdné = kořen.</div></div>
+    <div class="row" id="r-region"><label>Region</label><input type="text" id="f-region" value="${esc(s.region || "")}" placeholder="např. eu-central-1 (nepovinné)" spellcheck="false"></div>
+    <div class="row"><label id="l-user">Uživatel</label><input type="text" id="f-user" value="${esc(s.user)}" spellcheck="false"></div>
+    <div class="row" id="r-auth"><label>Přihlášení</label><select id="f-auth">
       <option value="password" ${s.auth !== "key" ? "selected" : ""}>Heslo</option>
       <option value="key" ${s.auth === "key" ? "selected" : ""}>SSH klíč</option></select></div>
     <div class="row" id="r-key"><label>Soubor s klíčem</label><div class="inline"><input type="text" id="f-key" value="${esc(s.keyPath)}" spellcheck="false"><button class="ghost" id="pickKey">Vybrat…</button></div>
@@ -820,12 +843,25 @@ async function editServer(s) {
     <div class="foot">${isNew ? "" : `<button class="ghost left" data-x="del" style="color:var(--err)">Smazat server</button>`}
       <button class="ghost" data-x="0">Zrušit</button><button data-x="1">${isNew ? "Přidat a připojit" : "Uložit"}</button></div>`,
     (m, close) => {
-      const auth = $("#f-auth", m);
+      const auth = $("#f-auth", m), proto = $("#f-proto", m), port = $("#f-port", m);
+      let prev = proto.value;
       const upd = () => {
-        $("#r-key", m).style.display = auth.value === "key" ? "" : "none";
-        $("#l-secret", m).textContent = auth.value === "key" ? "Heslo ke klíči" : "Heslo";
+        const p = proto.value, sftp = p === "sftp";
+        $("#r-auth", m).style.display = sftp ? "" : "none";
+        $("#r-key", m).style.display = sftp && auth.value === "key" ? "" : "none";
+        $("#r-path", m).style.display = p === "dav" || p === "davs" ? "" : "none";
+        $("#r-region", m).style.display = p === "s3" ? "" : "none";
+        $("#l-user", m).textContent = p === "s3" ? "Access key" : "Uživatel";
+        $("#l-secret", m).textContent = sftp && auth.value === "key" ? "Heslo ke klíči" : p === "s3" ? "Secret key" : "Heslo";
+        $("#h-proto", m).textContent = PROTO_HINT[p] || "";
+        $("#f-host", m).placeholder = p === "s3" ? "s3.eu-central-1.amazonaws.com (http://… = bez TLS)" : "example.com nebo IP";
+        $("#f-user", m).placeholder = p === "smb" ? "uživatel nebo DOMÉNA\\uživatel" : "";
+        $("#f-rdir", m).placeholder = p === "s3" ? "/bucket/složka" : p === "smb" ? "/sdílená-složka" : "domovská složka";
+        // port: výchozí podle typu (vlastní nechat)
+        if (!port.value || +port.value === PORT[prev]) port.value = PORT[p] || "";
+        prev = p;
       };
-      auth.onchange = upd; upd();
+      auth.onchange = upd; proto.onchange = upd; upd();
       $("#pickKey", m).onclick = async () => { const f = await A().PickKeyFile(); if (f) $("#f-key", m).value = f; };
       $("#pickL", m).onclick = async () => { const d = await A().PickFolder("Výchozí složka v počítači"); if (d) $("#f-ldir", m).value = d; };
       $('[data-x="0"]', m).onclick = () => close(null);
@@ -837,7 +873,9 @@ async function editServer(s) {
         const secret = $("#f-secret", m).value;
         const [ifn, ifd] = ifaceVal($("#f-if", m));
         close({
-          srv: { ...s, name: $("#f-name", m).value.trim(), host, port: +$("#f-port", m).value || 22, user, auth: auth.value,
+          srv: { ...s, proto: proto.value === "sftp" ? "" : proto.value, name: $("#f-name", m).value.trim(), host,
+            port: +$("#f-port", m).value || 0, user, auth: proto.value === "sftp" ? auth.value : "password",
+            path: $("#f-path", m).value.trim(), region: $("#f-region", m).value.trim(),
             keyPath: $("#f-key", m).value.trim(), remoteDir: $("#f-rdir", m).value.trim(), localDir: $("#f-ldir", m).value.trim(),
             interface: ifn, ifaceDesc: ifd },
           secret, setSecret: isNew || secret !== "",

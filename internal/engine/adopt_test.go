@@ -3,9 +3,11 @@ package engine
 import (
 	"bytes"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -356,5 +358,37 @@ func TestMismatchModes(t *testing.T) {
 				t.Fatalf("zůstaly rozdělané soubory: %v", m)
 			}
 		})
+	}
+}
+
+// Soubory, které už v cíli jsou (celé nebo rozstažené), jdou na řadu před úplně novými.
+func TestExistingGoFirst(t *testing.T) {
+	ev := newEnv(t)
+	os.MkdirAll(filepath.Join(ev.rdir, "Serial"), 0o755)
+	names := []string{"a-novy.mkv", "b-novy.mkv", "c-rozstazeny.mkv", "d-novy.mkv", "e-hotovy.mkv"}
+	data := map[string][]byte{}
+	for _, n := range names {
+		data[n] = randFile(t, filepath.Join(ev.rdir, "Serial", n), 3<<20)
+	}
+	writeFile(t, filepath.Join(ev.ldir, "Serial", "c-rozstazeny.mkv"), data["c-rozstazeny.mkv"][:1<<20])
+	writeFile(t, filepath.Join(ev.ldir, "Serial", "e-hotovy.mkv"), data["e-hotovy.mkv"])
+	var mu sync.Mutex
+	var order []string
+	testOnStart = func(r string) { mu.Lock(); order = append(order, path.Base(r)); mu.Unlock() }
+	defer func() { testOnStart = nil }()
+	e := ev.engine(settings(1, 1))
+	defer e.Close()
+	if _, err := e.EnqueueDownload(ev.sv.ID, []string{ev.rp("Serial")}, ev.ldir, false); err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, e, 60*time.Second)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(order) < 2 || !strings.HasPrefix(order[0], "c-") && !strings.HasPrefix(order[0], "e-") ||
+		!strings.HasPrefix(order[1], "c-") && !strings.HasPrefix(order[1], "e-") {
+		t.Fatalf("pořadí startu %v – existující měly jít první", order)
+	}
+	for _, n := range names {
+		checkFile(t, filepath.Join(ev.ldir, "Serial", n), data[n])
 	}
 }

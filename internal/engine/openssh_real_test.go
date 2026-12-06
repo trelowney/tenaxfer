@@ -2,6 +2,8 @@ package engine
 
 import (
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -45,5 +47,60 @@ func TestExecRealOpenSSH(t *testing.T) {
 		if xerr != nil || len(strings.Fields(out)) < 1 {
 			t.Fatal("špatný výsledek")
 		}
+	}
+}
+
+// Celé jádro (stažení + nahrání + SHA-256 kontrola) proti skutečnému OpenSSH a jeho sftp-server.
+// SPOJKA_OPENSSH_DIR = zapisovatelná složka na tom serveru.
+func TestEngineRealOpenSSH(t *testing.T) {
+	addr, dir := os.Getenv("SPOJKA_OPENSSH"), os.Getenv("SPOJKA_OPENSSH_DIR")
+	if addr == "" || dir == "" {
+		t.Skip("bez SPOJKA_OPENSSH / SPOJKA_OPENSSH_DIR")
+	}
+	host, port, _ := strings.Cut(addr, ":")
+	ev := newEnv(t)
+	e, err := New(ev.state, ev.sec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if _, err := e.SetSettings(settings(4, 1)); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := strconv.Atoi(port)
+	empty := ""
+	sv, err := e.SaveServer(Server{Name: "real", Host: host, Port: p, User: os.Getenv("SPOJKA_OPENSSH_USER"), Auth: "key", KeyPath: os.Getenv("SPOJKA_OPENSSH_KEY")}, &empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Home(sv.ID); err == nil {
+		t.Fatal("čekal jsem dotaz na otisk")
+	}
+	hp := e.PendingHostKey(sv.ID)
+	if hp == nil || e.AcceptHost(sv.ID, hp.Fingerprint) != nil {
+		t.Fatal("otisk")
+	}
+	src := filepath.Join(ev.ldir, "real.bin")
+	data := randFile(t, src, 20<<20)
+	rdir := dir + "/spojka-real-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	if _, err := e.EnqueueUpload(sv.ID, []string{src}, rdir); err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, e, 60*time.Second)
+	if v := item(e, 0); v.Verified != "ok" {
+		t.Fatalf("nahrání: verified=%q", v.Verified)
+	}
+	e.ClearDone()
+	out := filepath.Join(ev.ldir, "zpet")
+	if _, err := e.EnqueueDownload(sv.ID, []string{rdir + "/real.bin"}, out, false); err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, e, 60*time.Second)
+	checkFile(t, filepath.Join(out, "real.bin"), data)
+	if v := item(e, 0); v.Verified != "ok" {
+		t.Fatalf("stažení: verified=%q", v.Verified)
+	}
+	if err := e.Delete(sv.ID, []string{rdir}); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -457,7 +457,7 @@ func (e *Engine) EnqueueDownloadChecked(serverID string, remotePaths []string, l
 	err := e.browseDo(serverID, 10*time.Minute, func(c *Conn) error {
 		files, dirs = files[:0], dirs[:0]
 		for _, rp := range remotePaths {
-			fi, err := c.SFTP.Stat(rp)
+			fi, err := c.FS.Stat(rp)
 			if err != nil {
 				return fmt.Errorf("%s: %w", rp, err)
 			}
@@ -472,7 +472,7 @@ func (e *Engine) EnqueueDownloadChecked(serverID string, remotePaths []string, l
 			root := path.Clean(rp)
 			group := path.Base(root)
 			gid := newID()
-			w := c.SFTP.Walk(root)
+			w := c.FS.Walk(root)
 			for w.Step() {
 				if w.Err() != nil {
 					continue
@@ -607,7 +607,7 @@ func (e *Engine) EnqueueUploadChecked(serverID string, localPaths []string, remo
 	existing := map[string]int64{} // jméno na serveru → velikost (-1 = složka/jiné)
 	err := e.browseDo(serverID, 10*time.Minute, func(c *Conn) error {
 		for _, d := range rdirs {
-			if err := c.SFTP.MkdirAll(d); err != nil {
+			if err := c.FS.MkdirAll(d); err != nil {
 				return fmt.Errorf("%s: %w", d, err)
 			}
 		}
@@ -618,7 +618,7 @@ func (e *Engine) EnqueueUploadChecked(serverID string, localPaths []string, remo
 				continue
 			}
 			seen[d] = true
-			ents, err := c.SFTP.ReadDir(d)
+			ents, err := c.FS.ReadDir(d)
 			if err != nil {
 				continue
 			}
@@ -866,7 +866,7 @@ func (e *Engine) cleanupTemp(it *Item) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		if c, rel, err := e.pool.get(ctx, srv, e.secrets, e.hk, e.dialOpts(srv)); err == nil {
-			err = callTimeout(c, 15*time.Second, func() error { return c.SFTP.Remove(it.TempRemote()) })
+			err = callTimeout(c, 15*time.Second, func() error { return c.FS.Remove(it.TempRemote()) })
 			rel(err == nil)
 		}
 	}()
@@ -960,6 +960,8 @@ func (e *Engine) tick() {
 	}
 }
 
+var testOnStart func(remote string) // testy: pořadí spouštění
+
 func (e *Engine) schedule() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -985,6 +987,32 @@ func (e *Engine) schedule() {
 			}
 		}
 	}
+	start := func(it *Item) {
+		it.Now = false
+		ctx, cancel := context.WithCancel(context.WithValue(e.ctx, ctxKey{}, it.ID))
+		rs := &runState{cancel: cancel, done: make(chan struct{})}
+		rs.prog.last.Store(time.Now().UnixNano())
+		e.running[it.ID] = rs
+		it.Status = StRunning
+		it.Error = ""
+		n++
+		logf("%s: start (%s, %s, hotovo %d/%d B)", it.Remote, it.Dir, it.Local, it.DoneBytes(), it.Size)
+		if testOnStart != nil {
+			testOnStart(it.Remote)
+		}
+		e.wg.Add(1)
+		go e.runItem(ctx, it, rs)
+	}
+	// Nejdřív soubory, které už v cíli jsou (ověřit / dokončit / přepsat) a rozpracované –
+	// mají přednost před úplně novými, i mimo pořadí složek.
+	for _, it := range e.items {
+		if it.Status != StQueued || e.running[it.ID] != nil || it.Now || n >= e.settings.MaxFiles {
+			continue
+		}
+		if it.Existing || it.DoneBytes() > 0 {
+			start(it)
+		}
+	}
 	for _, it := range e.items {
 		if it.Status != StQueued || e.running[it.ID] != nil {
 			continue
@@ -997,17 +1025,7 @@ func (e *Engine) schedule() {
 				continue
 			}
 		}
-		it.Now = false
-		ctx, cancel := context.WithCancel(context.WithValue(e.ctx, ctxKey{}, it.ID))
-		rs := &runState{cancel: cancel, done: make(chan struct{})}
-		rs.prog.last.Store(time.Now().UnixNano())
-		e.running[it.ID] = rs
-		it.Status = StRunning
-		it.Error = ""
-		n++
-		logf("%s: start (%s, %s, hotovo %d/%d B)", it.Remote, it.Dir, it.Local, it.DoneBytes(), it.Size)
-		e.wg.Add(1)
-		go e.runItem(ctx, it, rs)
+		start(it)
 	}
 }
 
@@ -1066,6 +1084,15 @@ func (e *Engine) runItem(ctx context.Context, it *Item, rs *runState) {
 	e.emit()
 }
 
+// segsFor: počet segmentů položky. Nahrávání na server bez zápisu na libovolné místo
+// (FTP, WebDAV, S3) jde jedním proudem.
+func (e *Engine) segsFor(it *Item, srv Server) int {
+	if it.Dir == Upload && !protoCaps(srv.Proto).ParallelUpload {
+		return 1
+	}
+	return e.settings.Segments
+}
+
 func (e *Engine) attempt(ctx context.Context, it *Item, rs *runState) error {
 	srv, ok := e.server(it.ServerID)
 	if !ok {
@@ -1078,7 +1105,7 @@ func (e *Engine) attempt(ctx context.Context, it *Item, rs *runState) error {
 	defer segCancel()
 	e.mu.Lock()
 	it.Status = StRunning
-	n := e.settings.Segments
+	n := e.segsFor(it, srv)
 	if unfinished(it.Segments) != n {
 		it.Segments = replan(it.Segments, n, int64(e.settings.MinSegmentMB)<<20)
 		e.dirty = true

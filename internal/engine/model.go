@@ -24,12 +24,15 @@ const (
 // Server = uložená záložka. Heslo / passphrase NIKDY není tady, jen ve Správci pověření Windows.
 type Server struct {
 	ID        string   `json:"id"`
+	Proto     string   `json:"proto,omitempty"` // "" = sftp (výchozí); ftp, ftps, ftpsi, dav, davs, s3
 	Name      string   `json:"name"`
 	Host      string   `json:"host"`
 	Port      int      `json:"port"`
 	User      string   `json:"user"`
-	Auth      string   `json:"auth"`    // "password" | "key"
-	KeyPath   string   `json:"keyPath"` // OpenSSH privátní klíč
+	Auth      string   `json:"auth"`             // "password" | "key"
+	KeyPath   string   `json:"keyPath"`          // OpenSSH privátní klíč
+	Path      string   `json:"path,omitempty"`   // WebDAV: kořen na serveru (např. /remote.php/dav/files/jmeno)
+	Region    string   `json:"region,omitempty"` // S3
 	RemoteDir string   `json:"remoteDir"`
 	LocalDir  string   `json:"localDir"`
 	Interface string   `json:"interface"`           // "" = podle nastavení, "-" = automaticky, jinak jméno rozhraní

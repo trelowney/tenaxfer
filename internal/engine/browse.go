@@ -75,13 +75,14 @@ func (e *Engine) browseDo(id string, limit time.Duration, fn func(c *Conn) error
 type HostKeyPrompt struct {
 	Host        string `json:"host"`
 	Fingerprint string `json:"fingerprint"`
+	Cert        bool   `json:"cert,omitempty"`
 }
 
 func (e *Engine) PendingHostKey(id string) *HostKeyPrompt {
 	e.browseMu.Lock()
 	defer e.browseMu.Unlock()
 	if uh := e.unknown[id]; uh != nil {
-		return &HostKeyPrompt{Host: uh.Host, Fingerprint: uh.Fingerprint}
+		return &HostKeyPrompt{Host: uh.Host, Fingerprint: uh.Fingerprint, Cert: uh.Cert}
 	}
 	return nil
 }
@@ -94,6 +95,9 @@ func (e *Engine) AcceptHost(id, fingerprint string) error {
 	if uh == nil || uh.Fingerprint != fingerprint {
 		return errors.New("otisk se mezitím změnil – připoj se znovu")
 	}
+	if uh.Cert {
+		return e.hk.addCert(uh.Host, uh.Fingerprint)
+	}
 	return e.hk.add(uh.Host, uh.Key)
 }
 
@@ -103,11 +107,17 @@ func entry(dir string, fi os.FileInfo) Entry {
 		IsDir: fi.IsDir(), IsLink: m&os.ModeSymlink != 0, Mode: m.String(), Perm: uint32(m.Perm())}
 }
 
+// Caps: co umí typ serveru (UI podle toho skrývá třeba „Práva…“).
+func (e *Engine) Caps(id string) Caps {
+	srv, _ := e.server(id)
+	return protoCaps(srv.Proto)
+}
+
 func (e *Engine) Home(id string) (string, error) {
 	var wd string
 	err := e.browseDo(id, 20*time.Second, func(c *Conn) error {
 		var err error
-		wd, err = c.SFTP.Getwd()
+		wd, err = c.FS.Getwd()
 		return err
 	})
 	return wd, err
@@ -118,14 +128,14 @@ func (e *Engine) ListDir(id, dir string) ([]Entry, error) {
 	var out []Entry
 	err := e.browseDo(id, 60*time.Second, func(c *Conn) error {
 		out = out[:0]
-		fis, err := c.SFTP.ReadDir(dir)
+		fis, err := c.FS.ReadDir(dir)
 		if err != nil {
 			return err
 		}
 		for _, fi := range fis {
 			en := entry(dir, fi)
 			if en.IsLink {
-				if t, err := c.SFTP.Stat(en.Path); err == nil {
+				if t, err := c.FS.Stat(en.Path); err == nil {
 					en.IsDir = t.IsDir()
 					if !t.IsDir() {
 						en.Size = t.Size()
@@ -149,12 +159,9 @@ func (e *Engine) ListDir(id, dir string) ([]Entry, error) {
 // ok=false, když ho server nepodporuje – UI pak nic neukáže.
 func (e *Engine) FreeSpace(id, dir string) (free int64, ok bool) {
 	err := e.browseDo(id, 10*time.Second, func(c *Conn) error {
-		v, err := c.SFTP.StatVFS(dir)
-		if err != nil {
-			return err
-		}
-		free = int64(v.FreeSpace())
-		return nil
+		var err error
+		free, err = c.FS.FreeSpace(dir)
+		return err
 	})
 	return free, err == nil
 }
@@ -163,22 +170,22 @@ func (e *Engine) FreeSpace(id, dir string) (free int64, ok bool) {
 func LocalFree(dir string) (int64, bool) { return diskFree(dir) }
 
 func (e *Engine) Mkdir(id, p string) error {
-	return e.browseDo(id, 20*time.Second, func(c *Conn) error { return c.SFTP.Mkdir(p) })
+	return e.browseDo(id, 20*time.Second, func(c *Conn) error { return c.FS.Mkdir(p) })
 }
 
 func (e *Engine) Rename(id, from, to string) error {
 	return e.browseDo(id, 20*time.Second, func(c *Conn) error {
-		if _, err := c.SFTP.Lstat(to); err == nil {
+		if _, err := c.FS.Lstat(to); err == nil {
 			return fmt.Errorf("%s už existuje", path.Base(to))
 		}
-		return c.SFTP.Rename(from, to)
+		return c.FS.Rename(from, to)
 	})
 }
 
 func (e *Engine) Chmod(id string, paths []string, perm uint32) error {
 	return e.browseDo(id, 60*time.Second, func(c *Conn) error {
 		for _, p := range paths {
-			if err := c.SFTP.Chmod(p, os.FileMode(perm&0o7777)); err != nil {
+			if err := c.FS.Chmod(p, os.FileMode(perm&0o7777)); err != nil {
 				return fmt.Errorf("%s: %w", path.Base(p), err)
 			}
 		}
@@ -193,15 +200,15 @@ func (e *Engine) Delete(id string, paths []string) error {
 			if p == "/" || p == "" || p == "." {
 				return errors.New("tohle smazat nejde")
 			}
-			fi, err := c.SFTP.Lstat(p)
+			fi, err := c.FS.Lstat(p)
 			if err != nil {
 				return err
 			}
 			if fi.IsDir() {
-				if err := c.SFTP.RemoveAll(p); err != nil {
+				if err := c.FS.RemoveAll(p); err != nil {
 					return fmt.Errorf("%s: %w", path.Base(p), err)
 				}
-			} else if err := c.SFTP.Remove(p); err != nil {
+			} else if err := c.FS.Remove(p); err != nil {
 				return fmt.Errorf("%s: %w", path.Base(p), err)
 			}
 		}
