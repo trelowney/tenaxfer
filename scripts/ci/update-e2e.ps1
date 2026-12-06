@@ -66,7 +66,20 @@ function Launch([string] $exe) {
   Start-Process $exe | Out-Null
   WaitFor 'the window' { Find $SETTINGS } 60 | Out-Null
 }
-function Quit { foreach ($p in Running) { $p.CloseMainWindow() | Out-Null }; WaitNoApp }
+# like clicking the window's X: WM_CLOSE to the main window; repeated, and reported, so a close that does
+# not end the app is told apart from a message that went to the wrong window
+function Quit {
+  for ($i = 0; $i -lt 12 -and (Running).Count -gt 0; $i++) {
+    foreach ($p in Running) {
+      $p.Refresh()
+      if ($i -gt 0) { "close attempt $($i + 1): pid $($p.Id) window 0x$('{0:X}' -f [long]$p.MainWindowHandle) '$($p.MainWindowTitle)'" | Write-Host }
+      if ($p.MainWindowHandle -ne 0) { $p.CloseMainWindow() | Out-Null }
+    }
+    for ($j = 0; $j -lt 10 -and (Running).Count -gt 0; $j++) { Start-Sleep -Milliseconds 500 }
+  }
+  if ((Running).Count -gt 0) { throw "Tenaxfer did not quit when its window was closed" }
+  Start-Sleep 3 # WebView2 helper processes release the data folder
+}
 # the automatic check runs 8 s after start and opens the offer; click it like a user
 function UpdateThroughWindow([string] $expect) {
   $t = WaitFor "the offer of $expect" { Find @() $expect } 90
