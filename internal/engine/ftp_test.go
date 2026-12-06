@@ -296,3 +296,25 @@ func TestFTPUploadResumesAfterKills(t *testing.T) {
 		t.Fatalf("nahrávání nenavazuje: prošlo %d MB", sent>>20)
 	}
 }
+
+// Smazání složky s odkazem (symlink) na jinou složku nesmí smazat obsah cíle.
+func TestFTPDeleteDoesNotFollowSymlink(t *testing.T) {
+	fe := newFTPEnv(t, "ftp", false)
+	e := fe.engine(settings(1, 1))
+	defer e.Close()
+	os.MkdirAll(filepath.Join(fe.rdir, "venku"), 0o755)
+	os.WriteFile(filepath.Join(fe.rdir, "venku", "cenne.txt"), []byte("nemazat"), 0o644)
+	os.MkdirAll(filepath.Join(fe.rdir, "smazat"), 0o755)
+	if err := os.Symlink(filepath.Join(fe.rdir, "venku"), filepath.Join(fe.rdir, "smazat", "odkaz")); err != nil {
+		t.Skip("symlink nejde vytvořit:", err)
+	}
+	l, err := e.ListDir(fe.sv.ID, "/smazat")
+	if err != nil || len(l) != 1 {
+		t.Fatalf("výpis: %+v %v", l, err)
+	}
+	t.Logf("odkaz ve výpisu: dir=%v link=%v", l[0].IsDir, l[0].IsLink)
+	e.Delete(fe.sv.ID, []string{"/smazat"})
+	if b, err := os.ReadFile(filepath.Join(fe.rdir, "venku", "cenne.txt")); err != nil || string(b) != "nemazat" {
+		t.Fatal("mazání prošlo odkazem a smazalo soubor mimo mazanou složku")
+	}
+}

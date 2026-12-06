@@ -24,11 +24,15 @@ type finfo struct {
 	dir   bool
 	mtime time.Time
 	perm  os.FileMode
+	link  bool // symbolický odkaz (Lstat) – nikdy se do něj nevstupuje při mazání/procházení
 }
 
 func (f *finfo) Name() string { return f.name }
 func (f *finfo) Size() int64  { return f.size }
 func (f *finfo) Mode() os.FileMode {
+	if f.link {
+		return fs.ModeSymlink | 0o777
+	}
 	if f.dir {
 		return fs.ModeDir | f.permOr(0o755)
 	}
@@ -124,16 +128,22 @@ func mkdirAll(f RemoteFS, p string) error {
 	return nil
 }
 
-// removeAll nad ReadDir/Remove/rmdir.
+// removeAll nad ReadDir/Remove/rmdir. Odkaz (symlink) se smaže sám – do cíle se NEvstupuje.
+// Typ položek uvnitř se bere z výpisu složky, ne z dalšího dotazu: některé servery (MLST)
+// odkaz sledují a hlásí ho jako složku – mazání by pak prošlo do cíle odkazu.
 func removeAll(f RemoteFS, p string, rmdir func(string) error) error {
-	fi, err := f.Stat(p)
+	fi, err := f.Lstat(p)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		return err
 	}
-	if !fi.IsDir() {
+	return removeTree(f, p, fi, rmdir)
+}
+
+func removeTree(f RemoteFS, p string, fi os.FileInfo, rmdir func(string) error) error {
+	if !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
 		return f.Remove(p)
 	}
 	list, err := f.ReadDir(p)
@@ -141,7 +151,7 @@ func removeAll(f RemoteFS, p string, rmdir func(string) error) error {
 		return err
 	}
 	for _, e := range list {
-		if err := removeAll(f, path.Join(p, e.Name()), rmdir); err != nil {
+		if err := removeTree(f, path.Join(p, e.Name()), e, rmdir); err != nil {
 			return err
 		}
 	}

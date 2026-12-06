@@ -194,15 +194,18 @@ func (f *ftpFS) Getwd() (string, error) {
 	return d, nil
 }
 
-func (f *ftpFS) entryInfo(dir string, e *ftpc.Entry) *finfo {
-	fi := &finfo{name: e.Name, size: int64(e.Size), mtime: e.Time, dir: e.Type == ftpc.EntryTypeFolder}
-	if e.Type == ftpc.EntryTypeLink { // odkaz: složka, pokud do něj jde vstoupit
-		if f.c.ChangeDir(path.Join(dir, e.Name)) == nil {
-			fi.dir, fi.size = true, 0
-			f.c.ChangeDir("/")
-		}
+// entryInfo: odkaz zůstává odkazem (jako Lstat u SFTP); kam vede, řeší Stat.
+func entryInfo(e *ftpc.Entry) *finfo {
+	return &finfo{name: e.Name, size: int64(e.Size), mtime: e.Time, dir: e.Type == ftpc.EntryTypeFolder, link: e.Type == ftpc.EntryTypeLink}
+}
+
+// isDirLocked: jde do cesty vstoupit (= složka, i přes odkaz)? Volat pod f.mu.
+func (f *ftpFS) isDirLocked(p string) bool {
+	if f.c.ChangeDir(p) == nil {
+		f.c.ChangeDir("/")
+		return true
 	}
-	return fi
+	return false
 }
 
 func (f *ftpFS) ReadDir(p string) ([]os.FileInfo, error) {
@@ -225,24 +228,51 @@ func (f *ftpFS) ReadDir(p string) ([]os.FileInfo, error) {
 			continue
 		}
 		e.Name = path.Base(e.Name) // některé servery vrací celou cestu
-		out = append(out, f.entryInfo(p, e))
+		out = append(out, entryInfo(e))
 	}
 	return out, nil
 }
 
+// Stat: jako u SFTP sleduje odkazy (velikost/typ cíle).
 func (f *ftpFS) Stat(p string) (os.FileInfo, error) {
+	fi, err := f.Lstat(p)
+	if err != nil {
+		return nil, err
+	}
+	if l, ok := fi.(*finfo); ok && l.link {
+		f.mu.Lock()
+		dir := f.isDirLocked(path.Clean("/" + p))
+		var size int64 = -1
+		if !dir {
+			if n, err := f.c.FileSize(p); err == nil {
+				size = n
+			}
+		}
+		f.mu.Unlock()
+		r := *l
+		r.link, r.dir = false, dir
+		if size >= 0 {
+			r.size = size
+		}
+		return &r, nil
+	}
+	return fi, nil
+}
+
+// Lstat: odkaz vrací jako odkaz (mazání a procházení do něj nevstupují).
+func (f *ftpFS) Lstat(p string) (os.FileInfo, error) {
 	p = path.Clean("/" + p)
 	if p == "/" {
 		return &finfo{name: "/", dir: true}, nil
 	}
 	f.mu.Lock()
-	if e, err := f.c.GetEntry(p); err == nil {
+	if e, err := f.c.GetEntry(p); err == nil && e.Type != ftpc.EntryTypeLink {
 		f.mu.Unlock()
 		e.Name = path.Base(p)
-		return &finfo{name: e.Name, size: int64(e.Size), mtime: e.Time, dir: e.Type == ftpc.EntryTypeFolder}, nil
+		return entryInfo(e), nil
 	}
 	f.mu.Unlock()
-	// bez MLST: najít ve výpisu nadřazené složky
+	// bez MLST (nebo odkaz): najít ve výpisu nadřazené složky
 	l, err := f.ReadDir(path.Dir(p))
 	if err != nil {
 		return nil, err
@@ -254,8 +284,6 @@ func (f *ftpFS) Stat(p string) (os.FileInfo, error) {
 	}
 	return nil, notExist("stat", p)
 }
-
-func (f *ftpFS) Lstat(p string) (os.FileInfo, error) { return f.Stat(p) }
 
 func (f *ftpFS) Mkdir(p string) error {
 	f.mu.Lock()
