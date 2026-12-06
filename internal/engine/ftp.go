@@ -235,13 +235,25 @@ func (f *ftpFS) ReadDir(p string) ([]os.FileInfo, error) {
 
 // Stat: jako u SFTP sleduje odkazy (velikost/typ cíle).
 func (f *ftpFS) Stat(p string) (os.FileInfo, error) {
+	p = path.Clean("/" + p)
+	if p == "/" {
+		return &finfo{name: "/", dir: true}, nil
+	}
+	// fast path: MLST (may follow links – fine for Stat, never used for deletes)
+	f.mu.Lock()
+	if e, err := f.c.GetEntry(p); err == nil && e.Type != ftpc.EntryTypeLink {
+		f.mu.Unlock()
+		e.Name = path.Base(p)
+		return entryInfo(e), nil
+	}
+	f.mu.Unlock()
 	fi, err := f.Lstat(p)
 	if err != nil {
 		return nil, err
 	}
 	if l, ok := fi.(*finfo); ok && l.link {
 		f.mu.Lock()
-		dir := f.isDirLocked(path.Clean("/" + p))
+		dir := f.isDirLocked(p)
 		var size int64 = -1
 		if !dir {
 			if n, err := f.c.FileSize(p); err == nil {
@@ -259,20 +271,13 @@ func (f *ftpFS) Stat(p string) (os.FileInfo, error) {
 	return fi, nil
 }
 
-// Lstat: odkaz vrací jako odkaz (mazání a procházení do něj nevstupují).
+// Lstat: type ALWAYS from the parent folder listing – MLST on some servers follows links and
+// reports them as folders, which would make a delete walk into the link target.
 func (f *ftpFS) Lstat(p string) (os.FileInfo, error) {
 	p = path.Clean("/" + p)
 	if p == "/" {
 		return &finfo{name: "/", dir: true}, nil
 	}
-	f.mu.Lock()
-	if e, err := f.c.GetEntry(p); err == nil && e.Type != ftpc.EntryTypeLink {
-		f.mu.Unlock()
-		e.Name = path.Base(p)
-		return entryInfo(e), nil
-	}
-	f.mu.Unlock()
-	// bez MLST (nebo odkaz): najít ve výpisu nadřazené složky
 	l, err := f.ReadDir(path.Dir(p))
 	if err != nil {
 		return nil, err

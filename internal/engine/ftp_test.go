@@ -313,6 +313,11 @@ func TestFTPDeleteDoesNotFollowSymlink(t *testing.T) {
 		t.Fatalf("výpis: %+v %v", l, err)
 	}
 	t.Logf("odkaz ve výpisu: dir=%v link=%v", l[0].IsDir, l[0].IsLink)
+	e.Delete(fe.sv.ID, []string{"/smazat/odkaz"}) // the link itself, selected directly
+	if b, err := os.ReadFile(filepath.Join(fe.rdir, "venku", "cenne.txt")); err != nil || string(b) != "nemazat" {
+		t.Fatal("mazání odkazu smazalo obsah jeho cíle")
+	}
+	os.Symlink(filepath.Join(fe.rdir, "venku"), filepath.Join(fe.rdir, "smazat", "odkaz"))
 	e.Delete(fe.sv.ID, []string{"/smazat"})
 	if b, err := os.ReadFile(filepath.Join(fe.rdir, "venku", "cenne.txt")); err != nil || string(b) != "nemazat" {
 		t.Fatal("mazání prošlo odkazem a smazalo soubor mimo mazanou složku")
