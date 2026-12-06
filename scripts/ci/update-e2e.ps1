@@ -21,10 +21,15 @@ $env:TENAXFER_UPDATE_URL = if ($Live) { $null } else { 'http://127.0.0.1:8765/la
 $pol = 'HKCU:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
 New-Item -Path $pol -Force | Out-Null
 New-ItemProperty -Path $pol -Name 'Tenaxfer.exe' -Value "--remote-debugging-port=$port" -PropertyType String -Force | Out-Null
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$port"
 
 function Js([string] $expr, [int] $timeout = 60) {
   $out = node $cdp $port $timeout $expr
-  if ($LASTEXITCODE -ne 0) { throw "in the window: $expr did not happen within $timeout s" }
+  if ($LASTEXITCODE -ne 0) {
+    Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Select-Object -First 3 | ForEach-Object { "webview2: $($_.CommandLine)" }
+    Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object LocalPort -gt 9000 | Format-Table LocalAddress, LocalPort, OwningProcess | Out-String
+    throw "in the window: $expr did not happen within $timeout s"
+  }
   return $out
 }
 function Sha([string] $f) { (Get-FileHash $f -Algorithm SHA256).Hash.ToLower() }
