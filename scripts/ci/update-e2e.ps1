@@ -16,7 +16,11 @@ $port = 9222
 $work = New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'update-e2e')
 $srv = New-Item -ItemType Directory -Force (Join-Path $work 'srv')
 $env:TENAXFER_UPDATE_URL = if ($Live) { $null } else { 'http://127.0.0.1:8765/latest.json' }
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$port"
+# open the WebView2 DevTools port for Tenaxfer.exe (Wails passes its own browser arguments, so the
+# WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS variable is ignored; the WebView2 policy per exe name is not)
+$pol = 'HKCU:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+New-Item -Path $pol -Force | Out-Null
+New-ItemProperty -Path $pol -Name 'Tenaxfer.exe' -Value "--remote-debugging-port=$port" -PropertyType String -Force | Out-Null
 
 function Js([string] $expr, [int] $timeout = 60) {
   $out = node $cdp $port $timeout $expr
@@ -149,6 +153,7 @@ try {
 } finally {
   Get-Process Tenaxfer -ErrorAction SilentlyContinue | Stop-Process -Force
   if ($web) { Stop-Process $web -Force -ErrorAction SilentlyContinue }
+  Remove-Item $pol -Recurse -Force -ErrorAction SilentlyContinue
   foreach ($l in (Join-Path $env:APPDATA 'Tenaxfer\tenaxfer.log'), (Join-Path $work 'portable\Tenaxfer-data\tenaxfer.log')) {
     if (Test-Path $l) { "--- $l"; Get-Content $l -Tail 25 }
   }
