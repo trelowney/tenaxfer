@@ -1476,7 +1476,7 @@ async function openSettings(tab = "transfer") {
       <button class="ghost" id="s-sadd">Přidat pravidlo</button>
     </div>
     <div class="mtab" data-t="app" hidden>
-      <div class="row"><label>Zavření okna</label><label class="chk"><input type="checkbox" id="s-tray" ${s.closeToTray ? "checked" : ""}> schovat k hodinám (přenosy běží dál)</label></div>
+      <div class="row"><label>Zavření okna</label><label class="chk"><input type="checkbox" id="s-tray" ${s.closeToTray ? "checked" : ""}> schovat k hodinám (přenosy běží dál) – jen tehdy je u hodin ikona</label></div>
       <div class="row"><label>Notifikace</label><label class="chk"><input type="checkbox" id="s-notify" ${s.notify ? "checked" : ""}> hotovo, chyby, limity, přepnutí sítě</label></div>
       <div class="row"><label>Po spuštění</label><label class="chk"><input type="checkbox" id="s-auto" ${s.autoResume ? "checked" : ""}> automaticky navázat rozdělané přenosy</label></div>
       <div class="row"><label>Hibernace</label><span class="muted">${caps.hibernate ? "dostupná" : esc(caps.why || "nedostupná")}</span></div>

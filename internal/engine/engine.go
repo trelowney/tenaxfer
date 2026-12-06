@@ -89,8 +89,11 @@ func New(dir string, sec Secrets) (*Engine, error) {
 		secrets: sec, browse: map[string]*Conn{}, unknown: map[string]*UnknownHostError{}, loopDone: make(chan struct{}), kickCh: make(chan struct{}, 1), hashIdx: map[string]int{}, hashSem: map[string]chan struct{}{}}
 	e.hk = &hostKeys{path: e.p.knownHosts()}
 	e.settings = DefaultSettings()
-	if err := readJSON(e.p.settings(), &e.settings); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("settings.json: %w", err)
+	if err := readJSON(e.p.settings(), &e.settings); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("settings.json: %w", err)
+		}
+		e.settings.legacyDefaults(e.p)
 	}
 	e.settings.normalize()
 	if err := readJSON(e.p.servers(), &e.servers); err != nil && !errors.Is(err, os.ErrNotExist) {

@@ -368,3 +368,39 @@ func TestFreeSpace(t *testing.T) {
 		t.Fatalf("volno na serveru %d, čekal jsem ~%d", n, want)
 	}
 }
+
+// "Close to tray": off on a fresh install; an existing install keeps what it ran with.
+func TestCloseToTrayDefault(t *testing.T) {
+	fresh := t.TempDir()
+	e, err := New(fresh, NewMemSecrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Settings().CloseToTray {
+		t.Fatal("nová instalace: zavírání do lišty má být vypnuté")
+	}
+	e.Close()
+
+	old := t.TempDir() // older version: servers saved, settings never changed
+	os.WriteFile(filepath.Join(old, "servers.json"), []byte("[]"), 0o600)
+	e, err = New(old, NewMemSecrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !e.Settings().CloseToTray {
+		t.Fatal("stávající instalace bez settings.json: má zůstat zapnuté")
+	}
+	e.Close()
+
+	saved := t.TempDir() // explicitly saved value always wins
+	os.WriteFile(filepath.Join(saved, "servers.json"), []byte("[]"), 0o600)
+	os.WriteFile(filepath.Join(saved, "settings.json"), []byte(`{"closeToTray":false}`), 0o600)
+	e, err = New(saved, NewMemSecrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Settings().CloseToTray {
+		t.Fatal("uložené false se nesmí přepsat")
+	}
+	e.Close()
+}

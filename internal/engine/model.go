@@ -1,6 +1,9 @@
 package engine
 
-import "time"
+import (
+	"os"
+	"time"
+)
 
 type Direction string
 
@@ -130,10 +133,21 @@ type Settings struct {
 
 func DefaultSettings() Settings {
 	return Settings{MaxFiles: 3, Segments: 4, MinSegmentMB: 16, MaxConnsPerServer: 12,
-		Notify: true, CloseToTray: true,
+		Notify:          true,
 		DataLimitPeriod: "month", DataLimitAction: "warn", FallbackAfterSec: 120,
 		StallTimeoutSec: 30, KeepaliveSec: 5, KeepaliveWaitSec: 15, ConnectTimeoutSec: 15, RetryMaxDelaySec: 10,
 		Verify: true, AutoResume: true, Conflict: "resume"}
+}
+
+// legacyDefaults: an install that already has state but never saved settings keeps the defaults
+// it was actually running with (updates never change existing users' settings).
+func (s *Settings) legacyDefaults(p paths) {
+	for _, f := range []string{p.servers(), p.queue()} {
+		if _, err := os.Stat(f); err == nil {
+			s.CloseToTray = true // default until v0.3.1
+			return
+		}
+	}
 }
 
 func (s *Settings) normalize() {

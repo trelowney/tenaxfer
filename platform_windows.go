@@ -218,15 +218,24 @@ type platform struct {
 	pending   []engine.ItemView
 	timerOn   bool
 	trayHide  atomic.Bool
+	trayOnce  sync.Once
 }
 
 func newPlatform(a *App) *platform {
 	p := &platform{a: a, tb: newTaskbar()}
-	go func() {
-		goruntime.LockOSThread()
-		systray.Run(p.onReady, nil)
-	}()
+	p.applyTray() // tray icon only exists while "close to tray" is on
 	return p
+}
+
+// startTray: systray.Run can run only once per process → started lazily, the first time
+// the option is on; later off/on toggles delete/re-add the icon.
+func (p *platform) startTray() {
+	p.trayOnce.Do(func() {
+		go func() {
+			goruntime.LockOSThread()
+			systray.Run(p.onReady, nil)
+		}()
+	})
 }
 
 func (p *platform) onReady() {
@@ -250,20 +259,34 @@ func (p *platform) onReady() {
 	p.applyTray()
 }
 
-// applyTray: ikona v liště jen při zapnutém „zavírat do lišty“ – bez něj by v liště
-// visela ikona, která nic nenabízí (okno se křížkem stejně ukončí).
+// applyTray: the icon is in the notification area ONLY while "close to tray" is on – without it
+// the icon offers nothing (the X button quits anyway). Not hidden (NIS_HIDDEN proved unreliable),
+// really removed.
 func (p *platform) applyTray() {
-	p.trayHide.Store(!p.a.eng.Settings().CloseToTray)
-	setTrayHidden(p.trayHide.Load())
+	on := p.a.eng.Settings().CloseToTray
+	p.trayHide.Store(!on)
+	switch {
+	case !on:
+		if p.ready.Load() {
+			trayDelete()
+		}
+	case !p.ready.Load():
+		p.startTray() // onReady adds the icon
+	default:
+		trayReAdd()
+	}
 }
 
 var (
-	procShellNotifyIcon = shell32.NewProc("Shell_NotifyIconW")
-	procFindWindowExW   = user32.NewProc("FindWindowExW")
-	systrayClassName, _ = windows.UTF16PtrFromString("SystrayClass")
+	procShellNotifyIcon       = shell32.NewProc("Shell_NotifyIconW")
+	procFindWindowExW         = user32.NewProc("FindWindowExW")
+	procRegisterWindowMessage = user32.NewProc("RegisterWindowMessageW")
+	procPostMessageW          = user32.NewProc("PostMessageW")
+	systrayClassName, _       = windows.UTF16PtrFromString("SystrayClass")
+	taskbarCreatedName, _     = windows.UTF16PtrFromString("TaskbarCreated")
 )
 
-// nidState: NOTIFYICONDATAW (stejné rozložení jako v knihovně systray) jen pro NIF_STATE.
+// nidState: NOTIFYICONDATAW (same layout as in the systray library); only Wnd+ID are used.
 type nidState struct {
 	Size                       uint32
 	Wnd                        windows.HWND
@@ -279,7 +302,7 @@ type nidState struct {
 	BalloonIcon                windows.Handle
 }
 
-// trayWindow: okno knihovny systray v tomto procesu (třída „SystrayClass“).
+// trayWindow: the systray library's window in this process (class "SystrayClass").
 func trayWindow() windows.HWND {
 	pid := uint32(os.Getpid())
 	var h uintptr
@@ -297,20 +320,28 @@ func trayWindow() windows.HWND {
 	return 0
 }
 
-// setTrayHidden: schová/ukáže ikonu (NIS_HIDDEN) – knihovna systray to neumí a znovu
-// spustit po Quit nejde. Ikona i menu zůstávají připravené, jen nejsou vidět.
-func setTrayHidden(hide bool) {
+// trayDelete removes the icon (NIM_DELETE; harmless when it is already gone).
+func trayDelete() {
 	h := trayWindow()
 	if h == 0 {
 		return
 	}
-	const nimModify, nifState, nisHidden = 0x1, 0x8, 0x1
-	n := nidState{Wnd: h, ID: 100, Flags: nifState, StateMask: nisHidden}
-	if hide {
-		n.State = nisHidden
-	}
+	const nimDelete = 0x2
+	n := nidState{Wnd: h, ID: 100} // ID 100 = the library's icon
 	n.Size = uint32(unsafe.Sizeof(n))
-	procShellNotifyIcon.Call(nimModify, uintptr(unsafe.Pointer(&n)))
+	procShellNotifyIcon.Call(nimDelete, uintptr(unsafe.Pointer(&n)))
+}
+
+// trayReAdd: the library re-adds its icon on "TaskbarCreated" (Explorer restart) – reuse that.
+func trayReAdd() {
+	h := trayWindow()
+	if h == 0 {
+		return
+	}
+	msg, _, _ := procRegisterWindowMessage.Call(uintptr(unsafe.Pointer(taskbarCreatedName)))
+	if msg != 0 {
+		procPostMessageW.Call(uintptr(h), msg, 0, 0)
+	}
 }
 
 func (p *platform) hasTray() bool { return p.ready.Load() }
@@ -389,7 +420,7 @@ func (p *platform) tooltip(v []engine.ItemView) {
 	if p.ready.Load() {
 		systray.SetTooltip(tip)
 		if p.trayHide.Load() {
-			setTrayHidden(true) // i po restartu Průzkumníka, který ikonu přidá znovu
+			trayDelete() // an Explorer restart makes the library add it again
 		}
 	}
 }

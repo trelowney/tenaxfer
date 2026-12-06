@@ -107,6 +107,35 @@ jobs:
                 $q = New-Object RECT; [W]::GetWindowRect($h, [ref]$q) | Out-Null
                 $s = Get-Content "$data/window.json" | ConvertFrom-Json; "3: $($s.normal.L),$($s.normal.T),$($s.normal.R),$($s.normal.B) okno $($q.L),$($q.T),$($q.R),$($q.B)"
                 if ($s.normal.L -ne $wa.X + 50 -or $s.normal.T -ne $wa.Y + 40 -or ($s.normal.R - $s.normal.L) -ne ($q.R - $q.L)) { throw "nová pozice se neuložila" } }
+      - name: Tray icon only when "close to tray" is on
+        shell: pwsh
+        run: |
+          Add-Type @"
+          using System; using System.Runtime.InteropServices;
+          [StructLayout(LayoutKind.Sequential)] public struct NII { public int cb; public IntPtr hWnd; public uint uID; public Guid g; }
+          [StructLayout(LayoutKind.Sequential)] public struct RC { public int L, T, R, B; }
+          public static class T {
+            [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr p, IntPtr a, string c, string w);
+            [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+            [DllImport("shell32.dll")] public static extern int Shell_NotifyIconGetRect(ref NII id, out RC r);
+            public static IntPtr Win(uint pid) { IntPtr h = IntPtr.Zero; while ((h = FindWindowExW(IntPtr.Zero, h, "SystrayClass", null)) != IntPtr.Zero) { uint p; GetWindowThreadProcessId(h, out p); if (p == pid) return h; } return IntPtr.Zero; }
+            public static int Icon(IntPtr h) { var n = new NII(); n.cb = Marshal.SizeOf(n); n.hWnd = h; n.uID = 100; RC r; return Shell_NotifyIconGetRect(ref n, out r); }
+          }
+          "@
+          $data = "build/bin/Spojka-data"
+          function Probe($settings) {
+            Remove-Item -Recurse -Force $data -ErrorAction SilentlyContinue
+            if ($settings) { New-Item -ItemType Directory $data | Out-Null; $settings | Set-Content "$data/settings.json" -NoNewline }
+            $p = Start-Process build/bin/Spojka.exe -PassThru; Start-Sleep 10
+            $h = [T]::Win([uint32]$p.Id); $r = if ($h -ne [IntPtr]::Zero) { [T]::Icon($h) } else { -1 }
+            Stop-Process $p; $p.WaitForExit(); return @{ win = ($h -ne [IntPtr]::Zero); hr = $r }
+          }
+          $on = Probe '{"closeToTray":true}'; "on: window=$($on.win) hr=$($on.hr)"
+          if (-not $on.win -or $on.hr -ne 0) { throw "with the option on the icon must be in the tray" }
+          $off = Probe '{"closeToTray":false}'; "off: window=$($off.win) hr=$($off.hr)"
+          if ($off.hr -eq 0) { throw "option off, yet the icon is in the tray" }
+          $fresh = Probe $null; "fresh install: window=$($fresh.win) hr=$($fresh.hr)"
+          if ($fresh.hr -eq 0) { throw "fresh install must not show a tray icon" }
       - name: Release
         if: github.ref_type == 'tag'
         env:
