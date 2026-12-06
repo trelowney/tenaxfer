@@ -106,7 +106,7 @@ try {
   $inst = Join-Path $env:LOCALAPPDATA 'Programs\Tenaxfer\Tenaxfer.exe'
   $unKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{6E0B7A52-3C1D-4F8E-9A27-5D4C8B1E2F63}_is1'
   if (-not (Test-Path $inst)) { throw "the installer did not install $inst" }
-  if (Test-Path "$env:ProgramFiles\Tenaxfer", "${env:ProgramFiles(x86)}\Tenaxfer") { throw "the installer wrote into Program Files" }
+  if ((Test-Path "$env:ProgramFiles\Tenaxfer", "${env:ProgramFiles(x86)}\Tenaxfer") -contains $true) { throw "the installer wrote into Program Files" }
   if (Test-Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{6E0B7A52-3C1D-4F8E-9A27-5D4C8B1E2F63}_is1') { throw "the installer registered machine-wide (admin)" }
   if (-not (Test-Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Tenaxfer.lnk'))) { throw "no Start menu shortcut" }
   if ((Get-ItemProperty $unKey).DisplayVersion -ne $OldVersion.TrimStart('v')) { throw "Apps & features shows a wrong version" }
