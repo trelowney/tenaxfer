@@ -20,7 +20,7 @@ func TestScheduleMatch(t *testing.T) {
 	}{
 		{night, "2026-12-04 23:30", true},  // Friday
 		{night, "2026-12-05 05:59", true},  // Saturday morning = continuation of the Friday window
-		{night, "2026-12-05 06:00", false}, // konec
+		{night, "2026-12-05 06:00", false}, // end
 		{night, "2026-12-05 23:30", false}, // Saturday evening (not in Days)
 		{SchedRule{From: "08:00", To: "17:00"}, "2026-12-07 12:00", true},
 		{SchedRule{From: "08:00", To: "17:00"}, "2026-12-07 17:00", false},
@@ -91,9 +91,9 @@ func TestDataLimitStops(t *testing.T) {
 	case m := <-got:
 		t.Log(m)
 	case <-time.After(30 * time.Second):
-		t.Fatal("limit dat nezareagoval")
+		t.Fatal("the data limit did not react")
 	}
-	waitFor(t, 5*time.Second, "zastaveno", func() bool { return item(e, 0).Status == StPaused })
+	waitFor(t, 5*time.Second, "stopped", func() bool { return item(e, 0).Status == StPaused })
 	u := e.Usage()
 	if len(u) == 0 || u[0].Today < 5<<20 {
 		t.Fatalf("counter: %+v", u)
@@ -145,7 +145,7 @@ func TestSyncPlan(t *testing.T) {
 	os.MkdirAll(filepath.Join(ev.rdir, "s", "pod"), 0o755)
 	a := randFile(t, filepath.Join(ev.rdir, "s", "a.bin"), 100<<10)
 	b := randFile(t, filepath.Join(ev.rdir, "s", "pod", "b.bin"), 200<<10)
-	dst := filepath.Join(ev.ldir, "zrcadlo")
+	dst := filepath.Join(ev.ldir, "mirror")
 	os.MkdirAll(dst, 0o755)
 	os.WriteFile(filepath.Join(dst, "local-only.txt"), []byte("x"), 0o644)
 	e := ev.engine(settings(2, 2))
@@ -185,7 +185,7 @@ func TestSyncPlan(t *testing.T) {
 		names = append(names, filepath.Base(f.Local))
 	}
 	if strings.Join(names, ",") != "local-only.txt,new.txt" {
-		t.Fatalf("nahoru: %v", names)
+		t.Fatalf("upload: %v", names)
 	}
 }
 

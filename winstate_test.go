@@ -5,7 +5,7 @@ import "testing"
 func TestFitRect(t *testing.T) {
 	primary := rect{0, 0, 1920, 1040}      // primary 1920×1080 without the taskbar
 	second := rect{1920, -200, 4480, 1240} // right 2560×1440, shifted up
-	left := rect{-1280, 0, 0, 984}         // vlevo 1280×1024
+	left := rect{-1280, 0, 0, 984}         // left 1280×1024
 	all := []rect{primary, second, left}
 
 	cases := []struct {

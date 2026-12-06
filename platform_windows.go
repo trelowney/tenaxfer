@@ -187,7 +187,7 @@ func powerAction(mode string) error {
 	return nil
 }
 
-// ---- notifikace ----
+// ---- notifications ----
 
 var toastOnce sync.Once
 

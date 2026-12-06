@@ -126,7 +126,7 @@ func dialFTP(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeou
 			err = Errf("the server did not answer within %v: %w", tm.dial+10*time.Second, err)
 		}
 		if ctx.Err() == nil {
-			logf("FTP k %s selhalo: %v", label, err)
+			logf("FTP to %s failed: %v", label, err)
 		}
 		return nil, err
 	}

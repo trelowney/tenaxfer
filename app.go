@@ -108,7 +108,7 @@ func (a *App) startup(ctx context.Context) {
 	a.secrets = sec
 	eng, err := engine.New(a.dataDir, sec)
 	if err != nil {
-		engine.Log.Printf("start selhal: %v", err)
+		engine.Log.Printf("start failed: %v", err)
 		runtime.MessageDialog(ctx, runtime.MessageDialogOptions{Type: runtime.ErrorDialog, Title: "Spojka",
 			Message: engine.T("The saved state could not be loaded:") + "\n" + err.Error()})
 		os.Exit(1)
@@ -274,7 +274,7 @@ func (a *App) shutdown(ctx context.Context) {
 	if a.plat != nil {
 		a.plat.close()
 	}
-	engine.Log.Printf("=== konec")
+	engine.Log.Printf("=== end")
 	engine.Log.Close()
 }
 
@@ -586,7 +586,7 @@ func (a *App) SetBookmarks(id string, list []string) error {
 			return wrap(err)
 		}
 	}
-	return errors.New("server nenalezen")
+	return engine.Err("unknown server")
 }
 
 func (a *App) Queue() []engine.ItemView        { return a.eng.Snapshot() }
@@ -630,7 +630,7 @@ func (a *App) Status() StatusInfo {
 	return StatusInfo{SchedPaused: p, SchedWhy: why, Fallback: a.eng.FallbackActive(), AfterDone: ad}
 }
 
-// ---------- synchronizace ----------
+// ---------- synchronization ----------
 
 func (a *App) PlanSync(id, remoteDir, localDir string, up bool) (engine.SyncPlan, error) {
 	d := engine.Download
@@ -675,7 +675,7 @@ func (a *App) DoAfterDone(mode string) error {
 	return nil
 }
 
-// ---------- upravit v editoru ----------
+// ---------- edit in an editor ----------
 
 func (a *App) EditRemote(id, p string) error { return a.edits.start(id, p) }
 func (a *App) Edits() []EditView             { return a.edits.list() }

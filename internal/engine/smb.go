@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hirochachacha/go-smb2"
+	"github.com/cloudsoda/go-smb2"
 )
 
 // SMB2/3 (Windows shared folders, Samba, NAS). Path = /share/folder/file. Reads and writes at
@@ -50,14 +50,14 @@ func dialSMB(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeou
 	dctx, dcancel := context.WithTimeout(ctx, tm.dial+5*time.Second)
 	defer dcancel()
 	d := &smb2.Dialer{Initiator: &smb2.NTLMInitiator{User: user, Password: pass, Domain: domain}}
-	sess, err := d.DialContext(dctx, nc)
+	sess, err := d.DialConn(dctx, nc, hostport)
 	if err != nil {
 		k.closeAll()
 		if e := smbErr(T("login"), "", err); errors.Is(e, os.ErrPermission) {
 			return nil, fatal(Err("login rejected – wrong user name or password"))
 		}
 		if ctx.Err() == nil {
-			logf("SMB k %s selhalo: %v", label, err)
+			logf("SMB to %s failed: %v", label, err)
 		}
 		return nil, err
 	}

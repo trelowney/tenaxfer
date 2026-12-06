@@ -102,7 +102,7 @@ func TestDAVLoginAndBrowse(t *testing.T) {
 		t.Fatal("a non-existent folder without an error")
 	}
 	// wrong password = fatal error (no endless retrying)
-	pw := "spatne"
+	pw := "wrong"
 	bad := pe.sv
 	bad.ID = ""
 	bad, _ = e.SaveServer(bad, &pw)

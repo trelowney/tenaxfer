@@ -175,7 +175,7 @@ func (e *Engine) hashSlot(ctx context.Context, id string) (func(), error) {
 	}
 	e.mu.Unlock()
 	select {
-	case ch <- struct{}{}: // volno hned
+	case ch <- struct{}{}: // free right away
 		return func() { <-ch }, nil
 	default:
 	}

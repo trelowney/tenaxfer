@@ -63,7 +63,7 @@ func TestS3Browse(t *testing.T) {
 	se.put("a/b/c.bin", []byte("123"))
 	l, err := e.ListDir(se.sv.ID, "/")
 	if err != nil || len(l) != 1 || l[0].Name != "data" || !l[0].IsDir {
-		t.Fatalf("buckety: %+v %v", l, err)
+		t.Fatalf("buckets: %+v %v", l, err)
 	}
 	l, err = e.ListDir(se.sv.ID, "/data/a")
 	if err != nil {

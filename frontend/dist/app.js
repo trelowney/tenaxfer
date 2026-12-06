@@ -675,7 +675,7 @@ function info(en) {
     (m, close) => ($("[data-x]", m).onclick = () => close()));
 }
 
-/* ---------- synchronizace ---------- */
+/* ---------- synchronization ---------- */
 function syncDialog(remoteDir) {
   remoteDir = remoteDir || panes.R.dir;
   const localDir = panes.L.dir;
@@ -703,7 +703,7 @@ function syncDialog(remoteDir) {
       };
       $("#sy-plan", m).onclick = doPlan;
       $("#sy-dir", m).onchange = doPlan;
-      $("#sy-run", m).onclick = async () => { if (plan) { enqMsg(await A().RunSync(plan), "k synchronizaci"); close(true); } };
+      $("#sy-run", m).onclick = async () => { if (plan) { enqMsg(await A().RunSync(plan), t("to synchronize")); close(true); } };
       $('[data-x="0"]', m).onclick = () => close(null);
       doPlan();
     }, true);
@@ -1074,7 +1074,7 @@ function fillRow(el, row, now) {
   const msgEl = $(".msg", el);
   let msg = "", note = false;
   if (!g) {
-    if (status === "retrying") msg = row.error ? `${row.error} (pokus ${row.attempts})` : "";
+    if (status === "retrying") msg = row.error ? t("{0} (attempt {1})", row.error, row.attempts) : "";
     else if (status === "error") msg = row.error || "";
     else if (row.note) { note = true; }
   } else if (g.nErr && st.tab !== "done") msg = t("{0} file(s) failed – details in the Errors tab", g.nErr);
@@ -1085,7 +1085,7 @@ function fillRow(el, row, now) {
   if (btns.dataset.k !== key) {
     btns.dataset.k = key;
     const bs = [];
-    if (STOPPABLE.includes(status)) bs.push(`<button class="mini" data-a="stop" title="${t("Stop and disconnect (Space)")}">${t(t("Stop"))}</button>`);
+    if (STOPPABLE.includes(status)) bs.push(`<button class="mini" data-a="stop" title="${t("Stop and disconnect (Space)")}">${t("Stop")}</button>`);
     if (["paused", "error"].includes(status)) bs.push(`<button class="mini" data-a="resume" title="${t("Continue where it stopped (Space)")}">${t("Resume")}</button>`);
     if (status === "done" && row.dir === "down" && !row.isGroup) bs.push(`<button class="mini" data-a="show" title="${t("Show in folder")}">${t("Folder")}</button>`);
     bs.push(`<button class="mini x" data-a="remove" title="${status === "done" ? t("Remove from list") : t("Remove from queue")} (Delete)">✕</button>`);

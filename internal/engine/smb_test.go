@@ -66,7 +66,7 @@ func TestSMBBrowse(t *testing.T) {
 	if n, ok := e.FreeSpace(pe.sv.ID, pe.rp("a")); !ok || n <= 0 {
 		t.Fatalf("free space: %d %v", n, ok)
 	}
-	pw := "spatne"
+	pw := "wrong"
 	bad := pe.sv
 	bad.ID = ""
 	bad, _ = e.SaveServer(bad, &pw)

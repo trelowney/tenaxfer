@@ -30,7 +30,7 @@ func TestFileSecrets(t *testing.T) {
 	if _, err := s3.Get("a"); err != ErrLocked {
 		t.Fatalf("locked, yet Get: %v", err)
 	}
-	if s3.Unlock("spatne") != ErrBadMaster {
+	if s3.Unlock("wrong") != ErrBadMaster {
 		t.Fatal("a wrong master password passed")
 	}
 	if err := s3.Unlock("master123"); err != nil {

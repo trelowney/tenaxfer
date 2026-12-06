@@ -66,7 +66,7 @@ type Item struct {
 	Attempts     int       `json:"attempts"`
 	Restarts     int       `json:"restarts"` // how many times it started over (hash mismatch / source changed)
 	Hash         string    `json:"hash,omitempty"`
-	Verified     string    `json:"verified,omitempty"` // "ok" (SHA-256) | "md5" | "sample" (vzorky dat) | "skipped" | ""
+	Verified     string    `json:"verified,omitempty"` // "ok" (SHA-256) | "md5" | "sample" (data samples) | "skipped" | ""
 	Existing     bool      `json:"existing,omitempty"` // destination already existed → resume / verify instead of starting from zero
 	Adopted      int64     `json:"adopted,omitempty"`  // bytes adopted from an existing file
 	Outages      int       `json:"outages,omitempty"`  // how many times the connection dropped

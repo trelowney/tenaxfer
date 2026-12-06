@@ -78,7 +78,7 @@ func TestEngineRealOpenSSH(t *testing.T) {
 	}
 	hp := e.PendingHostKey(sv.ID)
 	if hp == nil || e.AcceptHost(sv.ID, hp.Fingerprint) != nil {
-		t.Fatal("otisk")
+		t.Fatal("fingerprint")
 	}
 	src := filepath.Join(ev.ldir, "real.bin")
 	data := randFile(t, src, 20<<20)
@@ -91,7 +91,7 @@ func TestEngineRealOpenSSH(t *testing.T) {
 		t.Fatalf("upload: verified=%q", v.Verified)
 	}
 	e.ClearDone()
-	out := filepath.Join(ev.ldir, "zpet")
+	out := filepath.Join(ev.ldir, "back")
 	if _, err := e.EnqueueDownload(sv.ID, []string{rdir + "/real.bin"}, out, false); err != nil {
 		t.Fatal(err)
 	}

@@ -103,7 +103,7 @@ func setLimit(l *rate.Limiter, kbps int) {
 		return
 	}
 	bps := kbps * 1024
-	burst := bps / 4 // ~4 bloky za sekundu
+	burst := bps / 4 // ~4 blocks per second
 	burst = max(32<<10, min(burst, chunk))
 	l.SetBurst(burst)
 	l.SetLimit(rate.Limit(bps))

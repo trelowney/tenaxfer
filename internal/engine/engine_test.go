@@ -221,7 +221,7 @@ func TestSilenceDetectedAndResumed(t *testing.T) {
 	before := item(e, 0).Done
 	ev.px.hole.Store(true)
 	start := time.Now()
-	waitFor(t, 10*time.Second, "detekce ticha", func() bool { return item(e, 0).Status == StRetrying })
+	waitFor(t, 10*time.Second, "silence detected", func() bool { return item(e, 0).Status == StRetrying })
 	t.Logf("silence detected after %v", time.Since(start).Round(100*time.Millisecond))
 	time.Sleep(3 * time.Second) // the outage continues, new attempts hang too
 	ev.px.hole.Store(false)
@@ -235,13 +235,13 @@ func TestSilenceDetectedAndResumed(t *testing.T) {
 // 4) Slow link (bufferbloat): no false "no data".
 func TestSlowLinkNoFalseStall(t *testing.T) {
 	ev := newEnv(t)
-	data := randFile(t, filepath.Join(ev.rdir, "pomalu.bin"), 3<<20/2)
+	data := randFile(t, filepath.Join(ev.rdir, "slow.bin"), 3<<20/2)
 	e := ev.engine(settings(1, 1))
 	defer e.Close()
 	ev.px.rate.Store(200 << 10) // 200 KB/s; a 1 MB block takes 5 s >> stall 1.5 s
-	e.EnqueueDownload(ev.sv.ID, []string{ev.rp("pomalu.bin")}, ev.ldir, false)
+	e.EnqueueDownload(ev.sv.ID, []string{ev.rp("slow.bin")}, ev.ldir, false)
 	waitDone(t, e, 60*time.Second)
-	checkFile(t, filepath.Join(ev.ldir, "pomalu.bin"), data)
+	checkFile(t, filepath.Join(ev.ldir, "slow.bin"), data)
 	if a := item(e, 0).Attempts; a != 0 {
 		t.Fatalf("false outages on a slow link: %d", a)
 	}
@@ -256,7 +256,7 @@ func TestRestartContinues(t *testing.T) {
 			e := ev.engine(settings(4, 1))
 			ev.px.rate.Store(6 << 20)
 			e.EnqueueDownload(ev.sv.ID, []string{ev.rp("b.bin")}, ev.ldir, false)
-			waitFor(t, 30*time.Second, "polovina", func() bool { return item(e, 0).Done > 16<<20 })
+			waitFor(t, 30*time.Second, "half", func() bool { return item(e, 0).Done > 16<<20 })
 			if crash {
 				time.Sleep(2500 * time.Millisecond) // so at least one periodic save exists
 				e.mu.Lock()
@@ -457,7 +457,7 @@ func TestSpeedLimit(t *testing.T) {
 	ev := newEnv(t)
 	data := randFile(t, filepath.Join(ev.rdir, "l.bin"), 6<<20)
 	s := settings(4, 1)
-	s.LimitDownKB = 1024 // 1 MB/s celkem za 4 segmenty
+	s.LimitDownKB = 1024 // 1 MB/s total over 4 segments
 	e := ev.engine(s)
 	defer e.Close()
 	start := time.Now()

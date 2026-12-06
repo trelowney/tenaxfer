@@ -500,7 +500,7 @@ func dialSFTP(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeo
 			report(err)
 		}
 		if ctx.Err() == nil {
-			logf("SSH k %s@%s selhalo: %v", s.User, addr(s), err)
+			logf("SSH to %s@%s failed: %v", s.User, addr(s), err)
 		}
 		var uh *UnknownHostError
 		if errors.As(err, &uh) {

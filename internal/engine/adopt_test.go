@@ -115,12 +115,12 @@ func TestExistingFolderVerifyOn(t *testing.T) {
 	const M = 1 << 20
 	runExistingFolder(t, true, nil, []existCase{
 		{"complete.mkv", 6 * M, func(r []byte) []byte { return r }, 6 * M, 0},
-		{"rozstazeny.mkv", 6 * M, func(r []byte) []byte { return r[:2*M+123] }, 2*M + 123, 4*M - 123},
+		{"partial.mkv", 6 * M, func(r []byte) []byte { return r[:2*M+123] }, 2*M + 123, 4*M - 123},
 		{"missing.mkv", 6 * M, nil, 0, 6 * M},
 		{"other-content.mkv", 6 * M, func(r []byte) []byte { return mutate(r, 3*M) }, 0, 6 * M},
-		{"vetsi.mkv", 4 * M, func(r []byte) []byte { return append(append([]byte(nil), r...), 1, 2, 3) }, 0, 4 * M},
+		{"bigger.mkv", 4 * M, func(r []byte) []byte { return append(append([]byte(nil), r...), 1, 2, 3) }, 0, 4 * M},
 		{"partial-other.mkv", 6 * M, func(r []byte) []byte { return mutate(r[:3*M], 3*M-10) }, 0, 6 * M},
-		{"prazdny.mkv", 2 * M, func(r []byte) []byte { return nil }, 0, 2 * M},
+		{"empty.mkv", 2 * M, func(r []byte) []byte { return nil }, 0, 2 * M},
 	}, "ok")
 }
 
@@ -129,7 +129,7 @@ func TestExistingFolderVerifyOff(t *testing.T) {
 	const M = 1 << 20
 	runExistingFolder(t, false, nil, []existCase{
 		{"complete.mkv", 6 * M, func(r []byte) []byte { return r }, 6 * M, 0},
-		{"rozstazeny.mkv", 6 * M, func(r []byte) []byte { return r[:5*M] }, 5 * M, 1 * M},
+		{"partial.mkv", 6 * M, func(r []byte) []byte { return r[:5*M] }, 5 * M, 1 * M},
 		{"end-other.mkv", 6 * M, func(r []byte) []byte { return mutate(r, 6*M-5) }, 0, 6 * M},
 		{"missing.mkv", 1 * M, nil, 0, 1 * M},
 	}, "")
@@ -165,8 +165,13 @@ func TestExistingPartialSurvivesChaosAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer e2.Close()
-	waitDone(t, e2, 120*time.Second)
+	// a guaranteed outage after the restart: the random chaos alone may miss a fast runner
 	close(stop)
+	waitFor(t, 60*time.Second, "running after restart", func() bool { return item(e2, 0).Status == StRunning })
+	ev.px.hole.Store(true)
+	time.Sleep(2500 * time.Millisecond)
+	ev.px.hole.Store(false)
+	waitDone(t, e2, 120*time.Second)
 	checkFile(t, filepath.Join(ev.ldir, "film.mkv"), data)
 	v := item(e2, 0)
 	if v.Adopted != 15<<20 || v.Verified != "ok" {
@@ -242,28 +247,28 @@ func TestExistingUpload(t *testing.T) {
 // Pre-download check: data limit → a question (nothing queued), with force it gets queued.
 func TestPrecheckDataLimit(t *testing.T) {
 	ev := newEnv(t)
-	randFile(t, filepath.Join(ev.rdir, "velky.bin"), 3<<20)
+	randFile(t, filepath.Join(ev.rdir, "big.bin"), 3<<20)
 	st := settings(1, 1)
 	st.DataLimitMB = 2
 	e := ev.engine(st)
 	defer e.Close()
-	r, err := e.EnqueueDownloadChecked(ev.sv.ID, []string{ev.rp("velky.bin")}, ev.ldir, false, false)
+	r, err := e.EnqueueDownloadChecked(ev.sv.ID, []string{ev.rp("big.bin")}, ev.ldir, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !r.Confirm || r.Added != 0 || !strings.Contains(r.Warn, "limit") || len(e.Snapshot()) != 0 {
 		t.Fatalf("expected a question because of the limit, got %+v", r)
 	}
-	r, _ = e.EnqueueDownloadChecked(ev.sv.ID, []string{ev.rp("velky.bin")}, ev.ldir, false, true)
+	r, _ = e.EnqueueDownloadChecked(ev.sv.ID, []string{ev.rp("big.bin")}, ev.ldir, false, true)
 	if r.Added != 1 {
 		t.Fatalf("with force it should have queued: %+v", r)
 	}
 	// an existing file does not count towards the needed data
 	e.Remove([]string{item(e, 0).ID})
 	waitFor(t, 5*time.Second, "removed", func() bool { return len(e.Snapshot()) == 0 })
-	b, _ := os.ReadFile(filepath.Join(ev.rdir, "velky.bin"))
-	writeFile(t, filepath.Join(ev.ldir, "velky.bin"), b[:2<<20])
-	r, _ = e.EnqueueDownloadChecked(ev.sv.ID, []string{ev.rp("velky.bin")}, ev.ldir, false, false)
+	b, _ := os.ReadFile(filepath.Join(ev.rdir, "big.bin"))
+	writeFile(t, filepath.Join(ev.ldir, "big.bin"), b[:2<<20])
+	r, _ = e.EnqueueDownloadChecked(ev.sv.ID, []string{ev.rp("big.bin")}, ev.ldir, false, false)
 	if r.Need != 1<<20 || r.Confirm {
 		t.Fatalf("the need should be 1 MB without a question: %+v", r)
 	}
@@ -327,7 +332,7 @@ func TestMismatchModes(t *testing.T) {
 			e := ev.engine(st)
 			defer e.Close()
 			e.EnqueueDownload(ev.sv.ID, []string{ev.rp("a.bin"), ev.rp("b.bin")}, ev.ldir, false)
-			waitFor(t, 60*time.Second, "konec", func() bool {
+			waitFor(t, 60*time.Second, "end", func() bool {
 				for _, v := range e.Snapshot() {
 					if v.Status != StDone && v.Status != StError {
 						return false
@@ -365,12 +370,12 @@ func TestMismatchModes(t *testing.T) {
 func TestExistingGoFirst(t *testing.T) {
 	ev := newEnv(t)
 	os.MkdirAll(filepath.Join(ev.rdir, "Serial"), 0o755)
-	names := []string{"a-novy.mkv", "b-novy.mkv", "c-rozstazeny.mkv", "d-novy.mkv", "e-complete.mkv"}
+	names := []string{"a-new.mkv", "b-new.mkv", "c-partial.mkv", "d-new.mkv", "e-complete.mkv"}
 	data := map[string][]byte{}
 	for _, n := range names {
 		data[n] = randFile(t, filepath.Join(ev.rdir, "Serial", n), 3<<20)
 	}
-	writeFile(t, filepath.Join(ev.ldir, "Serial", "c-rozstazeny.mkv"), data["c-rozstazeny.mkv"][:1<<20])
+	writeFile(t, filepath.Join(ev.ldir, "Serial", "c-partial.mkv"), data["c-partial.mkv"][:1<<20])
 	writeFile(t, filepath.Join(ev.ldir, "Serial", "e-complete.mkv"), data["e-complete.mkv"])
 	var mu sync.Mutex
 	var order []string

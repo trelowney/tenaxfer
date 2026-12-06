@@ -82,7 +82,7 @@ func dialDAV(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeou
 			return nil, fatal(Errf("the root folder %s does not exist on the server", s.Path))
 		}
 		if ctx.Err() == nil {
-			logf("WebDAV k %s selhalo: %v", label, err)
+			logf("WebDAV to %s failed: %v", label, err)
 		}
 		return nil, err
 	}

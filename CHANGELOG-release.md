@@ -1,9 +1,10 @@
 Portable – just run `Spojka.exe`; data is stored in the `Spojka-data` folder next to it. To update: quit the app (tray → Quit, or close the window) and put the new `Spojka.exe` in place of the old one – the queue, servers and settings stay.
 
-**New in v0.4.0 – English UI and light theme**
+**New in v0.4.1 – English UI and light theme**
 - The app is now in **English** by default. Existing installs stay in Czech; the language can be switched any time in Settings → App and passwords → Language.
 - **Light theme**: new installs follow the Windows light/dark setting; existing installs keep the dark look. Settings → App and passwords → Appearance switches between “As in Windows”, light and dark.
 - Error messages from servers and transfers follow the chosen language too.
+- Security: the SMB library was switched to its maintained fork, which fixes a crash when listing a folder on a malicious SMB server (GO-2026-5051).
 - The tray icon next to the clock exists only while “Closing the window → hide next to the clock” is on; on new installs it is off.
 
 **Fixes in v0.3.1**

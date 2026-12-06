@@ -20,7 +20,7 @@ import (
 // S3 and compatibles (AWS, Backblaze B2, Wasabi, Cloudflare R2, MinIO…). Path = /bucket/key;
 // folders are prefixes. Reads with Range → segments and resumable downloads like SFTP. Uploads
 // are one stream (multipart) without resuming. Verification: ETag = MD5 for objects uploaded in one piece,
-// jinak vzorky.
+// otherwise samples.
 
 func init() { minio.MaxRetry = 1 } // retries are driven by the engine (resuming, flow watchdog)
 
@@ -102,7 +102,7 @@ func dialS3(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeout
 			err = Errf("the server did not answer within %v: %w", tm.dial+10*time.Second, err)
 		}
 		if ctx.Err() == nil {
-			logf("S3 k %s selhalo: %v", label, err)
+			logf("S3 to %s failed: %v", label, err)
 		}
 		return nil, err
 	}
@@ -257,14 +257,14 @@ func (f *s3FS) copyObj(from, to string) error {
 	dst, src := minio.CopyDestOptions{Bucket: tb, Object: tk}, minio.CopySrcOptions{Bucket: fb, Object: fk}
 	o, err := f.cl.StatObject(f.ctx, fb, fk, minio.StatObjectOptions{})
 	if err != nil {
-		return s3Err("kopie", from, err)
+		return s3Err(T("copy"), from, err)
 	}
 	if o.Size > 5<<30 { // a single copy is capped at 5 GB → in parts on the server
 		_, err = f.cl.ComposeObject(f.ctx, dst, src)
 	} else {
 		_, err = f.cl.CopyObject(f.ctx, dst, src)
 	}
-	return s3Err("kopie", from, err)
+	return s3Err(T("copy"), from, err)
 }
 
 func (f *s3FS) Rename(from, to string) error {

@@ -215,7 +215,7 @@ func TestFTPBrowse(t *testing.T) {
 			if len(l) != 1 || l[0].Name != "nova" {
 				t.Fatalf("after changes: %+v", l)
 			}
-			pw := "spatne"
+			pw := "wrong"
 			bad := fe.sv
 			bad.ID = ""
 			bad, _ = e.SaveServer(bad, &pw)
@@ -303,7 +303,7 @@ func TestFTPDeleteDoesNotFollowSymlink(t *testing.T) {
 	e := fe.engine(settings(1, 1))
 	defer e.Close()
 	os.MkdirAll(filepath.Join(fe.rdir, "outside"), 0o755)
-	os.WriteFile(filepath.Join(fe.rdir, "outside", "cenne.txt"), []byte("nemazat"), 0o644)
+	os.WriteFile(filepath.Join(fe.rdir, "outside", "precious.txt"), []byte("keep me"), 0o644)
 	os.MkdirAll(filepath.Join(fe.rdir, "todelete"), 0o755)
 	if err := os.Symlink(filepath.Join(fe.rdir, "outside"), filepath.Join(fe.rdir, "todelete", "link")); err != nil {
 		t.Skip("cannot create a symlink:", err)
@@ -314,12 +314,12 @@ func TestFTPDeleteDoesNotFollowSymlink(t *testing.T) {
 	}
 	t.Logf("link in the listing: dir=%v link=%v", l[0].IsDir, l[0].IsLink)
 	e.Delete(fe.sv.ID, []string{"/todelete/link"}) // the link itself, selected directly
-	if b, err := os.ReadFile(filepath.Join(fe.rdir, "outside", "cenne.txt")); err != nil || string(b) != "nemazat" {
+	if b, err := os.ReadFile(filepath.Join(fe.rdir, "outside", "precious.txt")); err != nil || string(b) != "keep me" {
 		t.Fatal("deleting the link deleted its target's contents")
 	}
 	os.Symlink(filepath.Join(fe.rdir, "outside"), filepath.Join(fe.rdir, "todelete", "link"))
 	e.Delete(fe.sv.ID, []string{"/todelete"})
-	if b, err := os.ReadFile(filepath.Join(fe.rdir, "outside", "cenne.txt")); err != nil || string(b) != "nemazat" {
+	if b, err := os.ReadFile(filepath.Join(fe.rdir, "outside", "precious.txt")); err != nil || string(b) != "keep me" {
 		t.Fatal("the delete went through the link and deleted a file outside the deleted folder")
 	}
 }
