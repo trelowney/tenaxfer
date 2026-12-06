@@ -1,19 +1,81 @@
 # Tenaxfer
 
-A file transfer client for Windows 11 built around one thing: **a transfer never gets stuck and always resumes where it stopped** – even on a mobile hotspot where the connection keeps dropping.
+**A file transfer client for Windows that never gets stuck.** Every transfer resumes exactly where it stopped – after a dropped connection, a silent link that just stops sending data, a sleeping laptop, a crash or a restart. Made for mobile hotspots, flaky Wi-Fi and huge files.
 
-- Servers: **SFTP** (default), **FTP / FTPS** (explicit and implicit), **WebDAV** (Nextcloud, ownCloud, NAS), **S3** (AWS, Backblaze B2, Wasabi, Cloudflare R2, MinIO…) and **SMB** (Windows / NAS shared folders)
-- Resuming after outages: watches the data flow and keepalives; when no data flows, it drops the connection and resumes from the last confirmed position
-- Stop / Resume, continues even after closing the app or a crash
-- Several files at once, segmented transfers (one file over several connections), speed limit – all right in the window
-- Choice of network interface (by adapter name, not IP), fallback interface, schedule, data limit
-- Verification after transfer: SHA-256 (or the hash the server offers), otherwise data samples
-- File browser: server tabs, password or SSH key, drag & drop from Explorer, rename, delete, permissions
-- English and Czech UI, light and dark theme (follows Windows by default)
+Supports **SFTP**, **FTP / FTPS**, **WebDAV**, **S3** and **SMB**. Free and open source (GPL-3.0).
 
-Portable: `Tenaxfer.exe` + the `Tenaxfer-data` folder next to it. (Up to v0.4.1 the app was called Spojka; its data is taken over automatically.)
+![Tenaxfer – downloading a folder from a NAS, light theme](docs/screenshots/main-light.png)
 
-Development: `go test ./internal/...` (resume tests against in-process servers over a deliberately broken network), builds in CI (`wails build`).
+## Download
+
+Get `Tenaxfer.exe` from the [latest release](https://github.com/trelowney/tenaxfer/releases/latest) – Windows 11 or 10, 64-bit.
+It is portable: run it from any folder; everything is stored in the `Tenaxfer-data` folder next to it.
+
+Updating: quit the app and replace `Tenaxfer.exe` – the queue, servers and settings stay. (Up to v0.4.1 the app was called Spojka; put `Tenaxfer.exe` into the same folder and it takes over Spojka's data, including half-finished transfers.)
+
+## Why Tenaxfer
+
+Most clients notice a dead connection only when the operating system gives up – on a hotspot that can take many minutes, and a transfer often has to start again. Tenaxfer watches the data itself:
+
+- **No data flowing → reconnect.** When nothing arrives for 30 s (configurable) the connection is dropped and the transfer continues from the last byte that was safely written – not from the start.
+- **Keepalive checks** detect a server that stopped responding within seconds.
+- **Retries forever** by default, with a growing delay (1, 2, 4… s up to a cap you choose).
+- **Survives closing the app, a crash or a reboot.** The queue and the exact progress of every part of every file are saved; on the next start it simply continues.
+- **Partial files are never mistaken for complete ones**: data goes to a `.tenaxfer-part` file that gets its real name only when complete and verified.
+- **Verification after the transfer**: SHA-256 computed on the server (or the hash the server offers, MD5 for S3), otherwise data samples. A mismatching file is transferred again.
+- Every file shows how many outages it survived and how long they took.
+
+## Features
+
+### Transfers
+- Downloads and uploads of files and whole folders; drag & drop between the panels and from Windows Explorer
+- Several files at once, and **segmented transfers** – one big file over several connections at the same time
+- Speed limits for download and upload, changeable on the fly right in the window
+- Folders are queued and transferred one after another (or in parallel)
+- **Files already at the destination are verified and finished, not duplicated**: a complete one is skipped, a partial one continues from its end, a different one is downloaded again (or kept and saved under a new name – your choice)
+- Folder **synchronization** in either direction – transfers only what is missing or different, never deletes anything
+- **Edit in editor**: open a file from the server in its Windows app; every save is uploaded back automatically
+- Queue with tabs (queue / finished / errors / edits), search, “Start now”, “Transfer again”, per-folder groups with total progress
+- Average speed and time left for each file, folder and the whole queue; a 5-minute speed graph with outages marked in red
+- Progress on the taskbar icon and in the window title; a notification when everything is done
+- After finishing: shut down, sleep or hibernate the PC (with a countdown you can cancel)
+
+### Network
+- **Choice of network interface** by adapter name, not IP – an iPhone hotspot gets a new IP on every connection, Tenaxfer still uses it
+- A **fallback interface** used automatically while the main one is down
+- **Data counter and data limit** per day or month (warn, or stop all transfers) – handy on a metered connection
+- **Schedule**: pause transfers or limit their speed at chosen times and days of the week
+
+### Servers and files
+- **SFTP** (password or OpenSSH key), **FTP / FTPS** (explicit and implicit TLS), **WebDAV** (Nextcloud, ownCloud, NAS), **S3** (AWS, Backblaze B2, Wasabi, Cloudflare R2, MinIO…) and **SMB** (Windows / NAS shared folders)
+- Two panels – this PC and the server – with **panel comparison** (only here / different size / same), filter, hidden files, favourite and recent folders, free space on both sides
+- Rename, delete, new folder, permissions (chmod), copy paths, properties
+- Remembers the last opened folder for each server
+- Server keys and self-signed certificates are shown on first connect and remembered; a changed key or certificate is refused
+- Passwords stored encrypted in `Tenaxfer-data`, optionally protected by a **master password**
+
+### App
+- English and Czech UI; light and dark theme (follows Windows by default)
+- Optional tray icon – closing the window keeps transfers running in the background
+- The window remembers its size, position and monitor
+- Light on the CPU: an idle or hidden window does nothing
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Dark theme](docs/screenshots/main-dark.png) | ![Server settings](docs/screenshots/server.png) |
+| Dark theme | Server with an SSH key and its own default folders |
+| ![Transfer settings](docs/screenshots/settings.png) | ![Network and outages settings](docs/screenshots/network.png) |
+| Transfer settings | Network interface, fallback and outage detection |
+
+*(Screenshots use invented demo data – [`docs/screenshots/demo.js`](docs/screenshots/demo.js), rendered by the [screenshots workflow](.github/workflows/screenshots.yml).)*
+
+## Building and tests
+
+- Go + [Wails v2](https://wails.io) (WebView2), plain JavaScript UI in `frontend/dist`
+- `go test ./...` – the resume logic is tested against in-process SFTP / FTP / WebDAV / S3 servers over a deliberately broken network (dropped connections, silent links, throttling, app crashes and restarts); SMB and OpenSSH against real servers
+- Windows builds and Windows tests run in CI (`wails build`); every release is built and published by CI
 
 ## License
 
