@@ -95,6 +95,12 @@ func New(dir string, sec Secrets) (*Engine, error) {
 			return nil, fmt.Errorf("settings.json: %w", err)
 		}
 		e.settings.legacyDefaults(e.p)
+		// save right away: otherwise a NEW install that never changes a setting would, on its next start,
+		// look like an old Spojka install (data without settings.json) and switch to Czech / dark / tray
+		e.settings.normalize()
+		if err := writeJSON(e.p.settings(), e.settings); err != nil {
+			return nil, fmt.Errorf("settings.json: %w", err)
+		}
 	} else {
 		if !hasKey(e.p.settings(), "lang") {
 			e.settings.Lang = "cs" // saved by a Czech-only version

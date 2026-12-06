@@ -379,6 +379,17 @@ func TestCloseToTrayDefault(t *testing.T) {
 	if e.Settings().CloseToTray || e.Settings().Lang != "en" || e.Settings().Theme != "" {
 		t.Fatalf("fresh install: %+v", e.Settings())
 	}
+	// the fresh install gets servers and a queue but the user never changes a setting →
+	// the next start must still be a fresh install, not an old Czech / dark / tray one
+	os.WriteFile(filepath.Join(fresh, "servers.json"), []byte("[]"), 0o600)
+	e.Close()
+	e, err = New(fresh, NewMemSecrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Settings().CloseToTray || e.Settings().Lang != "en" || e.Settings().Theme != "" {
+		t.Fatalf("fresh install, second start: %+v", e.Settings())
+	}
 	e.Close()
 
 	old := t.TempDir() // older version: servers saved, settings never changed

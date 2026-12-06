@@ -5,6 +5,7 @@
 - **Installer** (`Tenaxfer-Setup.exe`): installs for the current Windows user without admin rights, adds a Start menu shortcut (desktop icon optional) and an entry in Apps & features for uninstalling. The installed version keeps its data in `%APPDATA%\Tenaxfer`; uninstalling leaves the data there.
 - Settings → App and passwords → **About and updates**: the version, “Check now”, and the automatic check can be switched off.
 - In English, numbers and dates follow your Windows regional format; sorting follows the chosen language.
+- Fixed: a new install where no setting was ever changed switched on its second start to Czech, the dark theme and hiding next to the clock (it was mistaken for an old Spojka install). Settings are now saved on the first start.
 - Fixed: the queue showed “z” instead of “of” and “za” instead of “in” in the English UI.
 
 **New in v0.5.0 – a new name (Tenaxfer), English UI and light theme**
