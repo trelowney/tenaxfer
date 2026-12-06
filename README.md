@@ -8,10 +8,16 @@ Supports **SFTP**, **FTP / FTPS**, **WebDAV**, **S3** and **SMB**. Free and open
 
 ## Download
 
-Get `Tenaxfer.exe` from the [latest release](https://github.com/trelowney/tenaxfer/releases/latest) – Windows 11 or 10, 64-bit.
-It is portable: run it from any folder; everything is stored in the `Tenaxfer-data` folder next to it.
+From the [latest release](https://github.com/trelowney/tenaxfer/releases/latest) – Windows 11 or 10, 64-bit:
 
-Updating: quit the app and replace `Tenaxfer.exe` – the queue, servers and settings stay. (Up to v0.4.1 the app was called Spojka; put `Tenaxfer.exe` into the same folder and it takes over Spojka's data, including half-finished transfers.)
+- **`Tenaxfer-Setup.exe`** – installs Tenaxfer for your Windows user (no admin rights needed), with a Start menu shortcut and an uninstaller. Data are kept in `%APPDATA%\Tenaxfer`.
+- **`Tenaxfer.exe`** – portable: run it from any folder; everything is stored in the `Tenaxfer-data` folder next to it.
+
+**Both update themselves.** Tenaxfer checks for a new version shortly after it starts and then once a day, shows what is new and offers *Update and restart* – it downloads the update, verifies its SHA-256, replaces itself and restarts; transfers continue where they stopped and all settings stay. The automatic check can be switched off in Settings → App and passwords → About and updates.
+
+Windows SmartScreen may warn about an unknown publisher (the exe is not code-signed): *More info → Run anyway*.
+
+(Up to v0.4.1 the app was called Spojka; put the portable `Tenaxfer.exe` into the same folder as `Spojka.exe` and it takes over Spojka's data, including half-finished transfers.)
 
 ## Why Tenaxfer
 
@@ -75,7 +81,8 @@ Most clients notice a dead connection only when the operating system gives up �
 
 - Go + [Wails v2](https://wails.io) (WebView2), plain JavaScript UI in `frontend/dist`
 - `go test ./...` – the resume logic is tested against in-process SFTP / FTP / WebDAV / S3 servers over a deliberately broken network (dropped connections, silent links, throttling, app crashes and restarts); SMB and OpenSSH against real servers
-- Windows builds and Windows tests run in CI (`wails build`); every release is built and published by CI
+- Windows builds and Windows tests run in CI (`wails build`, installer via Inno Setup); every release is built and published by CI
+- The in-app update is tested end to end in CI on every build – installed and portable, clicked in the real window – and after every release the previous release must update itself from GitHub to the new one, otherwise the release is withdrawn
 
 ## License
 

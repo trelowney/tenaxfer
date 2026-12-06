@@ -41,12 +41,14 @@ type App struct {
 	quitting   bool
 	edits      *editWatcher
 	lastErrors map[string]bool
+	upd        updater
 }
 
-// dataDir: PORTABLE – state next to the exe (Tenaxfer-data). If that is not writable (Program Files…), %APPDATA%\Tenaxfer.
+// dataDir: PORTABLE – state next to the exe (Tenaxfer-data). INSTALLED (the installer's marker next to the exe)
+// or not writable (Program Files…) → %APPDATA%\Tenaxfer.
 // Data of the same app under its old name (Spojka-data / %APPDATA%\Spojka) is taken over.
 func dataDir() string {
-	if exe, err := os.Executable(); err == nil {
+	if exe, err := os.Executable(); err == nil && !isInstalled(exe) {
 		dir := filepath.Dir(exe)
 		d := adoptLegacyDir(filepath.Join(dir, "Spojka-data"), filepath.Join(dir, "Tenaxfer-data"))
 		if os.MkdirAll(d, 0o700) == nil {

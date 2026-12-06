@@ -145,6 +145,8 @@ type Settings struct {
 	LocalBookmarks    []string `json:"localBookmarks,omitempty"` // favourite folders on this PC
 	Interface         string   `json:"interface"`                // "" = automatic (as Windows decides), otherwise interface name
 	InterfaceDesc     string   `json:"interfaceDesc"`
+
+	NoUpdateCheck bool `json:"noUpdateCheck,omitempty"` // do not look for new versions automatically (default: look once a day)
 }
 
 func DefaultSettings() Settings {

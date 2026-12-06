@@ -848,7 +848,7 @@ async function editServer(s) {
     <div class="row" id="r-key"><label>${t("Key file")}</label><div class="inline"><input type="text" id="f-key" value="${esc(s.keyPath)}" spellcheck="false"><button class="ghost" id="pickKey">${t("Browse…")}</button></div>
       <div class="hint">${t("OpenSSH format (id_ed25519, id_rsa). Convert a PuTTY .ppk in PuTTYgen (Conversions → Export OpenSSH key).")}</div></div>
     <div class="row"><label id="l-secret">${t("Password")}</label><input type="password" id="f-secret" placeholder="${isNew ? "" : t("unchanged")}"></div>
-    <div class="row"><label></label><div class="hint" style="margin:0">${t("Stored encrypted in the Tenaxfer-data folder next to the program (not in Windows).")}</div></div>
+    <div class="row"><label></label><div class="hint" style="margin:0">${t("Stored encrypted in Tenaxfer's data folder (not in Windows).")}</div></div>
     <div class="section">${t("Default folders and network")}</div>
     <div class="row"><label>${t("On the server")}</label><input type="text" id="f-rdir" value="${esc(s.remoteDir)}" placeholder="${t("home folder")}" spellcheck="false"></div>
     <div class="row"><label>${t("On this PC")}</label><div class="inline"><input type="text" id="f-ldir" value="${esc(s.localDir)}" placeholder="${t("unchanged")}" spellcheck="false"><button class="ghost" id="pickL">${t("Browse…")}</button></div></div>
@@ -1371,6 +1371,59 @@ async function afterDoneCountdown(mode) {
   else toast(t("Cancelled"));
 }
 
+/* ---------- updates ---------- */
+// release notes: plain text with "- " bullets and **bold** (the format of CHANGELOG-release.md)
+function notesHtml(md) {
+  const inl = (x) => esc(x).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>");
+  let html = "", list = false;
+  for (const line of String(md || "").split("\n")) {
+    const li = line.match(/^\s*- (.*)/);
+    if (li && !list) { html += "<ul>"; list = true; }
+    if (!li && list) { html += "</ul>"; list = false; }
+    if (li) html += `<li>${inl(li[1])}</li>`;
+    else if (line.trim()) html += `<p>${inl(line)}</p>`;
+  }
+  return html + (list ? "</ul>" : "");
+}
+let updSeen = "", updInfo = null;
+function updChip() {
+  const c = $("#updChip");
+  c.hidden = !updInfo;
+  if (updInfo) c.textContent = t("Update {0}", updInfo.latest);
+}
+async function updatePrompt(info) {
+  updInfo = info; updSeen = info.latest; updChip();
+  await modal(`<h2>${t("Tenaxfer {0} is available", esc(info.latest))}</h2>
+    <p class="muted">${t("You have {0}. The update is downloaded and verified, then Tenaxfer restarts – transfers continue where they stopped and all settings stay.", esc(info.current))}</p>
+    <div class="notes">${notesHtml(info.notes)}</div>
+    <div class="updprog" hidden><div class="bar"><div></div></div><span class="muted"></span></div>
+    <p class="err" id="updErr" hidden></p>
+    <div class="foot"><button class="ghost" data-x="0">${t("Later")}</button><button id="updGo" autofocus>${t("Update and restart")}</button></div>`,
+    (m, close) => {
+      $('[data-x="0"]', m).onclick = () => close(null);
+      $("#updGo", m).onclick = async () => {
+        const go = $("#updGo", m), later = $('[data-x="0"]', m), pr = $(".updprog", m), err = $("#updErr", m);
+        go.disabled = later.disabled = true; m.dataset.sticky = "1"; err.hidden = true; pr.hidden = false;
+        $("span", pr).textContent = t("Downloading…");
+        try {
+          await A().ApplyUpdate();
+          $("span", pr).textContent = t("Restarting…");
+        } catch (e) {
+          err.textContent = String(e?.message ?? e); err.hidden = false; pr.hidden = true;
+          go.disabled = later.disabled = false; delete m.dataset.sticky;
+        }
+      };
+    }, true);
+}
+async function autoUpdateCheck() {
+  if (!st.settings || st.settings.noUpdateCheck) return;
+  let info;
+  try { info = await A().CheckUpdate(); } catch { return; } // offline etc. – try again tomorrow
+  if (!info?.available) return;
+  if (info.latest === updSeen || modalOpen()) { updInfo = info; updChip(); return; } // "Later" → only the chip in the top bar
+  updatePrompt(info);
+}
+
 /* ---------- top bar: data, schedule, fallback network ---------- */
 async function refreshStatus() {
   try {
@@ -1496,10 +1549,14 @@ async function openSettings(tab = "transfer") {
       <div class="row"><label>${t("On start")}</label><label class="chk"><input type="checkbox" id="s-auto" ${s.autoResume ? "checked" : ""}> ${t("resume unfinished transfers automatically")}</label></div>
       <div class="row"><label>${t("Hibernation")}</label><span class="muted">${caps.hibernate ? t("available") : esc(caps.why || t("unavailable"))}</span></div>
       <div class="section">${t("Server passwords")}</div>
-      <p class="muted">${t("Passwords are stored encrypted in the <code>Tenaxfer-data</code> folder next to the program – like FileZilla or Cyberduck, not in Windows.")}
+      <p class="muted">${t("Passwords are stored encrypted in Tenaxfer's data folder – like FileZilla or Cyberduck, not in Windows.")}
         ${sec.master ? t("They are protected by a <b>master password</b>; nobody can read them without it.") : t("Without a master password the encryption only protects against a glance into the file – anyone with the whole folder and the program can read the passwords. With a master password they cannot.")}</p>
       <div class="inline"><button class="ghost" id="s-master">${sec.master ? t("Change master password…") : t("Set master password…")}</button>
         ${sec.master ? `<button class="ghost" id="s-nomaster">${t("Remove master password…")}</button>` : ""}</div>
+      <div class="section">${t("About and updates")}</div>
+      <p class="muted">Tenaxfer ${esc(ver)} · ${t("free software under the GNU GPL v3")} · <a href="#" id="s-gh">github.com/trelowney/tenaxfer</a></p>
+      <div class="row"><label>${t("Updates")}</label><label class="chk"><input type="checkbox" id="s-upd" ${s.noUpdateCheck ? "" : "checked"}> ${t("check for a new version automatically (once a day) and offer it")}</label></div>
+      <div class="inline"><button class="ghost" id="s-updnow">${t("Check now")}</button><span class="muted" id="s-updst"></span></div>
       <div class="section">${t("Diagnostics")}</div>
       <div class="inline"><button class="ghost" id="s-log">${t("Open log")}</button><button class="ghost" id="s-dir">${t("Open data folder")}</button></div>
       <p class="muted" style="margin-top:6px">${t("The log is at most 1 MB; the oldest entries are overwritten.")}</p>
@@ -1518,6 +1575,17 @@ async function openSettings(tab = "transfer") {
         rb.dataset.arm = "1"; rb.textContent = t("Really reset? Click again");
       };
       $("#s-log", m).onclick = () => A().OpenLog();
+      $("#s-gh", m).onclick = (e) => { e.preventDefault(); window.runtime.BrowserOpenURL("https://github.com/trelowney/tenaxfer"); };
+      $("#s-updnow", m).onclick = async () => {
+        const stl = $("#s-updst", m), b = $("#s-updnow", m);
+        b.disabled = true; stl.textContent = t("Checking…");
+        try {
+          const info = await A().CheckUpdate();
+          if (info.available) { close(null); updatePrompt(info); return; }
+          stl.textContent = t("You have the newest version ({0}).", info.current);
+        } catch (e) { stl.textContent = String(e?.message ?? e); }
+        b.disabled = false;
+      };
       $("#s-dir", m).onclick = () => A().OpenDataDir();
       $("#s-master", m).onclick = () => { close(null); masterDialog(sec.master); };
       const nm = $("#s-nomaster", m);
@@ -1536,7 +1604,7 @@ async function openSettings(tab = "transfer") {
           connectTimeoutSec: +$("#s-conn", m).value, maxRetries: +$("#s-retries", m).value, retryMaxDelaySec: +$("#s-delay", m).value,
           dataLimitMB: dl > 0 ? Math.round(dl * 1024) : 0, dataLimitPeriod: $("#s-dper", m).value, dataLimitIface: $("#s-dif", m).value,
           dataLimitAction: $("#s-dact", m).value, scheduleOn: $("#s-son", m).checked, schedule: readSched(sb),
-          lang: $("#s-lang", m).value, theme: $("#s-theme", m).value, closeToTray: $("#s-tray", m).checked, notify: $("#s-notify", m).checked, autoResume: $("#s-auto", m).checked,
+          lang: $("#s-lang", m).value, theme: $("#s-theme", m).value, noUpdateCheck: !$("#s-upd", m).checked, closeToTray: $("#s-tray", m).checked, notify: $("#s-notify", m).checked, autoResume: $("#s-auto", m).checked,
         });
       };
     }, true);
@@ -1642,6 +1710,15 @@ async function boot() {
   window.runtime.EventsOn("edits", (l) => { st.edits = l || []; renderQueue(); });
   window.runtime.EventsOn("drop", onOsDrop);
   window.runtime.EventsOn("afterdone", afterDoneCountdown);
+  window.runtime.EventsOn("update", (p) => {
+    const pr = $("#modal .updprog");
+    if (!pr) return;
+    $(".bar > div", pr).style.transform = `scaleX(${p.total ? p.done / p.total : 0})`;
+    $("span", pr).textContent = t("Downloading… {0} of {1}", bytes(p.done), bytes(p.total));
+  });
+  $("#updChip").onclick = () => updInfo && updatePrompt(updInfo);
+  setTimeout(autoUpdateCheck, 8000);
+  setInterval(autoUpdateCheck, 24 * 3600 * 1000);
   window.runtime.EventsOn("event", (ev) => { toast(ev.msg, ev.kind === "datalimit"); refreshStatus(); });
   setInterval(() => { if (!document.hidden) refreshStatus(); }, 4000);
   setInterval(sampleSpeed, 1000);

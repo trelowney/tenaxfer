@@ -2,6 +2,7 @@ package main
 
 import (
 	"embed"
+	"os"
 	"path/filepath"
 
 	"github.com/wailsapp/wails/v2"
@@ -16,6 +17,7 @@ var assets embed.FS
 var version = "dev"
 
 func main() {
+	afterUpdate(os.Args) // started by the previous version after an update: wait until it has quit
 	app := &App{dataDir: dataDir()}
 	err := wails.Run(&options.App{
 		Title:     "Tenaxfer",

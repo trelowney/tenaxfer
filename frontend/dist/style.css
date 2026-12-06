@@ -281,3 +281,13 @@ button.mini.x { font-size: 11px; }
 .qsearch { width: 150px; padding: 3px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
 #speedGraph { width: 200px; height: 28px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
 @media (max-width: 1250px) { #speedGraph { width: 120px; } }
+
+/* update prompt */
+.chip.upd { background: var(--accent); color: #fff; border-color: transparent; }
+.modal .notes { max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); padding: 4px 12px; margin: 8px 0; font-size: 12.5px; }
+.modal .notes ul { margin: 6px 0; padding-left: 18px; }
+.modal .notes li { margin: 3px 0; }
+.modal .notes p { margin: 6px 0; }
+.modal .updprog { display: grid; gap: 6px; margin: 8px 0; }
+.modal .updprog .bar { height: 6px; }
+.modal .err { color: var(--err); margin: 6px 0; }

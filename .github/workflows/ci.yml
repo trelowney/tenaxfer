@@ -72,13 +72,28 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Build
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Build (+ installer, + two test versions for the update test)
         shell: pwsh
         run: |
           $v = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0,7))" }
           go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
-          wails build -s -clean -trimpath -platform windows/amd64 -ldflags "-X main.version=$v"
-          Get-Item build/bin/Tenaxfer.exe | Format-List Name,Length
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup is missing" }
+          $t = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/updtest"
+          function Build($ver) {
+            wails build -s -clean -trimpath -platform windows/amd64 -ldflags "-X main.version=$ver"
+            if ($LASTEXITCODE -ne 0) { throw "wails build failed" }
+            & $iscc /Q "/DMyVersion=$($ver.TrimStart('v'))" build/installer/tenaxfer.iss
+            if ($LASTEXITCODE -ne 0) { throw "installer build failed" }
+          }
+          Build 'v0.0.1'; Copy-Item build/bin/Tenaxfer.exe "$t/old.exe"; Copy-Item build/bin/Tenaxfer-Setup.exe "$t/old-setup.exe"
+          Build 'v0.0.2'; Copy-Item build/bin/Tenaxfer.exe "$t/new.exe"
+          Build $v
+          Get-Item build/bin/Tenaxfer.exe, build/bin/Tenaxfer-Setup.exe | Format-Table Name,Length
       - name: Smoke test (start, window, screenshot)
         shell: pwsh
         run: |
@@ -185,16 +200,30 @@ jobs:
           if (-not (Test-Path "$dir/Tenaxfer-data/webview")) { throw "UI state (WebView2) lost in the update" }
           if (-not (Select-String -Path "$dir/Tenaxfer-data/tenaxfer.log" -Pattern "=== Tenaxfer" -Quiet)) { throw "Tenaxfer did not log into the taken-over folder" }
           "update from Spojka: data taken over"
+      - name: In-app update end to end (installer + portable, clicked in the real window)
+        shell: pwsh
+        run: |
+          $t = "$env:RUNNER_TEMP/updtest"
+          ./scripts/ci/update-e2e.ps1 -OldSetup "$t/old-setup.exe" -OldExe "$t/old.exe" -NewExe "$t/new.exe" -OldVersion v0.0.1 -NewVersion v0.0.2
       - name: Release
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           # draft only – the publish job makes it public once ALL test jobs passed; no artifacts – exe only in the release; a tag with a dash (v0.2.0-rc1) = test pre-release including the window screenshot
-          if ("$env:GITHUB_REF_NAME".Contains("-")) {
-            gh release create "$env:GITHUB_REF_NAME" build/bin/Tenaxfer.exe smoke.png --draft --prerelease --title "Tenaxfer $env:GITHUB_REF_NAME (test)" --notes "Test build."
+          # latest.json = what the in-app updater reads (version, notes of this release, exe checksum)
+          $tag = $env:GITHUB_REF_NAME
+          $exe = Get-Item build/bin/Tenaxfer.exe
+          $notes = ((Get-Content CHANGELOG-release.md -Raw) -split "\r?\n\r?\n(?=\*\*)")[1].Trim()
+          @{ version = $tag; notes = $notes; exe = @{ url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/Tenaxfer.exe"
+             sha256 = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower(); size = $exe.Length } } |
+            ConvertTo-Json -Depth 4 | Set-Content build/bin/latest.json -Encoding utf8NoBOM
+          Get-Content build/bin/latest.json
+          $files = 'build/bin/Tenaxfer.exe', 'build/bin/Tenaxfer-Setup.exe', 'build/bin/latest.json'
+          if ($tag.Contains("-")) {
+            gh release create $tag @files smoke.png --draft --prerelease --title "Tenaxfer $tag (test)" --notes "Test build."
           } else {
-            gh release create "$env:GITHUB_REF_NAME" build/bin/Tenaxfer.exe --draft --title "Tenaxfer $env:GITHUB_REF_NAME" --notes-file CHANGELOG-release.md
+            gh release create $tag @files --draft --title "Tenaxfer $tag" --notes-file CHANGELOG-release.md
           }
 
   publish:
@@ -206,9 +235,37 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release edit "$GITHUB_REF_NAME" --draft=false -R "$GITHUB_REPOSITORY"
 
+  # the real thing: the PREVIOUS release, installed by its installer (and as a portable exe), updates itself
+  # from GitHub to the release just published. If it does not, the release is taken back to a draft.
+  live-update:
+    needs: publish
+    if: github.ref_type == 'tag' && !contains(github.ref_name, '-')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Previous release → this one, through the real window and GitHub
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $prev = gh release list -R $env:GITHUB_REPOSITORY --exclude-drafts --exclude-pre-releases --json tagName -q '.[].tagName' | Where-Object { $_ -ne $tag } | Select-Object -First 1
+          $d = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/prev"
+          gh release download $prev -R $env:GITHUB_REPOSITORY -p Tenaxfer-Setup.exe -p Tenaxfer.exe -D $d
+          if (-not (Test-Path "$d/Tenaxfer-Setup.exe")) { "$prev has no in-app updater yet – nothing to test"; exit 0 }
+          ./scripts/ci/update-e2e.ps1 -Live -OldSetup "$d/Tenaxfer-Setup.exe" -OldExe "$d/Tenaxfer.exe" -OldVersion $prev -NewVersion $tag
+      - name: Failed → take the release back
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=true -R "$GITHUB_REPOSITORY" && echo "release $GITHUB_REF_NAME taken back to a draft – the update from the previous version failed"
+
   # safety net: no artifacts or caches may remain in the repo
   cleanup:
-    needs: [test-linux, windows-tests, windows, publish]
+    needs: [test-linux, windows-tests, windows, publish, live-update]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -219,7 +276,7 @@ jobs:
         run: |
           for id in $(gh api "repos/$R/actions/artifacts?per_page=100" -q '.artifacts[].id'); do gh api -X DELETE "repos/$R/actions/artifacts/$id"; done
           for id in $(gh api "repos/$R/actions/caches?per_page=100" -q '.actions_caches[].id'); do gh api -X DELETE "repos/$R/actions/caches/$id"; done
-          echo "artefakty: $(gh api "repos/$R/actions/artifacts" -q .total_count), cache: $(gh api "repos/$R/actions/caches" -q .total_count)"
+          echo "artifacts: $(gh api "repos/$R/actions/artifacts" -q .total_count), cache: $(gh api "repos/$R/actions/caches" -q .total_count)"
       - name: Failed tag run → delete the unpublished draft
         if: github.ref_type == 'tag' && needs.publish.result != 'success'
         env:

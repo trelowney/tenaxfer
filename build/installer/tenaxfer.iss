@@ -1,0 +1,61 @@
+; Tenaxfer installer (Inno Setup 6). Built by CI: iscc /DMyVersion=0.6.0 build/installer/tenaxfer.iss
+; Per-user install without admin rights, so the app can update itself (it replaces its own exe).
+#ifndef MyVersion
+  #define MyVersion "0.0.0"
+#endif
+
+[Setup]
+; never change the AppId – the app updates "Apps & features" through it (update_windows.go)
+AppId={{6E0B7A52-3C1D-4F8E-9A27-5D4C8B1E2F63}
+AppName=Tenaxfer
+AppVersion={#MyVersion}
+AppPublisher=trelowney
+AppPublisherURL=https://github.com/trelowney/tenaxfer
+AppSupportURL=https://github.com/trelowney/tenaxfer/issues
+AppUpdatesURL=https://github.com/trelowney/tenaxfer/releases
+VersionInfoVersion={#MyVersion}
+PrivilegesRequired=lowest
+DefaultDirName={localappdata}\Programs\Tenaxfer
+DisableDirPage=yes
+DisableProgramGroupPage=yes
+DisableReadyPage=yes
+UninstallDisplayName=Tenaxfer
+UninstallDisplayIcon={app}\Tenaxfer.exe
+SetupIconFile=..\windows\icon.ico
+OutputDir=..\bin
+OutputBaseFilename=Tenaxfer-Setup
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+CloseApplications=yes
+RestartApplications=no
+
+[Languages]
+Name: "en"; MessagesFile: "compiler:Default.isl"
+Name: "cs"; MessagesFile: "compiler:Languages\Czech.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[Files]
+Source: "..\bin\Tenaxfer.exe"; DestDir: "{app}"; Flags: ignoreversion
+
+[INI]
+; marks the installed copy: data go to %APPDATA%\Tenaxfer instead of next to the exe
+Filename: "{app}\tenaxfer-installed.ini"; Section: "Tenaxfer"; Key: "installed"; String: "1"
+
+[Icons]
+Name: "{userprograms}\Tenaxfer"; Filename: "{app}\Tenaxfer.exe"
+Name: "{userdesktop}\Tenaxfer"; Filename: "{app}\Tenaxfer.exe"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\Tenaxfer.exe"; Description: "{cm:LaunchProgram,Tenaxfer}"; Flags: nowait postinstall skipifsilent
+
+[UninstallDelete]
+; leftovers of self-updates; the user's data in %APPDATA%\Tenaxfer stay
+Type: files; Name: "{app}\Tenaxfer.exe.old"
+Type: files; Name: "{app}\Tenaxfer.exe.new"
+Type: files; Name: "{app}\tenaxfer-installed.ini"
+Type: dirifempty; Name: "{app}"

@@ -1,4 +1,11 @@
-Portable – just run `Tenaxfer.exe`; data is stored in the `Tenaxfer-data` folder next to it. To update: quit the app (tray → Quit, or close the window) and put the new `Tenaxfer.exe` in place of the old one – the queue, servers and settings stay.
+**Tenaxfer-Setup.exe** installs Tenaxfer for your Windows user (no admin rights needed) and keeps it up to date by itself. **Tenaxfer.exe** is the portable version: run it from any folder; its data is stored in the `Tenaxfer-data` folder next to it. Both update themselves from now on.
+
+**New in v0.6.0 – installer and automatic updates**
+- **Updates itself:** Tenaxfer checks for a new version shortly after it starts and then once a day. When there is one, it shows what is new and offers **Update and restart** – it downloads the update, verifies its checksum, replaces itself and restarts. Transfers continue where they stopped; servers, passwords and settings stay as they are. Works the same for the installed and the portable version.
+- **Installer** (`Tenaxfer-Setup.exe`): installs for the current Windows user without admin rights, adds a Start menu shortcut (desktop icon optional) and an entry in Apps & features for uninstalling. The installed version keeps its data in `%APPDATA%\Tenaxfer`; uninstalling leaves the data there.
+- Settings → App and passwords → **About and updates**: the version, “Check now”, and the automatic check can be switched off.
+- In English, numbers and dates follow your Windows regional format; sorting follows the chosen language.
+- Fixed: the queue showed “z” instead of “of” and “za” instead of “in” in the English UI.
 
 **New in v0.5.0 – a new name (Tenaxfer), English UI and light theme**
 - The app has a new name: **Tenaxfer** (it was Spojka).
