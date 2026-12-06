@@ -128,7 +128,22 @@ td.c-date { color: var(--muted); font-size: 12px; }
 
 /* --- přenosy --- */
 #transfers { height: 34vh; min-height: 140px; display: flex; flex-direction: column; background: var(--bg); }
-.tr-head { display: flex; align-items: center; gap: 6px; padding: 2px 6px; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+/* lišta fronty je VŽDY na jednom řádku a nic se neusekává: když se nevejde, fitHead (app.js)
+   po stupních l1…l8 celé části vynechá / zkrátí. MinWidth okna je nastavená tak, aby stačil l8. */
+.tr-head { display: flex; align-items: center; gap: 6px; padding: 2px 6px; flex-wrap: nowrap; overflow: hidden; border-bottom: 1px solid var(--line); }
+.tr-head > * { flex-shrink: 0; white-space: nowrap; }
+.tr-head > .grow { flex: 1 1 0; min-width: 0; }
+.tr-head.l1 .s-avg { display: none; }
+.tr-head.l2 .s-wait, .tr-head.l2 .s-now { display: none; }
+.tr-head.l3 #qSearch { width: 100px; }
+.tr-head.l3 #speedGraph { width: 110px; }
+.tr-head.l4 .lbl { font-size: 0; }
+.tr-head.l4 .lbl::after { content: attr(data-s); font-size: 12px; }
+.tr-head.l5 .xl { display: none; }
+.tr-head.l6 #speedGraph { display: none; }
+.tr-head.l7 #trSummary { display: none; }
+.tr-head.l8 #qSearch { width: 70px; }
+.tr-head.l8 .tr-ctl { gap: 5px; }
 .tabs { display: flex; gap: 2px; }
 .tab { background: transparent; color: var(--muted); border: 1px solid transparent; padding: 0 8px; }
 .tab:hover:not(.active) { background: var(--panel); filter: none; }
@@ -239,7 +254,6 @@ button.mini.x { font-size: 11px; }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 5px; border: 2px solid transparent; background-clip: padding-box; }
 
-@media (max-width: 1250px) { #trSummary { display: none; } .tr-ctl { gap: 6px; } }
 
 /* úzký panel: méně častá tlačítka jen v kontextovém menu (pravé tlačítko) */
 @container (max-width: 620px) { .pane-actions [data-act=sync] { display: none; } }
@@ -256,4 +270,3 @@ button.mini.x { font-size: 11px; }
 .pane-head .fav.on { color: var(--warn); }
 .qsearch { width: 150px; padding: 3px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
 #speedGraph { width: 200px; height: 28px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
-@media (max-width: 1250px) { #speedGraph { width: 120px; } }

@@ -1003,6 +1003,43 @@ function avgTotal() {
   const p = speedPts.filter((x) => x.act);
   return p.length ? p.reduce((a, x) => a + x.v, 0) / p.length : 0;
 }
+// Lišta fronty: VŽDY jeden řádek a nic useknutého. Když se nevejde, po stupních l1…l8
+// celé části vynechá / zkrátí (méně důležité dřív) – viz style.css.
+const HEAD_LV = 8;
+function fitHead() {
+  const h = $(".tr-head");
+  for (let i = 0; i <= HEAD_LV; i++) {
+    for (let k = 1; k <= HEAD_LV; k++) h.classList.toggle("l" + k, k <= i);
+    if (h.scrollWidth <= h.clientWidth + 1) return;
+  }
+}
+window.addEventListener("resize", fitHead);
+
+// Nejmenší šířka okna, při které se lišta fronty i v nejzhuštěnějším stupni vejde na jeden
+// řádek – měří se ve skutečném WebView2 (písmo, DPI) a nastaví oknu jako minimum.
+function headMinWidth() {
+  const h = $(".tr-head");
+  for (let k = 1; k <= HEAD_LV; k++) h.classList.add("l" + k);
+  const cs = getComputedStyle(h);
+  const gap = parseFloat(cs.columnGap) || 6;
+  const kids = [...h.children].filter((c) => getComputedStyle(c).display !== "none");
+  let w = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight) + gap * (kids.length - 1);
+  for (const c of kids) if (!c.classList.contains("grow")) w += c.getBoundingClientRect().width;
+  const extra = innerWidth - h.clientWidth; // okraje kolem lišty
+  fitHead();
+  return Math.ceil(w + extra) + 24; // rezerva na delší počty v záložkách
+}
+async function ensureMinWidth() {
+  try {
+    await document.fonts.ready;
+    const need = headMinWidth();
+    const s = await window.runtime.WindowGetSize();
+    const frame = Math.max(0, s.w - innerWidth);
+    window.runtime.WindowSetMinSize(need + frame, 520);
+    if (innerWidth < need && !(await window.runtime.WindowIsMaximised())) window.runtime.WindowSetSize(need + frame, s.h);
+  } catch (e) { console.warn("min šířka", e); }
+}
+
 function summary() {
   let speed = 0, act = 0, left = 0, waiting = 0;
   for (const it of st.queue) {
@@ -1012,10 +1049,14 @@ function summary() {
   }
   const avg = avgTotal();
   const el = $("#trSummary");
-  if (!act && !waiting) { el.textContent = ""; return; }
-  el.textContent = `běží ${act}${waiting ? `, čeká ${waiting}` : ""} · teď ${bytes(speed)}/s` +
-    (avg > 0 ? ` · průměr ${bytes(avg)}/s · zbývá celkem ${dur(left / avg)}` : "");
-  el.title = `Zbývá přenést ${bytes(left)} (fronta bez zastavených)\nZbývající čas je podle průměrné rychlosti za posledních 5 minut, včetně výpadků.`;
+  if (!act && !waiting) { el.textContent = ""; fitHead(); return; }
+  const left$ = avg > 0 ? dur(left / avg) : "";
+  el.innerHTML = `<span class="s-run">běží ${act}</span>` +
+    (waiting ? `<span class="s-wait">, čeká ${waiting}</span>` : "") +
+    `<span class="s-now"> · teď ${bytes(speed)}/s</span>` +
+    (avg > 0 ? `<span class="s-avg"> · průměr ${bytes(avg)}/s</span><span class="s-left"> · zbývá ${left$}</span>` : "");
+  el.title = el.textContent + `\nZbývá přenést ${bytes(left)} (fronta bez zastavených)\nZbývající čas je podle průměrné rychlosti za posledních 5 minut, včetně výpadků.`;
+  fitHead();
 }
 
 const toggleGroup = (row) => { st.expanded.has(row.gid) ? st.expanded.delete(row.gid) : st.expanded.add(row.gid); renderQueue(); };
@@ -1532,6 +1573,7 @@ async function boot() {
   st.edits = (await A().Edits()) || [];
   renderQueue();
   refreshStatus();
+  ensureMinWidth();
   await unlockIfNeeded();
   if (st.cur) connect();
 }
