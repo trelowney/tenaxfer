@@ -14,3 +14,10 @@ A file transfer client for Windows 11 built around one thing: **a transfer never
 Portable: `Tenaxfer.exe` + the `Tenaxfer-data` folder next to it. (Up to v0.4.1 the app was called Spojka; its data is taken over automatically.)
 
 Development: `go test ./internal/...` (resume tests against in-process servers over a deliberately broken network), builds in CI (`wails build`).
+
+## License
+
+Tenaxfer is free software: you can redistribute it and/or modify it under the terms of the [GNU General Public License v3.0](LICENSE) (or, at your option, any later version).
+It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; see the license for details.
+
+`internal/ftpc` is a modified fork of [jlaffaye/ftp](https://github.com/jlaffaye/ftp) under the ISC license (see `internal/ftpc/LICENSE`).

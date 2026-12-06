@@ -6,11 +6,14 @@
   "frontend:build": "",
   "frontend:dir": "frontend",
   "wailsjsdir": "",
-  "author": { "name": "trelowney" },
+  "author": {
+    "name": "trelowney"
+  },
   "info": {
     "companyName": "Tenaxfer",
     "productName": "Tenaxfer",
     "productVersion": "0.1.0",
-    "comments": "File transfer client that resumes interrupted transfers"
+    "comments": "File transfer client that resumes interrupted transfers",
+    "copyright": "Copyright © 2026 trelowney. Licensed under GPL-3.0-or-later."
   }
 }
