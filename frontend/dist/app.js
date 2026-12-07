@@ -588,6 +588,7 @@ class Pane {
       one && { label: t("Rename…"), key: "F2", run: () => this.rename(one) },
       { label: t("Show in Explorer"), run: () => A().ShowInFolder(sel[0].path) },
       { label: sel.length > 1 ? t("Copy paths") : t("Copy path"), key: "Ctrl+C", run: copy },
+      one && { label: t("Info"), run: () => info(one, this) },
       "-",
       { label: t("Delete (to Recycle Bin)…"), key: "Delete", danger: true, run: () => this.del(sel) },
     ] : [
