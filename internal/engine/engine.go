@@ -305,6 +305,9 @@ func (e *Engine) server(id string) (Server, bool) {
 func normServer(s Server) (Server, error) {
 	s.Host = strings.TrimSpace(s.Host)
 	s.User = strings.TrimSpace(s.User)
+	if s.Proto == "mega" && s.Host == "" {
+		s.Host = "mega.nz" // one service – the address is only a label
+	}
 	if s.Host == "" || (s.User == "" && !s.IsNews()) { // some news servers need no login
 		return s, Err("fill in the server and user")
 	}

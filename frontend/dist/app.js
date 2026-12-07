@@ -850,7 +850,7 @@ async function loadServers() {
     st.cur = st.servers.some((s) => s.id === last) ? last : st.servers[0].id;
   }
   $("#srvSel").innerHTML = st.servers.length
-    ? st.servers.map((s) => `<option value="${esc(s.id)}" ${s.id === st.cur ? "selected" : ""}>${esc(s.name)} (${s.proto ? esc(s.proto) + "://" : ""}${s.user ? esc(s.user) + "@" : ""}${esc(s.host)})</option>`).join("")
+    ? st.servers.map((s) => `<option value="${esc(s.id)}" ${s.id === st.cur ? "selected" : ""}>${esc(s.name)} (${esc(srvLabel(s).replace(/^sftp:\/\//, ""))})</option>`).join("")
     : `<option value="">${t("— no server —")}</option>`;
   $("#openNzb").hidden = !st.servers.some(isNews);
   updateConn();
@@ -929,9 +929,9 @@ const ifaceVal = (sel) => [sel.value, sel.selectedOptions[0]?.dataset.desc || ""
 
 // server types: SFTP is the default and primary one
 const PROTOS = () => [["sftp", "SFTP (SSH)"], ["ftps", t("FTPS – FTP with encryption (AUTH TLS)")], ["ftpsi", t("FTPS implicit (port 990)")], ["ftp", t("FTP without encryption")],
-  ["davs", "WebDAV (HTTPS) – Nextcloud, NAS…"], ["dav", t("WebDAV without encryption (HTTP)")], ["s3", "S3 – AWS, Backblaze B2, Wasabi, R2, MinIO…"], ["azure", "Azure Blob Storage"], ["smb", t("SMB – Windows / NAS shared folder")],
+  ["davs", "WebDAV (HTTPS) – Nextcloud, NAS…"], ["dav", t("WebDAV without encryption (HTTP)")], ["s3", "S3 – AWS, Backblaze B2, Wasabi, R2, MinIO…"], ["azure", "Azure Blob Storage"], ["mega", "MEGA (mega.nz)"], ["smb", t("SMB – Windows / NAS shared folder")],
   ["nntps", t("Usenet – news server (encrypted)")], ["nntp", t("Usenet – news server without encryption")]];
-const PORT = { sftp: 22, ftp: 21, ftps: 21, ftpsi: 990, dav: 80, davs: 443, s3: 0, azure: 0, smb: 445, nntps: 563, nntp: 119 };
+const PORT = { sftp: 22, ftp: 21, ftps: 21, ftpsi: 990, dav: 80, davs: 443, s3: 0, azure: 0, mega: 0, smb: 445, nntps: 563, nntp: 119 };
 const isNews = (s) => s && (s.proto === "nntps" || s.proto === "nntp");
 
 // Settings: the news servers for .nzb in order – 1st = main, 2nd and 3rd = backups or "none".
@@ -969,6 +969,7 @@ const PROTO_HINT = {
   dav: "Warning: the password and data travel unencrypted. Files are verified by data samples. An interrupted upload starts over.",
   davs: "Files are verified by data samples (WebDAV provides no hash). An interrupted upload starts over.",
   s3: "Folders = buckets and prefixes. Verified by MD5 (ETag), large objects by data samples. An interrupted upload starts over.",
+  mega: "Sign in with the e-mail and password of your MEGA account (two-factor sign-in is not supported yet). Data is encrypted on this PC; files are verified by MEGA's own checksum. An interrupted download resumes, an interrupted upload starts over.",
   azure: "Folders = containers and prefixes. Sign in with the storage account name and an access key, or a SAS token. Verified by MD5. An interrupted upload starts over.",
   smb: "Files are verified by data samples. SMB is usually blocked on the internet – use it at home or over a VPN.",
   nntps: "Downloads the files of .nzb files (no unpacking or repair). Every article is checked by its CRC32; an interrupted download continues from the articles already on disk. What this server lacks is fetched from your other news servers.",
@@ -978,7 +979,7 @@ const PROTO_HINT = {
 // Servers: every saved server in a list (left), the selected one's settings (right) – like FileZilla's
 // Site Manager. Type is chosen for a new server; any server can be tested before saving. Changes to several
 // servers are kept until Save / Connect (Cancel drops them all).
-const srvLabel = (s) => `${s.proto ? s.proto : "sftp"}://${s.user ? s.user + "@" : ""}${s.host}`;
+const srvLabel = (s) => s.proto === "mega" ? `mega://${s.user}` : `${s.proto ? s.proto : "sftp"}://${s.user ? s.user + "@" : ""}${s.host}`;
 const blankServer = () => ({ proto: "", name: "", host: "", port: 22, user: "", auth: "password", keyPath: "", remoteDir: "", localDir: "", interface: "", ifaceDesc: "", path: "", region: "" });
 
 async function editServer(start, addNew = false) {
@@ -1148,12 +1149,15 @@ function bindServerForm(m, d, changed) {
       ? t("How many connections your Usenet provider allows (often 20–50). Fewer is gentler on a slow or mobile link.")
       : t("How many connections at once this server allows (some allow only a few). Empty = {0}.", defConns);
     $("#r-rdir", m).style.display = news ? "none" : "";
-    $("#l-user", m).textContent = p === "s3" ? "Access key" : p === "azure" ? t("Storage account") : t("User");
+    const mega = p === "mega"; // one service: no address or port to fill in
+    $("#f-host", m).closest(".row").style.display = mega ? "none" : "";
+    $("#f-port", m).closest(".row").style.display = mega ? "none" : "";
+    $("#l-user", m).textContent = p === "s3" ? "Access key" : p === "azure" ? t("Storage account") : p === "mega" ? t("E-mail") : t("User");
     $("#l-secret", m).textContent = sftp && auth.value === "key" ? t("Key passphrase") : p === "s3" ? "Secret key" : p === "azure" ? t("Access key or SAS") : t("Password");
     $("#h-proto", m).textContent = t(PROTO_HINT[p] || "");
     $("#f-host", m).placeholder = p === "s3" ? "s3.eu-central-1.amazonaws.com (http://… = " + t("no TLS") + ")" : p === "azure" ? t("empty = <account>.blob.core.windows.net") : t("example.com or IP");
     $("#f-user", m).placeholder = p === "smb" ? t("user or DOMAIN\\user") : "";
-    $("#f-rdir", m).placeholder = p === "s3" ? t("/bucket/folder") : p === "azure" ? t("/container/folder") : p === "smb" ? t("/share") : t("home folder");
+    $("#f-rdir", m).placeholder = p === "s3" ? t("/bucket/folder") : p === "azure" ? t("/container/folder") : p === "mega" ? t("empty = Cloud Drive") : p === "smb" ? t("/share") : t("home folder");
     // port: default by type (keep a custom one)
     if (!port.value || +port.value === PORT[prev]) port.value = PORT[p] || "";
     prev = p;
@@ -1177,6 +1181,7 @@ function readServerForm(m, d) {
       keyPath: $("#f-key", m).value.trim(), remoteDir: $("#f-rdir", m).value.trim(), localDir: $("#f-ldir", m).value.trim(),
       interface: ifn, ifaceDesc: ifd, conns: news ? Math.max(1, Math.min(100, +$("#f-conns", m).value || 8)) : +$("#f-conns", m).value ? Math.max(1, Math.min(100, +$("#f-conns", m).value)) : 0 };
   }
+  if (srv.proto === "mega") srv = { ...srv, host: "mega.nz", port: 0 };
   if (!srv.host && srv.proto === "azure" && srv.user) srv = { ...srv, host: srv.user + ".blob.core.windows.net" };
   const news = isNews(srv);
   const error = !srv.host || (!srv.user && !news) ? t("Fill in the server and user") : "";
@@ -1337,7 +1342,7 @@ function fillRow(el, row, now) {
   setA(b, "className", "badge " + status);
   let lbl = statusLabel[status] ?? status;
   if (!g && status === "retrying" && row.nextTry > now) lbl += " " + t("in {0} s", Math.ceil((row.nextTry - now) / 1000));
-  if (!g && status === "done") lbl = { ok: t("done · SHA-256 matches"), md5: t("done · MD5 matches"), sample: t("done · size and samples match"), skipped: t("done · not verified"), crc: t("done · every article checked (CRC32)"), par2: t("done · checked with .par2") }[row.verified] || t("done");
+  if (!g && status === "done") lbl = { ok: t("done · SHA-256 matches"), md5: t("done · MD5 matches"), mac: t("done · MEGA checksum matches"), sample: t("done · size and samples match"), skipped: t("done · not verified"), crc: t("done · every article checked (CRC32)"), par2: t("done · checked with .par2") }[row.verified] || t("done");
   if (g && status === "retrying") lbl = t("resuming ({0})", g.nRetry);
   if (!g && status === "verifying" && row.hashWait) lbl = t("waiting for verification");
   if (!g && status === "repairing" && row.note) lbl = row.note; // "checking 42 %" / "repairing 17 %"

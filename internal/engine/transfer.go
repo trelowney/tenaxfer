@@ -434,7 +434,12 @@ func (r *segRun) uploadStream(ctx context.Context, c *Conn, caps Caps) error {
 		return fatal(Errf("local file: %w", err))
 	}
 	defer lf.Close()
-	rf, err := c.FS.Create(r.it.TempRemote(), done == 0)
+	var rf WFile
+	if sc, ok := c.FS.(sizedCreator); ok && done == 0 {
+		rf, err = sc.CreateSized(r.it.TempRemote(), seg.End)
+	} else {
+		rf, err = c.FS.Create(r.it.TempRemote(), done == 0)
+	}
 	if err != nil {
 		return err
 	}

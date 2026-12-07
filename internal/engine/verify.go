@@ -213,7 +213,13 @@ func (e *Engine) verify(ctx context.Context, it *Item, srv Server) (string, erro
 	}
 	lc := make(chan res, 1)
 	go func() { h, err := hashLocal(ctx, localPath); lc <- res{h, err} }()
-	kind, remote, err := e.remoteHash(ctx, it, srv, remotePath)
+	var kind, remote string
+	var err error
+	if srv.Proto == "mega" {
+		kind, remote, err = e.megaMAC(ctx, it, srv, localPath, remotePath)
+	} else {
+		kind, remote, err = e.remoteHash(ctx, it, srv, remotePath)
+	}
 	l := <-lc
 	if err != nil {
 		return "", err
@@ -230,6 +236,8 @@ func (e *Engine) verify(ctx context.Context, it *Item, srv Server) (string, erro
 		local, label = l.h.sha, "ok"
 	case "md5":
 		local, label = l.h.md5, "md5"
+	case "mac": // MEGA: compared on our side against the MAC stored with the file
+		local, label = "the MEGA file MAC", "mac"
 	default:
 		// the server cannot hash → at least size + data samples (start, middle, end)
 		release, err := e.hashSlot(ctx, srv.ID) // samples too: one verification per server, on its own connection
@@ -251,7 +259,7 @@ func (e *Engine) verify(ctx context.Context, it *Item, srv Server) (string, erro
 		local, remote, label = "samples", "different", "sample"
 	}
 	if local == remote {
-		logf("%s: %s matches (%s…)", it.Remote, strings.ToUpper(map[string]string{"ok": "sha-256", "md5": "md5"}[label]), local[:16])
+		logf("%s: %s matches (%s…)", it.Remote, strings.ToUpper(map[string]string{"ok": "sha-256", "md5": "md5", "mac": "mega mac"}[label]), local[:min(16, len(local))])
 		return label, nil
 	}
 	logf("%s: verification MISMATCH (%s) – local %s, server %s", it.Remote, label, local, remote)
@@ -280,4 +288,32 @@ func (e *Engine) verify(ctx context.Context, it *Item, srv Server) (string, erro
 		return "", errRestart
 	}
 	return "", fatal(Errf("verification fails even after a new transfer (%s)", label))
+}
+
+// megaMAC: MEGA keeps a MAC (keyed CBC-MAC over all data) with every file; the local file's MAC is computed
+// under the same key. Returns ("mac", local-label, nil) on a match, ("mac", "different", nil) otherwise.
+func (e *Engine) megaMAC(ctx context.Context, it *Item, srv Server, local, remote string) (string, string, error) {
+	release, err := e.hashSlot(ctx, srv.ID)
+	if err != nil {
+		return "", "", err
+	}
+	defer release()
+	limit := 10*time.Minute + time.Duration(it.Size/(20<<20))*time.Second
+	var ok bool
+	err = e.withConnX(ctx, srv, limit, true, func(c *Conn) error {
+		mv, isMega := c.FS.(*megaFS)
+		if !isMega {
+			return fatal(errors.New("internal: not a MEGA connection"))
+		}
+		var err error
+		ok, err = mv.VerifyMAC(ctx, remote, local)
+		return err
+	})
+	if err != nil {
+		return "", "", err
+	}
+	if ok {
+		return "mac", "the MEGA file MAC", nil
+	}
+	return "mac", "different", nil
 }

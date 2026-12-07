@@ -46,6 +46,11 @@ type WFile interface {
 	Close() error
 }
 
+// sizedCreator: a protocol that must know the file size before the first byte (MEGA).
+type sizedCreator interface {
+	CreateSized(p string, size int64) (WFile, error)
+}
+
 type Walker interface {
 	Step() bool
 	Err() error
@@ -117,7 +122,7 @@ func protoCaps(proto string) Caps {
 		return Caps{Proto: proto, ParallelUpload: true, ResumeUpload: true, Truncate: true, Mtime: true}
 	case "nntps", "nntp":
 		return Caps{Proto: proto, News: true}
-	case "azure":
+	case "azure", "mega":
 		return Caps{Proto: proto}
 	}
 	return Caps{Proto: proto}
