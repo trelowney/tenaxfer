@@ -641,3 +641,22 @@ func TestYEncSizeCap(t *testing.T) {
 		t.Fatalf("more data than announced was accepted: %v", err)
 	}
 }
+
+// Several different files with the same name in one .nzb: each is kept, as "name (1).ext", "name (2).ext" –
+// whatever the "file already exists" setting (overwrite included).
+func TestNZBSameNames(t *testing.T) {
+	ev := newNewsEnv(t, 1)
+	a, b, c := rnd(150<<10), rnd(70<<10), rnd(5)
+	nzb := post(t, ev.in, []nzbTestFile{{"video.mkv", a}, {"video.mkv", b}, {"video.mkv", c}}, 100<<10, ev.news, nil, nil)
+	s := settings(2, 2)
+	s.Conflict = "overwrite"
+	e := ev.engine(s)
+	defer e.Close()
+	if r, err := e.EnqueueNZB("", nzb, ev.ldir, true); err != nil || r.Added != 3 {
+		t.Fatalf("enqueue: %+v %v", r, err)
+	}
+	waitDone(t, e, 30*time.Second)
+	checkFile(t, ev.out("video.mkv"), a)
+	checkFile(t, ev.out("video (1).mkv"), b)
+	checkFile(t, ev.out("video (2).mkv"), c)
+}

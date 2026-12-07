@@ -226,8 +226,9 @@ func (e *Engine) EnqueueNZB(serverID, nzbPath, localDir string, force bool) (Enq
 	for _, i := range order {
 		f := doc.Files[i]
 		fn := nzbName(f, i)
-		if seen[strings.ToLower(fn)] { // the same name twice in one .nzb
-			fn = itoa(i+1) + "-" + fn
+		if seen[strings.ToLower(fn)] {
+			// the same name for different files in one .nzb → "name (1).ext", never over each other
+			fn = filepath.Base(uniqueName(folder, fn, func(p string) bool { return seen[strings.ToLower(filepath.Base(p))] }, filepath.Join))
 		}
 		seen[strings.ToLower(fn)] = true
 		local := filepath.Join(folder, fn)
