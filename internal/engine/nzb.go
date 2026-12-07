@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -151,6 +152,17 @@ func (e *Engine) newsServers(first string) []Server {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var out []Server
+	// the order from Settings (main, backups) – servers not in it are never used
+	for _, id := range e.settings.NzbServers {
+		for _, s := range e.servers {
+			if s.ID == id && s.IsNews() && !slices.ContainsFunc(out, func(o Server) bool { return o.ID == id }) {
+				out = append(out, s)
+			}
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
 	for _, s := range e.servers {
 		if s.IsNews() && s.ID == first {
 			out = append([]Server{s}, out...)
@@ -221,6 +233,22 @@ func (e *Engine) EnqueueNZB(serverID, nzbPath, localDir string, force bool) (Enq
 		}
 		return strings.ToLower(na) < strings.ToLower(nb)
 	})
+	// the check / repair needs an index: the plain .par2, or (without one) the smallest recovery volume
+	repair := !e.Settings().NzbNoRepair
+	idx := -1
+	for _, i := range order {
+		if nzbOrder(nzbName(doc.Files[i], i)) == 0 {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		for _, i := range order {
+			if nzbOrder(nzbName(doc.Files[i], i)) == 2 && (idx < 0 || doc.Files[i].nzbBytes() < doc.Files[idx].nzbBytes()) {
+				idx = i
+			}
+		}
+	}
 	e.mu.Lock()
 	claimed := e.claimedLocked(Download)
 	seen := map[string]bool{}
@@ -270,6 +298,13 @@ func (e *Engine) EnqueueNZB(serverID, nzbPath, localDir string, force bool) (Enq
 		}
 		it := &Item{ID: newID(), ServerID: serverID, Dir: Download, Remote: remote, Local: local, Size: f.nzbBytes(),
 			Mtime: f.Date, Group: name, GroupID: gid, Status: StQueued, Created: time.Now(), Nzb: rel, NzbFile: i}
+		if repair && idx >= 0 {
+			if i == idx {
+				it.NzbIdx = true
+			} else if nzbOrder(fn) == 2 {
+				it.Status = StSpare // downloaded only if the check finds something to repair
+			}
+		}
 		claimed[strings.ToLower(local)] = it
 		e.items = append(e.items, it)
 		e.byID[it.ID] = it
@@ -339,6 +374,38 @@ type nzbRun struct {
 	lastSync time.Time
 	sized    bool
 	ioErr    error
+	final    bool  // the last news server's pass: what is not here is missing for good
+	missLive int64 // bytes missing for good so far in this pass (an estimate, for giving up early)
+	missChk  int64 // missLive at the last check
+}
+
+// lacks: article idx is not on this pass's server. On the last server it is missing for good → the estimate
+// grows, and a release that can no longer be repaired is given up right away, not after the whole file.
+func (r *nzbRun) lacks(idx int) {
+	r.mu.Lock()
+	r.notHere = append(r.notHere, idx)
+	check := false
+	if r.final {
+		r.missLive += r.segs[idx].Bytes * 100 / 102
+		if r.missLive-r.missChk >= 1<<20 || r.missChk == 0 {
+			r.missChk, check = r.missLive, true
+		}
+	}
+	miss := r.missLive
+	r.mu.Unlock()
+	if !check {
+		return
+	}
+	e := r.e
+	e.mu.Lock()
+	if miss > r.it.MissSize {
+		r.it.MissSize = miss
+	}
+	msg := e.checkHopelessLocked(r.it.GroupID)
+	e.mu.Unlock()
+	if msg != "" {
+		e.event("nzb", msg)
+	}
 }
 
 // attemptNZB: prepare the partial file, then a pass over each news server: the first one gets every missing
@@ -386,6 +453,15 @@ func (e *Engine) attemptNZB(ctx context.Context, it *Item, rs *runState, srv Ser
 		return fatal(err)
 	}
 	defer f.Close()
+	defer func() { // ended (given up, stopped, error) with nothing on disk → no empty partial file left behind
+		e.mu.Lock()
+		empty := it.ArtsDone == 0
+		e.mu.Unlock()
+		if empty {
+			f.Close()
+			os.Remove(it.TempLocal())
+		}
+	}()
 
 	segCtx, segCancel := context.WithCancel(ctx)
 	defer segCancel()
@@ -405,6 +481,7 @@ func (e *Engine) attemptNZB(ctx context.Context, it *Item, rs *runState, srv Ser
 			break
 		}
 		r.next, r.notHere = todo, nil
+		r.final, r.missLive, r.missChk = s.ID == servers[len(servers)-1].ID, 0, 0
 		err := r.pass(segCtx, s)
 		if serr := r.sync(); serr != nil && err == nil {
 			err = serr
@@ -553,9 +630,7 @@ func (r *nzbRun) once(ctx context.Context, s Server) error {
 			if errors.Is(err, errBadArticle) {
 				logf("%s: article %d damaged on %s", r.it.Remote, idx+1, s.Name)
 			}
-			r.mu.Lock()
-			r.notHere = append(r.notHere, idx)
-			r.mu.Unlock()
+			r.lacks(idx)
 			if c.Dead() {
 				return Err("connection interrupted")
 			}
@@ -600,9 +675,7 @@ func (r *nzbRun) write(idx int, p *yPart) error {
 	r.e.mu.Unlock()
 	if p.size != size || p.begin+int64(len(p.data)) > size {
 		// an article of another file (or a broken one) – never written over this file's data
-		r.mu.Lock()
-		r.notHere = append(r.notHere, idx)
-		r.mu.Unlock()
+		r.lacks(idx)
 		return nil
 	}
 	if _, err := r.f.WriteAt(p.data, p.begin); err != nil {
@@ -720,6 +793,9 @@ func (e *Engine) checkHopelessLocked(gid string) string {
 	}
 	msg := Tf("%s cannot be repaired: %s is missing on the news servers, the .par2 files can replace only %s – the rest was not downloaded", name, humanBytes(miss), humanBytes(max(recov, 0)))
 	for _, it := range e.items {
+		if it.GroupID == gid && it.NzbIdx {
+			it.Par2 = "fail" // no check / repair either
+		}
 		if it.GroupID != gid || it.Status == StDone || it.Status == StError {
 			continue
 		}

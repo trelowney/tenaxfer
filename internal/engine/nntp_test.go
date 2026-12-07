@@ -554,6 +554,7 @@ func TestNZBHopeless(t *testing.T) {
 			nzb := post(t, ev.in, files, 100<<10, ev.news, func(srv, file, part int) bool { return file == 2 && part <= tc.missing }, nil)
 			s := settings(4, 1)
 			s.NzbKeepHopeless = tc.keep
+			s.NzbNoRepair = true // fake .par2 files: this tests the size estimate alone
 			e := ev.engine(s)
 			defer e.Close()
 			var order []string

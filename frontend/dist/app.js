@@ -867,6 +867,35 @@ const PROTOS = () => [["sftp", "SFTP (SSH)"], ["ftps", t("FTPS – FTP with encr
   ["nntps", t("Usenet – news server (encrypted)")], ["nntp", t("Usenet – news server without encryption")]];
 const PORT = { sftp: 22, ftp: 21, ftps: 21, ftpsi: 990, dav: 80, davs: 443, s3: 0, smb: 445, nntps: 563, nntp: 119 };
 const isNews = (s) => s && (s.proto === "nntps" || s.proto === "nntp");
+
+// Settings: the news servers for .nzb in order – 1st = main, 2nd and 3rd = backups or "none".
+function nzbOrderRows(cur) {
+  const news = st.servers.filter(isNews);
+  if (!news.length) return "";
+  const opt = (s, v) => `<option value="${esc(s.id)}" ${v === s.id ? "selected" : ""}>${esc(s.name || s.host)}</option>`;
+  const sel = (i) => {
+    const v = cur[i] || "";
+    const first = i === 0 ? `<option value="">${t("automatic – the one chosen at the top, then all the others")}</option>` : `<option value="">${t("none")}</option>`;
+    return `<select class="nzb-ord" data-i="${i}" ${i > 0 && !cur[0] ? "disabled" : ""}>${first}${news.map((s) => opt(s, v)).join("")}</select>`;
+  };
+  return `<div class="row"><label>${t("News servers in order")}</label><div class="nzb-order">
+      <div class="inline"><span class="muted">1.</span>${sel(0)}</div>
+      <div class="inline"><span class="muted">2.</span>${sel(1)}</div>
+      <div class="inline"><span class="muted">3.</span>${sel(2)}</div></div>
+    <div class="hint">${t("What the 1st server does not have comes from the 2nd, then the 3rd. A news server not chosen here is never used for .nzb files.")}</div></div>`;
+}
+function nzbOrderValue(m) {
+  const v = $$(".nzb-ord", m).map((x) => x.value);
+  if (!v.length || !v[0]) return [];
+  return [...new Set(v.filter(Boolean))];
+}
+// 2nd / 3rd only make sense with a 1st one chosen
+document.addEventListener("change", (e) => {
+  if (!e.target.classList?.contains("nzb-ord")) return;
+  const all = $$(".nzb-ord");
+  const off = !all[0]?.value;
+  all.slice(1).forEach((x) => { x.disabled = off; if (off) x.value = ""; });
+});
 const PROTO_HINT = {
   ftp: "Warning: the password and data travel unencrypted. Files are verified by hash only if the server supports HASH, otherwise by data samples.",
   ftps: "Files are verified by hash when the server supports it (FileZilla Server, ProFTPD…), otherwise by data samples. Uploads use one stream and resume.",
@@ -979,8 +1008,8 @@ async function editServer(s) {
 /* =========================================================
    Transfers: tabs, groups (folders), selection, keys
    ========================================================= */
-const statusLabel = new Proxy({}, { get: (_, k) => ({ queued: t("waiting"), running: "", retrying: t("resuming"), verifying: t("verifying"), paused: t("stopped"), done: t("done"), error: t("error") })[k] });
-const ACTIVE = ["running", "retrying", "verifying"];
+const statusLabel = new Proxy({}, { get: (_, k) => ({ queued: t("waiting"), running: "", retrying: t("resuming"), verifying: t("verifying"), spare: t("in reserve"), repairing: t(".par2 check"), paused: t("stopped"), done: t("done"), error: t("error") })[k] });
+const ACTIVE = ["running", "retrying", "verifying", "repairing"];
 const STOPPABLE = ["running", "retrying", "verifying", "queued"];
 // Done and failed have their own tabs. The queue takes done items only for folder totals (progress, remaining) – it does not show them.
 const inTab = (it, tab) => (tab === "done" ? it.status === "done" : tab === "error" ? it.status === "error" : it.status !== "error");
@@ -1031,14 +1060,16 @@ function buildRows() {
 function groupAgg(g) {
   let outages = 0, downMs = 0;
   for (const it of g.items) { outages += it.outages || 0; downMs += it.downMs || 0; }
-  let size = 0, done = 0, speed = 0, avg = 0, nDone = 0, nErr = 0, nRetry = 0, nRun = 0, nPause = 0, nQueue = 0;
+  let size = 0, done = 0, speed = 0, avg = 0, nDone = 0, nErr = 0, nRetry = 0, nRun = 0, nPause = 0, nQueue = 0, nRep = 0;
   for (const it of g.items) {
+    if (it.status === "spare") continue; // recovery files in reserve: not part of the download (yet)
+    if (it.status === "repairing") nRep++;
     size += it.size; done += it.done; speed += it.speed || 0;
     if (ACTIVE.includes(it.status)) avg += itemAvg(it);
     if (it.status === "done") nDone++; else if (it.status === "error") nErr++; else if (it.status === "retrying") nRetry++;
     else if (ACTIVE.includes(it.status)) nRun++; else if (it.status === "paused") nPause++; else nQueue++;
   }
-  const status = nRetry ? "retrying" : nRun ? "running" : nQueue ? "queued" : nPause ? "paused" : nErr ? "error" : "done";
+  const status = nRetry ? "retrying" : nRun > nRep ? "running" : nRep ? "repairing" : nQueue ? "queued" : nPause ? "paused" : nErr ? "error" : "done";
   return { size, done, speed, avg, status, nDone, nErr, nRun, nRetry, n: g.items.length, outages, downMs };
 }
 
@@ -1128,15 +1159,16 @@ function fillRow(el, row, now) {
   setA(b, "className", "badge " + status);
   let lbl = statusLabel[status] ?? status;
   if (!g && status === "retrying" && row.nextTry > now) lbl += " " + t("in {0} s", Math.ceil((row.nextTry - now) / 1000));
-  if (!g && status === "done") lbl = { ok: t("done · SHA-256 matches"), md5: t("done · MD5 matches"), sample: t("done · size and samples match"), skipped: t("done · not verified"), crc: t("done · every article checked (CRC32)") }[row.verified] || t("done");
+  if (!g && status === "done") lbl = { ok: t("done · SHA-256 matches"), md5: t("done · MD5 matches"), sample: t("done · size and samples match"), skipped: t("done · not verified"), crc: t("done · every article checked (CRC32)"), par2: t("done · checked with .par2") }[row.verified] || t("done");
   if (g && status === "retrying") lbl = t("resuming ({0})", g.nRetry);
   if (!g && status === "verifying" && row.hashWait) lbl = t("waiting for verification");
-  setA(b, "title", !g && status === "verifying" ? (row.hashWait ? t("Another file is being verified on the server right now. Only one at a time is verified so the server is not overloaded; this one is next.") : t("Comparing the SHA-256 checksum of the file on this PC and on the server.")) : "");
+  if (!g && status === "repairing" && row.note) lbl = row.note; // "checking 42 %" / "repairing 17 %"
+  setA(b, "title", !g && status === "spare" ? t("A recovery file: downloaded only if the .par2 check finds something to repair.") : !g && status === "verifying" ? (row.hashWait ? t("Another file is being verified on the server right now. Only one at a time is verified so the server is not overloaded; this one is next.") : t("Comparing the SHA-256 checksum of the file on this PC and on the server.")) : "");
   setT(b, lbl);
   let s = t("{0} of {1}", bytes(done), bytes(size));
   if (size > 0 && status !== "done") s += " · " + t("{0}%", Math.floor(pct));
   const avg = g ? g.avg : itemAvg(row);
-  if (ACTIVE.includes(status) && status !== "verifying" && (speed > 0 || avg > 0)) {
+  if (ACTIVE.includes(status) && status !== "verifying" && status !== "repairing" && (speed > 0 || avg > 0)) {
     s += ` · ${bytes(speed)}/s`;
     if (avg > 0) s += " " + t("(avg {0}/s) · {1} left", bytes(avg), dur((size - done) / avg));
     if (!g && row.total > 1) s += " · " + t("{0}/{1} connections", row.active, row.total);
@@ -1571,8 +1603,11 @@ async function openSettings(tab = "transfer") {
         <option value="overwrite" ${s.mismatch !== "keep" && s.mismatch !== "rename" ? "selected" : ""}>${t("download again and overwrite (only once finished)")}</option>
         <option value="rename" ${s.mismatch === "rename" ? "selected" : ""}>${t("keep the original, save the new one as “name (1)”")}</option>
         <option value="keep" ${s.mismatch === "keep" ? "selected" : ""}>${t("keep the original and report it (Errors tab)")}</option></select></div>
-      <div class="row"><label>${t("Usenet (.nzb)")}</label><label class="chk"><input type="checkbox" id="s-hopeless" ${s.nzbKeepHopeless ? "" : "checked"}> ${t("give up a download that cannot be repaired")}</label>
+      <div class="row"><label>${t("Usenet (.nzb)")}</label><label class="chk"><input type="checkbox" id="s-repair" ${s.nzbNoRepair ? "" : "checked"}> ${t("check and repair with the .par2 files")}</label>
+        <div class="hint">${t("Recovery files are downloaded only when something needs repair; a repaired file keeps its name, files posted under random names get their real names back. Nothing is unpacked.")}</div></div>
+      <div class="row"><label></label><label class="chk"><input type="checkbox" id="s-hopeless" ${s.nzbKeepHopeless ? "" : "checked"}> ${t("give up a download that cannot be repaired")}</label>
         <div class="hint">${t("When more is missing on your news servers than the release's .par2 files can repair, the rest is not downloaded – it would never work.")}</div></div>
+      ${nzbOrderRows(s.nzbServers || [])}
     </div>
     <div class="mtab" data-t="net" hidden>
       <div class="row"><label>${t("Network interface")}</label><select id="s-if">${ifMain}</select>
@@ -1660,7 +1695,7 @@ async function openSettings(tab = "transfer") {
         close({
           ...s, maxFiles: +$("#s-files", m).value, parallelFolders: !$("#s-pfold", m).checked, segments: +$("#s-segs", m).value, minSegmentMB: +$("#s-minseg", m).value,
           maxConnsPerServer: +$("#s-conns", m).value, limitDownKB: mbToKB($("#s-ldown", m).value), limitUpKB: mbToKB($("#s-lup", m).value),
-          verify: $("#s-verify", m).checked, nzbKeepHopeless: !$("#s-hopeless", m).checked, conflict: $("#s-conf", m).value, mismatch: $("#s-mism", m).value,
+          verify: $("#s-verify", m).checked, nzbKeepHopeless: !$("#s-hopeless", m).checked, nzbNoRepair: !$("#s-repair", m).checked, nzbServers: nzbOrderValue(m), conflict: $("#s-conf", m).value, mismatch: $("#s-mism", m).value,
           interface: ifn, interfaceDesc: ifd, fallbackIface: fbn, fallbackIfaceDesc: fbd, fallbackAfterSec: +$("#s-fbafter", m).value,
           stallTimeoutSec: +$("#s-stall", m).value, keepaliveSec: +$("#s-ka", m).value, keepaliveWaitSec: +$("#s-kaw", m).value,
           connectTimeoutSec: +$("#s-conn", m).value, maxRetries: +$("#s-retries", m).value, retryMaxDelaySec: +$("#s-delay", m).value,
@@ -1785,7 +1820,7 @@ async function boot() {
   $("#updChip").onclick = () => updInfo && updatePrompt(updInfo);
   setTimeout(autoUpdateCheck, 8000);
   setInterval(autoUpdateCheck, 24 * 3600 * 1000);
-  window.runtime.EventsOn("event", (ev) => { toast(ev.msg, ev.kind === "datalimit"); refreshStatus(); });
+  window.runtime.EventsOn("event", (ev) => { toast(ev.msg, ev.kind === "datalimit" || ev.kind === "nzb"); refreshStatus(); });
   setInterval(() => { if (!document.hidden) refreshStatus(); }, 4000);
   setInterval(sampleSpeed, 1000);
 

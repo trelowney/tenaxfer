@@ -32,6 +32,14 @@ jobs:
           go-version-file: go.mod
           cache: false
       - run: go vet ./internal/...
+      - name: par2 for the .nzb repair tests (the same par2cmdline-turbo that is built into the Windows app)
+        if: matrix.shard == 'rest'
+        run: |
+          curl -fsSL -o /tmp/par2.zip https://github.com/animetosho/par2cmdline-turbo/releases/download/v1.5.0/par2cmdline-turbo-1.5.0-linux-amd64.zip
+          echo "5a9f64386813456693c2ea1fb7649436fe7544bbdf97fd73b3483dfcc8aca464  /tmp/par2.zip" | sha256sum -c --quiet
+          unzip -q -o /tmp/par2.zip -d "$RUNNER_TEMP/par2" && rm /tmp/par2.zip
+          echo "TENAXFER_PAR2=$RUNNER_TEMP/par2/par2" >> "$GITHUB_ENV"
+          echo "TENAXFER_REQUIRE_PAR2=1" >> "$GITHUB_ENV"
       - name: Samba for SMB tests
         if: matrix.shard == 'protocols'
         run: |
@@ -62,6 +70,8 @@ jobs:
           cache: false
       - name: Transfer tests (Windows)
         run: go test -count=1 -timeout 30m -v ./internal/...
+        env:
+          TENAXFER_REQUIRE_PAR2: 1 # the par2.exe built into the app – a missing one fails
 
   windows:
     runs-on: windows-latest

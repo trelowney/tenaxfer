@@ -54,7 +54,7 @@ Most clients notice a dead connection only when the operating system gives up �
 
 ### Servers and files
 - **SFTP** (password or OpenSSH key), **FTP / FTPS** (explicit and implicit TLS), **WebDAV** (Nextcloud, ownCloud, NAS), **S3** (AWS, Backblaze B2, Wasabi, Cloudflare R2, MinIO…) and **SMB** (Windows / NAS shared folders)
-- **Usenet**: open an `.nzb` file (button, drag & drop, or double-click in Explorer) and its files download from your news server – article by article, each checked by CRC32, resuming after every outage. Articles your server lacks come from your other news servers; a release that cannot be repaired by its `.par2` files is given up instead of downloaded for nothing. Downloading only – no unpacking or repair
+- **Usenet**: open an `.nzb` file (button, drag & drop, or double-click in Explorer) and its files download from your news server – article by article, each checked by CRC32, resuming after every outage. Articles your main server lacks come from your backup servers (order set in Settings). The release is checked and repaired with its `.par2` files (built-in par2cmdline-turbo): recovery files are downloaded only when needed, a repaired file keeps its name, obfuscated files get their real names back; a release that cannot be repaired is given up instead of downloaded for nothing. No unpacking
 - Two panels – this PC and the server – with **panel comparison** (only here / different size / same), filter, hidden files, favourite and recent folders, free space on both sides
 - Rename, delete, new folder, permissions (chmod), copy paths, properties
 - Remembers the last opened folder for each server
@@ -91,3 +91,5 @@ Tenaxfer is free software: you can redistribute it and/or modify it under the te
 It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; see the license for details.
 
 `internal/ftpc` is a modified fork of [jlaffaye/ftp](https://github.com/jlaffaye/ftp) under the ISC license (see `internal/ftpc/LICENSE`).
+
+The Windows build contains [par2cmdline-turbo](https://github.com/animetosho/par2cmdline-turbo) 1.5.0 (`par2.exe`, GPL-2.0-or-later) for the `.nzb` check and repair; its complete source code and license are in `third_party/par2cmdline-turbo`.

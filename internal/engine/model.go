@@ -22,7 +22,9 @@ const (
 	StVerifying Status = "verifying" // hash verification
 	StPaused    Status = "paused"
 	StDone      Status = "done"
-	StError     Status = "error" // permanent error (permissions, missing file, hash mismatch 2x...)
+	StError     Status = "error"     // permanent error (permissions, missing file, hash mismatch 2x...)
+	StSpare     Status = "spare"     // .nzb recovery volume kept in reserve: downloaded only when a repair needs it
+	StRepairing Status = "repairing" // .nzb: the release is being checked / repaired with its .par2 files
 )
 
 // Server = a saved server entry. The password / passphrase is NEVER here, only in the secret store.
@@ -97,6 +99,8 @@ type Item struct {
 	ArtsDone int64     `json:"artsDone,omitempty"`
 	Missing  int       `json:"missing,omitempty"`
 	MissSize int64     `json:"missSize,omitempty"` // their size (estimate from the .nzb)
+	NzbIdx   bool      `json:"nzbIdx,omitempty"`   // the release's index .par2 – the check / repair runs on it
+	Par2     string    `json:"par2,omitempty"`     // on the index: "" = check pending, "ok" / "fail" / "none" = finished
 	Created  time.Time `json:"created"`
 	Finished time.Time `json:"finished,omitempty"`
 }
@@ -172,6 +176,12 @@ type Settings struct {
 	// NzbKeepHopeless: keep downloading an .nzb even when more is missing on the news servers than its
 	// .par2 files can repair (default: give it up – it would never work)
 	NzbKeepHopeless bool `json:"nzbKeepHopeless,omitempty"`
+	// NzbNoRepair: do not check / repair .nzb downloads with their .par2 files (default: do – recovery
+	// volumes are downloaded only when needed, damaged files are repaired, obfuscated names restored)
+	NzbNoRepair bool `json:"nzbNoRepair,omitempty"`
+	// NzbServers: the news servers for .nzb downloads in order (main, then backups; at most 3). A server
+	// not listed is never used for .nzb. Empty = the server chosen at the top first, then all the others.
+	NzbServers []string `json:"nzbServers,omitempty"`
 }
 
 func DefaultSettings() Settings {
@@ -197,6 +207,9 @@ func (s *Settings) legacyDefaults(p paths) {
 
 func (s *Settings) normalize() {
 	d := DefaultSettings()
+	if len(s.NzbServers) > 3 { // 1st + two backups
+		s.NzbServers = s.NzbServers[:3]
+	}
 	if s.Lang != "en" && s.Lang != "cs" {
 		s.Lang = "en"
 	}

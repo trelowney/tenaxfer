@@ -1,0 +1,18 @@
+//go:build !windows
+
+package engine
+
+import (
+	"os"
+	"os/exec"
+)
+
+// par2Path: outside Windows (tests, development) the par2 of the system or TENAXFER_PAR2.
+func (e *Engine) par2Path() (string, error) {
+	if p := os.Getenv("TENAXFER_PAR2"); p != "" {
+		return p, nil
+	}
+	return exec.LookPath("par2")
+}
+
+func hideProc(*exec.Cmd) {}

@@ -60,6 +60,7 @@ type Engine struct {
 	noSave   bool // test: simulated crash
 
 	nzbs nzbCache
+	post map[string]bool // .nzb groups whose .par2 check / repair is running
 
 	browseMu sync.Mutex
 	browse   map[string]*Conn
@@ -126,6 +127,8 @@ func New(dir string, sec Secrets) (*Engine, error) {
 			adoptLegacyLocalPart(it) // also covers "remove from queue" restoring an adopted file
 		}
 		switch it.Status {
+		case StRepairing: // closed during a .par2 check / repair → it runs again
+			it.Status = StDone
 		case StRunning, StRetrying, StVerifying, StQueued:
 			if e.settings.AutoResume {
 				it.Status = StQueued
@@ -152,6 +155,22 @@ func New(dir string, sec Secrets) (*Engine, error) {
 	setLimit(e.limUp, e.settings.LimitUpKB)
 	e.ctx, e.cancel = context.WithCancel(context.Background())
 	go e.loop()
+	// .nzb releases downloaded but not checked / repaired yet (closed in the middle) → now
+	e.mu.Lock()
+	var posts []string
+	seen := map[string]bool{}
+	for _, it := range e.items {
+		if it.NzbIdx && !seen[it.GroupID] {
+			seen[it.GroupID] = true
+			if e.postReadyLocked(it.GroupID) {
+				posts = append(posts, it.GroupID)
+			}
+		}
+	}
+	e.mu.Unlock()
+	for _, g := range posts {
+		e.startPost(g)
+	}
 	return e, nil
 }
 
@@ -214,7 +233,19 @@ func (e *Engine) SetSettings(s Settings) (Settings, error) {
 			}
 		}
 	}
+	if s.NzbNoRepair && !old.NzbNoRepair {
+		// no check / repair any more → recovery files in reserve are downloaded like the rest
+		for _, it := range e.items {
+			if it.Status == StSpare {
+				it.Status = StQueued
+				e.dirty = true
+			}
+		}
+	}
 	e.mu.Unlock()
+	if s.NzbNoRepair != old.NzbNoRepair {
+		e.kick()
+	}
 	if old.MaxConnsPerServer != s.MaxConnsPerServer || old.Interface != s.Interface || old.InterfaceDesc != s.InterfaceDesc {
 		if old.Interface != s.Interface || old.InterfaceDesc != s.InterfaceDesc {
 			e.browseMu.Lock()
@@ -1131,8 +1162,12 @@ func (e *Engine) runItem(ctx context.Context, it *Item, rs *runState) {
 	if !removed && it.Nzb != "" && it.MissSize > 0 {
 		hopeless = e.checkHopelessLocked(it.GroupID)
 	}
+	post := !removed && it.Nzb != "" && e.postReadyLocked(it.GroupID)
 	e.saveLocked()
 	e.mu.Unlock()
+	if post {
+		e.startPost(it.GroupID)
+	}
 	if hopeless != "" {
 		e.event("nzb", hopeless)
 	}

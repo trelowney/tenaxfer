@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -114,4 +115,73 @@ func cutLast(s, sep string) (string, string, bool) {
 		}
 	}
 	return s, "", false
+}
+
+// A whole real release (TENAXFER_NNTP_REL = its .nzb) with the .par2 check / repair: everything must end
+// correct, the recovery volumes downloaded only if a repair needed them, no .par2 left behind.
+func TestNZBRealRelease(t *testing.T) {
+	addr, nzb := os.Getenv("TENAXFER_NNTP"), os.Getenv("TENAXFER_NNTP_REL")
+	if addr == "" || nzb == "" {
+		t.Skip("TENAXFER_NNTP / TENAXFER_NNTP_REL not set")
+	}
+	host, ps, _ := cutLast(addr, ":")
+	port, _ := strconv.Atoi(ps)
+	dir := os.Getenv("TENAXFER_NNTP_DIR")
+	state, dl := filepath.Join(dir, "state"), filepath.Join(dir, "dl")
+	os.RemoveAll(state)
+	os.RemoveAll(dl)
+	os.MkdirAll(dl, 0o755)
+	defer os.RemoveAll(dl)
+	defer os.RemoveAll(state)
+	StallOverride = 0
+	defer func() { StallOverride = 1500 * time.Millisecond }()
+	if Log == nil {
+		Log, _ = OpenRotLog(filepath.Join(dir, "live.log"), 4<<20)
+	}
+	conns, _ := strconv.Atoi(os.Getenv("TENAXFER_NNTP_CONNS"))
+	e, err := New(state, NewMemSecrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	pw := os.Getenv("TENAXFER_NNTP_PASS")
+	sv, err := e.SaveServer(Server{Name: "live", Proto: "nntps", Host: host, Port: port, User: os.Getenv("TENAXFER_NNTP_USER"), Conns: max(conns, 1)}, &pw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	r, err := e.EnqueueNZB(sv.ID, nzb, dl, true)
+	if err != nil {
+		t.Fatalf("enqueue: %+v %v", r, err)
+	}
+	spares := 0
+	for _, v := range e.Snapshot() {
+		if v.Status == StSpare {
+			spares++
+		}
+	}
+	t.Logf("%d files queued, %d recovery files in reserve", r.Added, spares)
+	waitSettled(t, e, 90*time.Minute)
+	var rx int64
+	for _, u := range e.Usage() {
+		rx += u.Today
+	}
+	for _, v := range e.Snapshot() {
+		t.Logf("%-55s %-6s %-5s %10d B  %s", filepath.Base(v.Local), v.Status, v.Verified, v.Size, v.Note+v.Error)
+		if v.Status != StDone {
+			t.Errorf("%s: %s", v.Remote, v.Status)
+		}
+		if v.NzbIdx && v.Par2 != "ok" {
+			t.Errorf("par2: %q", v.Par2)
+		}
+	}
+	ents, _ := os.ReadDir(filepath.Join(dl, filepath.Base(strings.TrimSuffix(nzb, ".nzb"))))
+	for _, de := range ents {
+		info, _ := de.Info()
+		t.Logf("on disk: %s %d B", de.Name(), info.Size())
+		if strings.HasSuffix(strings.ToLower(de.Name()), ".par2") {
+			t.Errorf(".par2 left behind: %s", de.Name())
+		}
+	}
+	t.Logf("%v, received %d B over the network", time.Since(start).Round(time.Second), rx)
 }
