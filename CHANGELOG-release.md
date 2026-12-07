@@ -5,7 +5,7 @@
 - **Resumes like everything else:** every article is fetched and checked (CRC32) on its own and counts as done only once it is on disk – after a dropped connection, a silent hotspot, closing the app or a crash the download continues from the articles already there. Speed limits, the data counter, the network interface choice and the schedule apply as for other servers.
 - **Main and backup servers:** Settings → Transfers → *News servers in order*: the 1st server, then the 2nd and 3rd (or *none*). What the 1st lacks (or has damaged) comes from the 2nd, then the 3rd; a news server not chosen there is never used for `.nzb`. Left on *automatic*, the server chosen at the top goes first, then all the others.
 - **Checks and repairs with the `.par2` files** (on by default, like SABnzbd): the recovery files wait *in reserve* and are downloaded only when the check finds something to repair – and then only as many as needed. A repaired file keeps its name; files posted under random names get their real names back. Afterwards the `.par2` files are deleted. Built in (par2cmdline-turbo), nothing to install.
-- **Gives up what cannot be repaired** (on by default): when more is missing than the release's recovery files can replace, the rest is not downloaded.
+- **Gives up what cannot be repaired** (on by default): as soon as more is missing than the release's recovery files can replace, the download stops – during the download, not after it.
 - No unpacking – that stays with your archive tool.
 - Fixed: closing the app at the very moment a file finished could leave it queued, and the next start downloaded it again.
 - Fixed: fast clicking on `..` – four quick clicks now go two folders up (before, the second double-click was ignored until you paused for a moment).
