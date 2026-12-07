@@ -375,3 +375,29 @@ func TestNZBAllMissingNoLeftover(t *testing.T) {
 		t.Fatal("empty partial file left behind")
 	}
 }
+
+// Files that are not part of the release (already in the folder) are never touched by the repair.
+func TestPar2LeavesOtherFilesAlone(t *testing.T) {
+	exe := testPar2(t)
+	ev := newNewsEnv(t, 1)
+	a := rnd(600 << 10)
+	files := release(t, exe, []nzbTestFile{{"a.bin", a}}, 30, 2, nil)
+	ia := indexOf(files, "a.bin")
+	// someone else's par2 set and a copy of a.bin under another name, in the same folder beforehand
+	other := release(t, exe, []nzbTestFile{{"mine.txt", rnd(100 << 10)}}, 20, 1, nil)
+	os.MkdirAll(filepath.Dir(ev.out("x")), 0o755)
+	for _, f := range other {
+		os.WriteFile(ev.out("own-"+f.name), f.data, 0o644)
+	}
+	os.WriteFile(ev.out("copy-of-a"), a, 0o644)
+	nzb := post(t, ev.in, files, 64<<10, ev.news, func(_, f, p int) bool { return f == ia && p == 3 }, nil)
+	e := ev.engine(settings(2, 2))
+	defer e.Close()
+	e.EnqueueNZB("", nzb, ev.ldir, true)
+	waitFor(t, 60*time.Second, "repaired", func() bool { return idxItem(t, e).Par2 == "ok" })
+	checkFile(t, ev.out("a.bin"), a)
+	checkFile(t, ev.out("copy-of-a"), a)
+	for _, f := range other {
+		checkFile(t, ev.out("own-"+f.name), f.data)
+	}
+}

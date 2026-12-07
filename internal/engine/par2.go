@@ -102,22 +102,25 @@ var (
 	par2Blocks   = regexp.MustCompile(`(?i)\+(\d+)\.par2$`)
 )
 
-// par2Args: the index .par2 plus every file in the release's folder – par2 finds blocks (and the real
-// names of obfuscated files) in all of them. The folder is Tenaxfer's own subfolder for this .nzb.
-func par2Args(index string) []string {
+// par2Args: the index .par2 plus the release's own files (from the queue – never anything else that happens
+// to be in the folder) and the backups ("name.1") an interrupted repair may have left of them.
+func par2Args(index string, files []string) []string {
 	args := []string{"r", "-p", "-B" + filepath.Dir(index), index}
-	ents, _ := os.ReadDir(filepath.Dir(index))
 	n := 0
-	for _, de := range ents {
-		name := de.Name()
-		if de.IsDir() || strings.HasSuffix(name, partExt) || filepath.Join(filepath.Dir(index), name) == index {
-			continue
+	for _, f := range files {
+		for _, p := range []string{f, f + ".1"} {
+			if p == index {
+				continue
+			}
+			if _, err := os.Stat(p); err != nil {
+				continue
+			}
+			n += len(p) + 3
+			if n > 24000 { // Windows command line limit
+				return args
+			}
+			args = append(args, p)
 		}
-		n += len(name) + 3
-		if n > 24000 { // Windows command line limit – the named files are found anyway, only renaming suffers
-			break
-		}
-		args = append(args, filepath.Join(filepath.Dir(index), name))
 	}
 	return args
 }
@@ -131,9 +134,9 @@ type par2Result struct {
 }
 
 // runPar2: par2 repair, with its progress in the index item's note.
-func (e *Engine) runPar2(ctx context.Context, exe, index string, progress func(string)) (par2Result, error) {
+func (e *Engine) runPar2(ctx context.Context, exe, index string, files []string, progress func(string)) (par2Result, error) {
 	res := par2Result{renamed: map[string]string{}, fixed: map[string]bool{}}
-	cmd := exec.CommandContext(ctx, exe, par2Args(index)...)
+	cmd := exec.CommandContext(ctx, exe, par2Args(index, files)...)
 	hideProc(cmd)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
@@ -230,6 +233,12 @@ func (e *Engine) postNZB(gid string) {
 	}
 	idx.Status, idx.Note = StRepairing, T("checking the files with .par2…")
 	index, name := idx.Local, idx.Group
+	var files []string
+	for _, it := range e.items {
+		if it.GroupID == gid && it.Nzb != "" {
+			files = append(files, it.Local)
+		}
+	}
 	e.dirty = true
 	e.mu.Unlock()
 	e.emit()
@@ -246,7 +255,7 @@ func (e *Engine) postNZB(gid string) {
 		return
 	}
 	logf("%s: par2 check / repair", name)
-	res, err := e.runPar2(e.ctx, exe, index, setNote)
+	res, err := e.runPar2(e.ctx, exe, index, files, setNote)
 	if err != nil {
 		if e.ctx.Err() != nil { // closing the app → runs again on the next start
 			e.mu.Lock()
