@@ -343,6 +343,9 @@ func (d *yDecoder) line(ln []byte) error {
 			d.partNo, _ = strconv.Atoi(a["part"])
 			d.state = 1
 			if !d.part {
+				if n > maxPart { // a single-part article this big is not real – never held in memory
+					return errBadArticle
+				}
 				d.begin, d.end, d.state = 1, n, 2
 			}
 		}
@@ -393,7 +396,7 @@ func (d *yDecoder) line(ln []byte) error {
 			}
 			d.data = append(d.data, c-42)
 		}
-		if int64(len(d.data)) > d.end-d.begin+1 {
+		if int64(len(d.data)) > d.end-d.begin+1 || len(d.data) > maxPart {
 			return errBadArticle // more data than the part may have
 		}
 		return nil

@@ -628,3 +628,16 @@ func TestNZBQuitOnClose(t *testing.T) {
 	e.Close()
 	waitFor(t, 5*time.Second, "QUIT", func() bool { return ev.news[0].quits.Load() > 0 })
 }
+
+// A broken / hostile server cannot make Tenaxfer hold more than maxPart of one article in memory.
+func TestYEncSizeCap(t *testing.T) {
+	d := yDecoder{}
+	if err := d.line([]byte(fmt.Sprintf("=ybegin line=128 size=%d name=x", int64(maxPart)+1))); err != errBadArticle {
+		t.Fatalf("a %d B single-part article was accepted: %v", maxPart+1, err)
+	}
+	d = yDecoder{}
+	d.line([]byte("=ybegin line=128 size=10 name=x"))
+	if err := d.line(bytes.Repeat([]byte{'a'}, 11)); err != errBadArticle {
+		t.Fatalf("more data than announced was accepted: %v", err)
+	}
+}
