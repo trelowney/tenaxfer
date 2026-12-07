@@ -65,6 +65,7 @@
     item({ id: "9", dir: "up", group: "", name: "site-backup-2026-12.zip", size: 1.38 * GB, status: "running", done: 0.61 * GB, speed: 1.2 * MB, active: 1, total: 1, outages: 2, downMs: 9000 }),
   ];
   base[8].serverId = "web"; base[8].serverName = "Web hosting";
+  base[8].remote = "/backups/site-backup-2026-12.zip"; base[8].local = "C:\\Users\\alex\\Documents\\Backups\\site-backup-2026-12.zip";
   if (newsScene) {
     // an .nzb being downloaded: index .par2 done, data parts, recovery volumes last
     const nz = (o) => ({ ...item({ ...o, group: undefined }), serverId: "news", serverName: "Usenet", group: "Holiday.Video.2026", groupId: "g-nzb",
@@ -79,7 +80,6 @@
       nz({ id: "n6", name: "Holiday.Video.2026.vol00+16.par2", size: 88 * MB, status: "queued" }),
     );
   }
-  base[8].remote = "/backups/site-backup-2026-12.zip"; base[8].local = "C:\\Users\\alex\\Documents\\Backups\\site-backup-2026-12.zip";
 
   let tick = 0;
   const snapshot = () => {
