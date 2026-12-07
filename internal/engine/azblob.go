@@ -56,7 +56,7 @@ func azEndpoint(s Server) (*url.URL, error) {
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return nil, Errf("invalid server address %q", s.Host)
 	}
-	if s.Port != 0 {
+	if s.Port != 0 && s.Port != 22 { // 22 = saved by versions before 0.8 for an empty port
 		u.Host = net.JoinHostPort(u.Hostname(), strconv.Itoa(s.Port))
 	}
 	if u.Path == "" && (net.ParseIP(u.Hostname()) != nil || u.Hostname() == "localhost") {
@@ -268,12 +268,28 @@ func (f *azFS) call(op, p, method string, u *url.URL, hdr http.Header, body []by
 	return r, b, nil
 }
 
+// azNetErr: never the request URL in the message – it carries the SAS signature.
 func azNetErr(op, p string, err error) error {
 	var uh *UnknownHostError
 	if errors.As(err, &uh) {
 		return uh
 	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = ue.Err
+	}
 	return fmt.Errorf("%s %s: %w", op, p, err)
+}
+
+// azRel: a blob name below a folder as a safe relative path (no "", ".", ".." segments).
+func azRel(name, prefix string) (string, bool) {
+	rel := strings.TrimPrefix(name, prefix)
+	for _, s := range strings.Split(rel, "/") {
+		if s == "" || s == "." || s == ".." {
+			return "", false
+		}
+	}
+	return rel, true
 }
 
 func azErr(op, p string, r *http.Response, body []byte) error {
@@ -616,7 +632,11 @@ func (f *azFS) PosixRename(from, to string) error {
 	for _, k := range keys {
 		dst := to
 		if k != fk {
-			dst = path.Join(to, strings.TrimPrefix(k, fk+"/"))
+			rel, ok := azRel(k, fk+"/")
+			if !ok {
+				return Errf("%s cannot be moved safely (a blob named %q) – rename it in the Azure portal", path.Base(from), k)
+			}
+			dst = to + "/" + rel
 		}
 		if err := f.copyBlob("/"+fc+"/"+k, dst); err != nil {
 			return err

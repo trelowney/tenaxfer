@@ -311,7 +311,7 @@ func normServer(s Server) (Server, error) {
 	if s.Port == 0 && s.IsNews() {
 		s.Port = nntpPort(s)
 	}
-	if s.Port == 0 {
+	if s.Port == 0 && (s.Proto == "" || s.Proto == "sftp") {
 		s.Port = 22
 	}
 	if s.Conns < 0 {

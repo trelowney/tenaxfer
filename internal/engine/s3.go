@@ -43,13 +43,13 @@ func dialS3(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeout
 	}
 	host = strings.TrimSuffix(strings.TrimPrefix(host, "https://"), "/")
 	endpoint := host
-	if s.Port != 0 {
+	if s.Port != 0 && s.Port != 22 { // 22 = saved by versions before 0.8 for an empty port
 		endpoint = net.JoinHostPort(host, strconv.Itoa(s.Port))
 	}
 	k := &sockets{tm: tm, tr: &traffic{}}
 	label := s.User + "@" + endpoint
 	hostport := endpoint
-	if s.Port == 0 {
+	if endpoint == host {
 		hostport = net.JoinHostPort(host, map[bool]string{true: "443", false: "80"}[secure])
 	}
 	tr := &http.Transport{

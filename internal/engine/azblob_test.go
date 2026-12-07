@@ -558,3 +558,52 @@ func TestAzureAzurite(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Versions before 0.8 saved port 22 for S3 / Azure with an empty port: it means "the default", never SSH's port.
+func TestEmptyPortNotSSH(t *testing.T) {
+	ev := newEnv(t)
+	e, err := New(ev.state, ev.sec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	pw := "x"
+	for _, p := range []string{"s3", "azure", "dav"} {
+		sv, err := e.SaveServer(Server{Proto: p, Host: "h.example", User: "u"}, &pw)
+		if err != nil || sv.Port != 0 {
+			t.Fatalf("%s: port %d %v", p, sv.Port, err)
+		}
+	}
+	if sv, _ := e.SaveServer(Server{Host: "h.example", User: "u"}, &pw); sv.Port != 22 {
+		t.Fatalf("SFTP: port %d", sv.Port)
+	}
+	if u, _ := azEndpoint(Server{Host: "acct", User: "acct", Port: 22}); u.Host != "acct.blob.core.windows.net" {
+		t.Fatalf("azure with an old saved 22: %s", u.Host)
+	}
+}
+
+func TestAzureSafeRenameAndNoSASInErrors(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		ok   bool
+	}{{"d/a/b.txt", true}, {"d/../x", false}, {"d/a//b", false}, {"d/./b", false}, {"d/..", false}} {
+		if _, ok := azRel(c.name, "d/"); ok != c.ok {
+			t.Errorf("%q: ok=%v", c.name, ok)
+		}
+	}
+	err := azNetErr("read", "/c/b", &url.Error{Op: "Get", URL: "https://a.blob.core.windows.net/c/b?sig=SECRET", Err: io.ErrUnexpectedEOF})
+	if strings.Contains(err.Error(), "SECRET") || !strings.Contains(err.Error(), "unexpected EOF") {
+		t.Fatalf("error text: %v", err)
+	}
+	ae := newAzEnv(t)
+	ae.fk.put("data", "d/../escaped", []byte("x"))
+	ae.fk.put("data", "d/ok", []byte("y"))
+	e := ae.engine(settings(1, 1))
+	defer e.Close()
+	if err := e.Rename(ae.sv.ID, "/data/d", "/data/e"); err == nil {
+		t.Fatal("a folder with a \"..\" blob renamed")
+	}
+	if ae.fk.get("data", "escaped") != nil {
+		t.Fatal("a blob written outside the target folder")
+	}
+}
