@@ -28,10 +28,6 @@ func TestDeleteCountsFiles(t *testing.T) {
 			se := newS3Env(t)
 			return se.protoEnv, se.engine(settings(4, 1))
 		}},
-		{"smb", func(t *testing.T) (*protoEnv, *Engine) {
-			pe := newSMBEnv(t) // skipped without TENAXFER_SMB (CI has Samba)
-			return pe, pe.engine(settings(4, 1))
-		}},
 		{"azure", func(t *testing.T) (*protoEnv, *Engine) {
 			ae := newAzEnv(t)
 			return ae.protoEnv, ae.engine(settings(4, 1))
@@ -40,50 +36,63 @@ func TestDeleteCountsFiles(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			pe, e := c.mk(t)
 			defer e.Close()
-			tree := filepath.Join(pe.ldir, "tree")
-			for _, f := range []string{"1.bin", "a/2.bin", "a/3.bin", "a/b/4.bin", "a/b/5.bin", "c/6.bin", "c/d/e/7.bin"} {
-				p := filepath.Join(tree, filepath.FromSlash(f))
-				os.MkdirAll(filepath.Dir(p), 0o755)
-				randFile(t, p, 3000)
-			}
-			if _, err := e.EnqueueUpload(pe.sv.ID, []string{tree}, pe.root); err != nil {
-				t.Fatal(err)
-			}
-			waitDone(t, e, 60*time.Second)
-			var mu sync.Mutex
-			var seen []int64
-			err := e.DeleteCount(pe.sv.ID, []string{pe.rp("tree")}, func(n int64) { mu.Lock(); seen = append(seen, n); mu.Unlock() })
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(seen) == 0 || seen[len(seen)-1] != 7 {
-				t.Fatalf("reported %v, want 7 at the end", seen)
-			}
-			for i := 1; i < len(seen); i++ {
-				if seen[i] < seen[i-1] {
-					t.Fatalf("count went down: %v", seen)
-				}
-			}
-			l, err := e.ListDir(pe.sv.ID, pe.root)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, x := range l {
-				if x.Name == "tree" {
-					t.Fatal("the folder is still there")
-				}
-			}
-			// a single file counts as one
-			one := filepath.Join(pe.ldir, "one.bin")
-			randFile(t, one, 10)
-			e.ClearDone()
-			e.EnqueueUpload(pe.sv.ID, []string{one}, pe.root)
-			waitDone(t, e, 30*time.Second)
-			seen = nil
-			if err := e.DeleteCount(pe.sv.ID, []string{pe.rp("one.bin")}, func(n int64) { mu.Lock(); seen = append(seen, n); mu.Unlock() }); err != nil || seen[len(seen)-1] != 1 {
-				t.Fatalf("single file: %v %v", seen, err)
-			}
+			checkDeleteCount(t, pe, e)
 		})
+	}
+}
+
+// SMB separately: CI runs it in the shard that has Samba (TestSMB*).
+func TestSMBDeleteCountsFiles(t *testing.T) {
+	pe := newSMBEnv(t)
+	e := pe.engine(settings(4, 1))
+	defer e.Close()
+	checkDeleteCount(t, pe, e)
+}
+
+func checkDeleteCount(t *testing.T, pe *protoEnv, e *Engine) {
+	t.Helper()
+	tree := filepath.Join(pe.ldir, "tree")
+	for _, f := range []string{"1.bin", "a/2.bin", "a/3.bin", "a/b/4.bin", "a/b/5.bin", "c/6.bin", "c/d/e/7.bin"} {
+		p := filepath.Join(tree, filepath.FromSlash(f))
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		randFile(t, p, 3000)
+	}
+	if _, err := e.EnqueueUpload(pe.sv.ID, []string{tree}, pe.root); err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, e, 60*time.Second)
+	var mu sync.Mutex
+	var seen []int64
+	err := e.DeleteCount(pe.sv.ID, []string{pe.rp("tree")}, func(n int64) { mu.Lock(); seen = append(seen, n); mu.Unlock() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) == 0 || seen[len(seen)-1] != 7 {
+		t.Fatalf("reported %v, want 7 at the end", seen)
+	}
+	for i := 1; i < len(seen); i++ {
+		if seen[i] < seen[i-1] {
+			t.Fatalf("count went down: %v", seen)
+		}
+	}
+	l, err := e.ListDir(pe.sv.ID, pe.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range l {
+		if x.Name == "tree" {
+			t.Fatal("the folder is still there")
+		}
+	}
+	// a single file counts as one
+	one := filepath.Join(pe.ldir, "one.bin")
+	randFile(t, one, 10)
+	e.ClearDone()
+	e.EnqueueUpload(pe.sv.ID, []string{one}, pe.root)
+	waitDone(t, e, 30*time.Second)
+	seen = nil
+	if err := e.DeleteCount(pe.sv.ID, []string{pe.rp("one.bin")}, func(n int64) { mu.Lock(); seen = append(seen, n); mu.Unlock() }); err != nil || seen[len(seen)-1] != 1 {
+		t.Fatalf("single file: %v %v", seen, err)
 	}
 }
 
