@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -215,4 +216,20 @@ func safeProcess(fn func([]byte) error, ev []byte) (err error) {
 		}
 	}()
 	return fn(ev)
+}
+
+// reqID: the "i" of this session's changes (see Mega.clientID).
+func (m *Mega) reqID() (string, error) {
+	if m.clientID != "" {
+		return m.clientID, nil
+	}
+	return randString(10)
+}
+
+// ownEvent: an event caused by this session's own request (already applied to the tree).
+func (m *Mega) ownEvent(ev []byte) bool {
+	var x struct {
+		I string `json:"i"`
+	}
+	return m.clientID != "" && json.Unmarshal(ev, &x) == nil && x.I == m.clientID
 }

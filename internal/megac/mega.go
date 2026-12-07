@@ -140,6 +140,10 @@ type Mega struct {
 	// stops the event poller (Close)
 	ctx    context.Context
 	cancel context.CancelFunc
+	// clientID: sent as "i" with every change this session makes; MEGA echoes it in the change's event, which
+	// is then skipped – the change is already in the tree, and replaying it late would undo a later change
+	// (a rename right after an upload came back under the upload's temporary name).
+	clientID string
 }
 
 // Filesystem node types
@@ -366,6 +370,9 @@ func New() *Mega {
 		client: newHttpClient(cfg.timeout),
 	}
 	m.ctx, m.cancel = context.WithCancel(context.Background())
+	if id, err := randString(10); err == nil {
+		m.clientID = id
+	}
 	m.SetLogger(log.Printf)
 	m.SetDebugger(nil)
 	return m
@@ -1657,6 +1664,9 @@ func (u *Upload) Finish() (node *Node, err error) {
 	var cres [1]UploadCompleteResp
 
 	cmsg[0].Cmd = "p"
+	if cmsg[0].I, err = u.m.reqID(); err != nil {
+		return nil, err
+	}
 	cmsg[0].T = u.parenthash
 	cmsg[0].N[0].H = string(u.completion_handle)
 	cmsg[0].N[0].T = FILE
@@ -1794,7 +1804,7 @@ func (m *Mega) Move(src *Node, parent *Node) error {
 	msg[0].Cmd = "m"
 	msg[0].N = src.hash
 	msg[0].T = parent.hash
-	msg[0].I, err = randString(10)
+	msg[0].I, err = m.reqID()
 	if err != nil {
 		return err
 	}
@@ -1847,7 +1857,7 @@ func (m *Mega) Rename(src *Node, name string) error {
 	msg[0].Attr = attr_data
 	msg[0].Key = base64urlencode(key)
 	msg[0].N = src.hash
-	msg[0].I, err = randString(10)
+	msg[0].I, err = m.reqID()
 	if err != nil {
 		return err
 	}
@@ -1907,7 +1917,7 @@ func (m *Mega) CreateDir(name string, parent *Node) (*Node, error) {
 	msg[0].N[0].T = FOLDER
 	msg[0].N[0].A = attr_data
 	msg[0].N[0].K = base64urlencode(key)
-	msg[0].I, err = randString(10)
+	msg[0].I, err = m.reqID()
 	if err != nil {
 		return nil, err
 	}
@@ -1946,7 +1956,7 @@ func (m *Mega) Delete(node *Node, destroy bool) error {
 	var err error
 	msg[0].Cmd = "d"
 	msg[0].N = node.hash
-	msg[0].I, err = randString(10)
+	msg[0].I, err = m.reqID()
 	if err != nil {
 		return err
 	}
@@ -2148,6 +2158,11 @@ func (m *Mega) pollEvents() {
 				continue
 			}
 			m.debugf("pollEvents: Parsing event %q: %s", gev.Cmd, evRaw)
+
+			if m.ownEvent(evRaw) {
+				m.debugf("pollEvents: own change, already applied: %s", evRaw)
+				continue
+			}
 
 			// Work out what to do with the event
 			var process func([]byte) error
