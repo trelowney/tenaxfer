@@ -227,6 +227,10 @@ button.mini.x { font-size: 11px; }
 .modal .row { display: grid; grid-template-columns: 170px 1fr; align-items: center; gap: 8px; margin-bottom: 8px; }
 .modal .row > label:first-child { color: var(--muted); font-size: 13px; }
 .modal .row .hint { grid-column: 2; font-size: 12px; color: var(--muted); margin-top: -3px; }
+.modal .row:has(> .nzb-order) > label:first-child { align-self: start; padding-top: 6px; }
+.nzb-order { display: flex; flex-direction: column; gap: 4px; }
+.nzb-order .inline { display: flex; align-items: center; gap: 6px; }
+.nzb-order select { flex: 1; }
 .modal input[type=text], .modal input[type=password], .modal input[type=number], .modal input[type=time], .modal select {
   width: 100%; padding: 4px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg);
 }
