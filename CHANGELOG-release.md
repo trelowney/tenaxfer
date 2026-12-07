@@ -7,6 +7,7 @@
 - **Gives up what cannot be repaired** (Settings → Transfers, on by default): when more is missing than the release's `.par2` recovery files can replace, the rest is not downloaded. Recovery files come last, so a hopeless release is recognised before they are fetched.
 - Only downloading – no unpacking and no repair (that stays with your archive and par2 tools).
 - Fixed: closing the app at the very moment a file finished could leave it queued, and the next start downloaded it again.
+- Fixed: fast clicking on `..` – four quick clicks now go two folders up (before, the second double-click was ignored until you paused for a moment).
 
 **Fix in v0.6.1**
 - The “what is new” text in the update window is cleaned of Windows line endings.
