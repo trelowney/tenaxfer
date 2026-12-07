@@ -9,12 +9,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,7 +42,20 @@ type updateAsset struct {
 type updateManifest struct {
 	Version string      `json:"version"`
 	Notes   string      `json:"notes"`
-	Exe     updateAsset `json:"exe"`
+	Exe     updateAsset `json:"exe"`             // Windows: Tenaxfer.exe
+	Linux   updateAsset `json:"linux,omitempty"` // Linux: the AppImage
+	Mac     updateAsset `json:"mac,omitempty"`   // macOS: Tenaxfer.app, zipped
+}
+
+// asset: the download for this system (empty = no build for it in that release).
+func (m *updateManifest) asset() updateAsset {
+	switch goruntime.GOOS {
+	case "linux":
+		return m.Linux
+	case "darwin":
+		return m.Mac
+	}
+	return m.Exe
 }
 
 // UpdateInfo = what the UI gets from CheckUpdate.
@@ -131,10 +143,14 @@ func fetchManifest(ctx context.Context) (*updateManifest, error) {
 
 // validManifest: a release version, a full checksum, and (with the built-in address) a binary from this repository only.
 func validManifest(m *updateManifest, anyURL bool) error {
-	if _, ok := parseVersion(m.Version); !ok || len(m.Exe.SHA256) != 64 || m.Exe.Size <= 0 {
+	as := m.asset()
+	if as.URL == "" && goruntime.GOOS != "windows" {
+		as = m.Exe // a release without this system's build: only the version counts (no update offered)
+	}
+	if _, ok := parseVersion(m.Version); !ok || len(as.SHA256) != 64 || as.Size <= 0 {
 		return engine.Err("The update information is incomplete.")
 	}
-	if !anyURL && !strings.HasPrefix(m.Exe.URL, updateAssetPrefix) {
+	if !anyURL && !strings.HasPrefix(as.URL, updateAssetPrefix) {
 		return engine.Err("The update information is incomplete.")
 	}
 	return nil
@@ -149,7 +165,7 @@ func (a *App) CheckUpdate() (UpdateInfo, error) {
 		return info, err
 	}
 	info.Latest, info.Notes = m.Version, m.Notes
-	info.Available = isNewer(m.Version, version)
+	info.Available = isNewer(m.Version, version) && m.asset().URL != ""
 	a.upd.mu.Lock()
 	if info.Available {
 		a.upd.found = m
@@ -172,34 +188,29 @@ func (a *App) ApplyUpdate() error {
 	a.upd.mu.Unlock()
 	defer func() { a.upd.mu.Lock(); a.upd.applying = false; a.upd.mu.Unlock() }()
 
-	exe, err := currentExe()
+	target, err := updTarget()
 	if err != nil {
 		return err
 	}
 	engine.Log.Printf("update: downloading %s", m.Version)
-	newPath := exe + ".new"
-	if err := download(a.ctx, m.Exe, newPath, func(done, total int64) {
+	newPath := updDownloadPath(target)
+	if err := download(a.ctx, m.asset(), newPath, func(done, total int64) {
 		runtime.EventsEmit(a.ctx, "update", map[string]int64{"done": done, "total": total})
 	}); err != nil {
 		os.Remove(newPath)
 		engine.Log.Printf("update: %v", err)
 		return err
 	}
-	if err := swapExe(exe, newPath); err != nil {
+	if err := updPlace(target, newPath); err != nil {
 		os.Remove(newPath)
 		engine.Log.Printf("update: %v", err)
 		return err
 	}
-	if isInstalled(exe) {
+	if isInstalled(target) {
 		setInstalledVersion(m.Version)
 	}
-	cmd := exec.Command(exe, "--after-update", strconv.Itoa(os.Getpid()))
-	cmd.Dir = filepath.Dir(exe)
-	if err := cmd.Start(); err != nil {
-		// the new exe cannot start → put the old one back, nothing changes for the user
-		os.Rename(exe, newPath)
-		os.Rename(exe+".old", exe)
-		os.Remove(newPath)
+	if err := updStart(target); err != nil {
+		updRollback(target) // the new version cannot start → the old one back, nothing changes for the user
 		engine.Log.Printf("update: the new version did not start: %v", err)
 		return engine.Errf("The new version could not be started: %v", err)
 	}
@@ -285,41 +296,17 @@ func download(ctx context.Context, as updateAsset, dst string, progress func(don
 	return nil
 }
 
-// swapExe: the running exe can be renamed (not deleted) on Windows → exe.old; the new one takes its name.
-// On failure the original is put back.
-func swapExe(exe, newPath string) error {
-	old := exe + ".old"
-	os.Remove(old) // a leftover from an earlier update
-	if err := os.Rename(exe, old); err != nil {
-		return engine.Errf("The update could not replace the program file: %v", err)
-	}
-	if err := os.Rename(newPath, exe); err != nil {
-		os.Rename(old, exe)
-		return engine.Errf("The update could not replace the program file: %v", err)
-	}
-	return nil
-}
-
 // afterUpdate: started by the previous version with "--after-update <pid>" → wait until it has quit
 // (it saves the queue and releases the single-instance lock), then remove its exe.
 func afterUpdate(args []string) {
-	exe, err := currentExe()
-	if err != nil {
+	if len(args) < 3 || args[1] != "--after-update" {
+		updCleanup() // also a leftover of an update interrupted by a crash
 		return
 	}
-	if len(args) >= 3 && args[1] == "--after-update" {
-		if pid, err := strconv.Atoi(args[2]); err == nil {
-			waitForExit(pid, 2*time.Minute)
-		}
+	if pid, err := strconv.Atoi(args[2]); err == nil {
+		waitForExit(pid, 2*time.Minute)
 	}
-	for i := 0; i < 20; i++ {
-		err := os.Remove(exe + ".old")
-		if err == nil || errors.Is(err, os.ErrNotExist) {
-			break
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
-	os.Remove(exe + ".new") // a download interrupted by a crash
+	updCleanup()
 }
 
 func isInstalled(exe string) bool {

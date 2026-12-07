@@ -11,6 +11,35 @@ permissions:
   actions: write # cleanup of artifacts and caches
 
 jobs:
+  # a tag: the draft release (notes = the CHANGELOG section) that every build job adds its files to;
+  # it becomes public in "publish" only when every job passed
+  draft:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Draft release with the notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$GITHUB_REF_NAME
+          python3 - "$tag" <<'PY'
+          import re, sys
+          tag = sys.argv[1]
+          parts = re.split(r"\n\n(?=\*\*)", open("CHANGELOG-release.md", encoding="utf-8").read().replace("\r\n", "\n"))
+          notes = parts[1].strip()
+          if "-" not in tag and tag not in notes:
+              sys.exit(f"CHANGELOG-release.md: the first section is not about {tag}")
+          open("/tmp/notes.md", "w", encoding="utf-8").write(parts[0].strip() + "\n\n" + notes + "\n")
+          open("/tmp/section.md", "w", encoding="utf-8").write(notes)
+          PY
+          gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 && gh release delete "$tag" -R "$GITHUB_REPOSITORY" --yes # a re-run starts clean
+          if [[ "$tag" == *-* ]]; then
+            gh release create "$tag" -R "$GITHUB_REPOSITORY" --draft --prerelease --title "Tenaxfer $tag (test)" --notes "Test build."
+          else
+            gh release create "$tag" -R "$GITHUB_REPOSITORY" --draft --title "Tenaxfer $tag" --notes-file /tmp/notes.md
+          fi
+
   test-linux:
     runs-on: ubuntu-latest
     strategy:
@@ -85,6 +114,8 @@ jobs:
           TENAXFER_RCLONE_DL: ${{ runner.temp }}/rclone # the tests download the pinned rclone like the app does
 
   windows:
+    needs: draft
+    if: ${{ !cancelled() && (needs.draft.result == 'success' || needs.draft.result == 'skipped') }}
     runs-on: windows-latest
     steps:
       - run: git config --global init.defaultBranch main
@@ -282,39 +313,179 @@ jobs:
         run: |
           $t = "$env:RUNNER_TEMP/updtest"
           ./scripts/ci/update-e2e.ps1 -OldSetup "$t/old-setup.exe" -OldExe "$t/old.exe" -NewExe "$t/new.exe" -OldVersion v0.0.1 -NewVersion v0.0.2
-      - name: Release
+      - name: Add to the draft release
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # draft only – the publish job makes it public once ALL test jobs passed; no artifacts – exe only in the release; a tag with a dash (v0.2.0-rc1) = test pre-release including the window screenshot
-          # latest.json = what the in-app updater reads (version, notes of this release, exe checksum)
-          $tag = $env:GITHUB_REF_NAME
-          $exe = Get-Item build/bin/Tenaxfer.exe
-          # CHANGELOG-release.md = download line + sections of every version (newest first); a release shows only its own
-          $parts = ((Get-Content CHANGELOG-release.md -Raw) -replace "\r\n", "`n") -split "\n\n(?=\*\*)"
-          $notes = $parts[1].Trim()
-          if (-not $tag.Contains("-") -and $notes -notmatch [regex]::Escape($tag)) { throw "CHANGELOG-release.md: the first section is not about $tag" }
-          "$($parts[0].Trim())`n`n$notes`n" | Set-Content build/bin/release-notes.md -Encoding utf8NoBOM
-          @{ version = $tag; notes = $notes; exe = @{ url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/Tenaxfer.exe"
-             sha256 = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower(); size = $exe.Length } } |
-            ConvertTo-Json -Depth 4 | Set-Content build/bin/latest.json -Encoding utf8NoBOM
-          Get-Content build/bin/latest.json
-          $files = 'build/bin/Tenaxfer.exe', 'build/bin/Tenaxfer-Setup.exe', 'build/bin/latest.json'
-          if ($tag.Contains("-")) {
-            gh release create $tag @files smoke.png --draft --prerelease --title "Tenaxfer $tag (test)" --notes "Test build."
-          } else {
-            gh release create $tag @files --draft --title "Tenaxfer $tag" --notes-file build/bin/release-notes.md
+          # no artifacts – the files go only to the draft release (the "draft" job made it); a tag with a dash
+          # (v0.2.0-rc1) = test pre-release including the window screenshot
+          $files = 'build/bin/Tenaxfer.exe', 'build/bin/Tenaxfer-Setup.exe'
+          if ($env:GITHUB_REF_NAME.Contains("-")) { $files += 'smoke.png' }
+          gh release upload $env:GITHUB_REF_NAME @files -R $env:GITHUB_REPOSITORY --clobber
+
+  # Linux: one AppImage (x86_64). Built on the oldest supported Ubuntu (glibc 2.35) so it runs on newer systems too.
+  linux:
+    needs: draft
+    if: ${{ !cancelled() && (needs.draft.result == 'success' || needs.draft.result == 'skipped') }}
+    runs-on: ubuntu-22.04
+    steps:
+      - run: git config --global init.defaultBranch main
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: GTK, WebKitGTK and a virtual screen
+        run: |
+          sudo apt-get -qq update >/dev/null
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y libgtk-3-dev libwebkit2gtk-4.1-dev xvfb imagemagick dbus-x11 >/dev/null
+      - name: Build (+ two test versions for the update test)
+        run: |
+          v=$([ "$GITHUB_REF_TYPE" = tag ] && echo "$GITHUB_REF_NAME" || echo "dev-${GITHUB_SHA::7}")
+          b() { go build -tags "desktop,production,webkit2_41$2" -trimpath -ldflags "-s -w -X main.version=$1" -o "$3" .; }
+          b "$v" "" build/tenaxfer
+          sh scripts/ci/appimage.sh build/tenaxfer build/Tenaxfer-x86_64.AppImage
+          b "$v" ",uitest" build/tenaxfer-uitest
+          for t in v0.0.1 v0.0.2; do b $t ",uitest" /tmp/tx-$t && sh scripts/ci/appimage.sh /tmp/tx-$t /tmp/Tenaxfer-$t.AppImage >/dev/null; done
+      - name: The AppImage starts (window, data folder, no errors)
+        run: |
+          export HOME=$(mktemp -d)
+          xvfb-run -a -s "-screen 0 1400x900x24" dbus-run-session -- sh -c 'APPIMAGE_EXTRACT_AND_RUN=1 timeout 20 build/Tenaxfer-x86_64.AppImage; true'
+          cat "$HOME/.config/Tenaxfer/tenaxfer.log"
+          grep -q "UI: ready" "$HOME/.config/Tenaxfer/tenaxfer.log" || { echo "::error::the window did not start"; exit 1; }
+          ! grep -E "UI: (error|unhandled)" "$HOME/.config/Tenaxfer/tenaxfer.log"
+      - name: The window clicked through (SFTP up/down, Trash, Cloud, keys, menus)
+        run: xvfb-run -a -s "-screen 0 1400x900x24" dbus-run-session -- sh scripts/ci/uitest.sh build/tenaxfer-uitest /tmp/uitest
+      - name: In-app update end to end (AppImage replaced in place)
+        run: xvfb-run -a -s "-screen 0 1400x900x24" dbus-run-session -- sh scripts/ci/update-unix.sh /tmp/Tenaxfer-v0.0.1.AppImage /tmp/Tenaxfer-v0.0.2.AppImage v0.0.2 /tmp/upd
+      - name: Add to the draft release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" build/Tenaxfer-x86_64.AppImage -R "$GITHUB_REPOSITORY" --clobber
+
+  # macOS: one app for Intel and Apple Silicon, for macOS 12 Monterey and later. Go 1.26 = the last Go that runs on
+  # macOS 12 (go.mod); the C/Objective-C parts are built for 12.0 too, and a gate checks every part of the program.
+  macos:
+    needs: draft
+    if: ${{ !cancelled() && (needs.draft.result == 'success' || needs.draft.result == 'skipped') }}
+    runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+      CGO_CFLAGS: -mmacosx-version-min=12.0
+      CGO_LDFLAGS: -mmacosx-version-min=12.0
+    steps:
+      - run: git config --global init.defaultBranch main
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build (+ test builds)
+        run: |
+          v=$([ "$GITHUB_REF_TYPE" = tag ] && echo "$GITHUB_REF_NAME" || echo "dev-${GITHUB_SHA::7}")
+          go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
+          W=$(go env GOPATH)/bin/wails
+          app() { # app <version> <tags> <platform> <dest>
+            $W build -s -clean -trimpath -platform "$3" -tags "$2" -ldflags "-X main.version=$1" >/tmp/wails.log 2>&1 || { cat /tmp/wails.log; exit 1; }
+            /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${1#v}" -c "Set :CFBundleVersion ${1#v}" build/bin/Tenaxfer.app/Contents/Info.plist 2>/dev/null || true
+            codesign --force --deep -s - build/bin/Tenaxfer.app
+            rm -rf "$4"; mkdir -p "$(dirname "$4")"; ditto build/bin/Tenaxfer.app "$4"
           }
+          app "$v" "" darwin/universal build/rel/Tenaxfer.app
+          app "$v" uitest darwin/arm64 /tmp/uitest-app/Tenaxfer.app
+          app v0.0.1 uitest darwin/arm64 /tmp/upd-old/Tenaxfer.app
+          app v0.0.2 uitest darwin/arm64 /tmp/upd-new/Tenaxfer.app
+          ditto -c -k --keepParent build/rel/Tenaxfer.app build/Tenaxfer-macOS.zip
+          ls -l build/Tenaxfer-macOS.zip
+      - name: Gate – every part runs on macOS 12 (Intel and Apple Silicon), signed
+        run: |
+          A=build/rel/Tenaxfer.app
+          plutil -extract LSMinimumSystemVersion raw $A/Contents/Info.plist | grep -qx 12.0.0
+          lipo -archs $A/Contents/MacOS/Tenaxfer | tee /dev/stderr | grep -q "x86_64 arm64"
+          for arch in x86_64 arm64; do
+            m=$(vtool -arch $arch -show-build $A/Contents/MacOS/Tenaxfer | awk '/minos/{print $2}')
+            echo "$arch: minos $m"
+            [ "$(printf '%s\n12.0\n' "$m" | sort -V | tail -1)" = "12.0" ] || { echo "::error::$arch needs macOS $m"; exit 1; }
+          done
+          otool -L $A/Contents/MacOS/Tenaxfer | grep -E "/usr/local|/opt/homebrew" && { echo "::error::links a Homebrew library"; exit 1; } || true
+          codesign -v --deep --strict $A
+          cd /tmp && rm -rf ztest && mkdir ztest && ditto -x -k $GITHUB_WORKSPACE/build/Tenaxfer-macOS.zip ztest && codesign -v --deep --strict ztest/Tenaxfer.app
+      - name: The window clicked through (SFTP up/down, Trash, Cloud, keys, menus)
+        run: sh scripts/ci/uitest.sh /tmp/uitest-app/Tenaxfer.app/Contents/MacOS/Tenaxfer /tmp/uitest
+      - name: Screenshots (for review – printed, not stored)
+        if: always()
+        run: |
+          for f in /tmp/uitest/*.png; do [ -f "$f" ] || continue
+            sips -s format jpeg -s formatOptions 60 -Z 1400 "$f" --out /tmp/s.jpg >/dev/null
+            echo "SHOT $(basename "$f" .png) $(base64 -i /tmp/s.jpg | tr -d '\n')"
+          done
+      - name: In-app update end to end (the app replaced in place)
+        run: sh scripts/ci/update-unix.sh /tmp/upd-old/Tenaxfer.app /tmp/upd-new/Tenaxfer.app v0.0.2 /tmp/upd
+      - name: Add to the draft release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" build/Tenaxfer-macOS.zip -R "$GITHUB_REPOSITORY" --clobber
+
+  # the same window test on an Intel Mac (its own WebKit build and system)
+  macos-intel:
+    runs-on: macos-15-intel
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+      CGO_CFLAGS: -mmacosx-version-min=12.0
+      CGO_LDFLAGS: -mmacosx-version-min=12.0
+    steps:
+      - run: git config --global init.defaultBranch main
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build (test build, Intel)
+        run: |
+          go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
+          $(go env GOPATH)/bin/wails build -s -clean -trimpath -platform darwin/amd64 -tags uitest >/tmp/wails.log 2>&1 || { cat /tmp/wails.log; exit 1; }
+          codesign --force --deep -s - build/bin/Tenaxfer.app
+      - name: The window clicked through
+        run: sh scripts/ci/uitest.sh build/bin/Tenaxfer.app/Contents/MacOS/Tenaxfer /tmp/uitest
+      - name: Screenshots (for review – printed, not stored)
+        if: always()
+        run: |
+          for f in /tmp/uitest/*.png; do [ -f "$f" ] || continue
+            sips -s format jpeg -s formatOptions 60 -Z 1400 "$f" --out /tmp/s.jpg >/dev/null
+            echo "SHOT $(basename "$f" .png) $(base64 -i /tmp/s.jpg | tr -d '\n')"
+          done
 
   publish:
-    needs: [test-linux, windows-tests, windows]
+    needs: [draft, test-linux, windows-tests, windows, linux, macos, macos-intel]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     steps:
-      - env:
+      - uses: actions/checkout@v7
+      - name: latest.json (what the in-app updater reads) from the files of the release, then public
+        env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release edit "$GITHUB_REF_NAME" --draft=false -R "$GITHUB_REPOSITORY"
+        run: |
+          tag=$GITHUB_REF_NAME
+          mkdir -p /tmp/rel && gh release download "$tag" -R "$GITHUB_REPOSITORY" -D /tmp/rel
+          ls -l /tmp/rel
+          python3 - "$tag" "$GITHUB_REPOSITORY" <<'PY'
+          import hashlib, json, os, re, sys
+          tag, repo = sys.argv[1], sys.argv[2]
+          parts = re.split(r"\n\n(?=\*\*)", open("CHANGELOG-release.md", encoding="utf-8").read().replace("\r\n", "\n"))
+          def asset(name):
+              p = os.path.join("/tmp/rel", name)
+              b = open(p, "rb").read()
+              return {"url": f"https://github.com/{repo}/releases/download/{tag}/{name}", "sha256": hashlib.sha256(b).hexdigest(), "size": len(b)}
+          m = {"version": tag, "notes": parts[1].strip(), "exe": asset("Tenaxfer.exe"),
+               "linux": asset("Tenaxfer-x86_64.AppImage"), "mac": asset("Tenaxfer-macOS.zip")}
+          json.dump(m, open("/tmp/latest.json", "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+          PY
+          cat /tmp/latest.json
+          gh release upload "$tag" /tmp/latest.json -R "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$tag" --draft=false -R "$GITHUB_REPOSITORY"
 
   # the real thing: the PREVIOUS release, installed by its installer (and as a portable exe), updates itself
   # from GitHub to the release just published. If it does not, the release is taken back to a draft.
@@ -343,7 +514,7 @@ jobs:
 
   # safety net: no artifacts or caches may remain in the repo
   cleanup:
-    needs: [test-linux, windows-tests, windows, publish, live-update]
+    needs: [draft, test-linux, windows-tests, windows, linux, macos, macos-intel, publish, live-update]
     if: always()
     runs-on: ubuntu-latest
     steps:

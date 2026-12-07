@@ -1,0 +1,68 @@
+//go:build windows || (linux && amd64) || darwin
+
+package engine
+
+import (
+	"archive/zip"
+	"bytes"
+	"io"
+	"os"
+	"path/filepath"
+	"sync"
+)
+
+// par2cmdline-turbo 1.5.0 (GPL-2.0-or-later, source in third_party/par2cmdline-turbo) inside the app (par2zip_*.go):
+// the in-app update replaces only the program, so a separate par2 would go missing (portable) or stale.
+
+var par2Mu sync.Mutex
+
+// par2Path: par2.exe unpacked into the data folder (once; checked by SHA-256 every time, a damaged or
+// replaced file is written again).
+func (e *Engine) par2Path() (string, error) {
+	if p := os.Getenv("TENAXFER_PAR2"); p != "" {
+		return p, nil
+	}
+	par2Mu.Lock()
+	defer par2Mu.Unlock()
+	dst := filepath.Join(e.p.dir, "tools", par2Dst)
+	if b, err := os.ReadFile(dst); err == nil && sha256hex(b) == par2ExeSHA256 {
+		return dst, nil
+	}
+	zr, err := zip.NewReader(bytes.NewReader(par2Zip), int64(len(par2Zip)))
+	if err != nil {
+		return "", err
+	}
+	for _, f := range zr.File {
+		if f.Name != par2Name {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return "", err
+		}
+		b, err := io.ReadAll(io.LimitReader(rc, 64<<20))
+		rc.Close()
+		if err != nil {
+			return "", err
+		}
+		if sha256hex(b) != par2ExeSHA256 {
+			return "", Err("the built-in par2 is damaged")
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+			return "", err
+		}
+		tmp := dst + ".tmp"
+		if err := writeFileSync(tmp, b); err != nil {
+			return "", err
+		}
+		if err := os.Chmod(tmp, 0o755); err != nil { // macOS / Linux: a program must be executable
+			return "", err
+		}
+		os.Remove(dst)
+		if err := os.Rename(tmp, dst); err != nil {
+			return "", err
+		}
+		return dst, nil
+	}
+	return "", Err("par2 is missing in the build")
+}

@@ -150,6 +150,8 @@ function megaCodeBox(user, signIn) {
     });
 }
 
+// shortcut as the system writes it: on a Mac ⌘ instead of Ctrl, ⌘⌫ for Delete
+const keyLabel = (k) => (MAC ? k.replace(/^Ctrl\+/, "⌘").replace(/^Delete$/, "⌘⌫").replace(/^Enter$/, "↩") : k);
 function showMenu(x, y, items) {
   const m = $("#menu");
   m.innerHTML = "";
@@ -159,7 +161,7 @@ function showMenu(x, y, items) {
     if (it === "-") { if (!lastSep) m.appendChild(document.createElement("hr")); lastSep = true; continue; }
     lastSep = false;
     const d = document.createElement("div");
-    d.innerHTML = `<span>${esc(it.label)}</span>${it.key ? `<kbd>${esc(it.key)}</kbd>` : ""}`;
+    d.innerHTML = `<span>${esc(it.label)}</span>${it.key ? `<kbd>${esc(keyLabel(it.key))}</kbd>` : ""}`;
     if (it.danger) d.classList.add("danger");
     if (it.disabled) d.classList.add("dis");
     d.onclick = () => { hideMenu(); it.run(); };
@@ -517,25 +519,25 @@ class Pane {
       this.pendingSingle = null;
       // every 2nd click of a fast series: 4 clicks = 2 folders up (the browser counts 1,2,3,4 – not 1,2,1,2)
       if (e.button === 0 && e.detail >= 2 && e.detail % 2 === 0) return this.up();
-      if (e.button === 0 && !e.ctrlKey && !e.shiftKey) { this.sel.clear(); this.anchor = null; this.paintSel(); }
+      if (e.button === 0 && !MOD(e) && !e.shiftKey) { this.sel.clear(); this.anchor = null; this.paintSel(); }
       return;
     }
     const p = tr.dataset.p;
-    if (e.button === 0 && e.detail >= 2 && e.detail % 2 === 0 && !e.ctrlKey && !e.shiftKey) { // double-click = open
+    if (e.button === 0 && e.detail >= 2 && e.detail % 2 === 0 && !MOD(e) && !e.shiftKey) { // double-click = open
       this.pendingSingle = null;
       this.sel = new Set([p]); this.anchor = p;
       return this.activate(this.entry(p));
     }
     if (e.button === 2 && this.sel.has(p)) return;
     // click on an already selected row without modifiers: the selection changes only on "click" (so several files can be dragged)
-    if (e.button === 0 && this.sel.has(p) && !e.ctrlKey && !e.shiftKey) { this.pendingSingle = p; return; }
+    if (e.button === 0 && this.sel.has(p) && !MOD(e) && !e.shiftKey) { this.pendingSingle = p; return; }
     this.pendingSingle = null;
     const rows = this.visible().map((x) => x.path);
     if (e.shiftKey && this.anchor) {
       const a = rows.indexOf(this.anchor), b = rows.indexOf(p);
-      if (!e.ctrlKey) this.sel.clear();
+      if (!MOD(e)) this.sel.clear();
       rows.slice(Math.min(a, b), Math.max(a, b) + 1).forEach((x) => this.sel.add(x));
-    } else if (e.ctrlKey) {
+    } else if (MOD(e)) {
       this.sel.has(p) ? this.sel.delete(p) : this.sel.add(p);
       this.anchor = p;
     } else {
@@ -601,7 +603,7 @@ class Pane {
     const ok = this.local
       ? trash
         ? await confirmBox(t("Delete"), t("Move {0} to the Recycle Bin?", what), t("Move to Recycle Bin"), true)
-        : await confirmBox(t("Delete permanently"), t("The Recycle Bin is off for this drive (in Windows, or it is a network / USB drive) – {0} will be deleted permanently.", what) + (dirs ? " " + t("Folders are deleted with their contents.") : "") + " <b>" + t("This cannot be undone.") + "</b>", t("Delete permanently"), true)
+        : await confirmBox(t("Delete permanently"), (OS === "win" ? t("The Recycle Bin is off for this drive (in Windows, or it is a network / USB drive) – {0} will be deleted permanently.", what) : t("This disk has no Trash (a network disk) – {0} will be deleted permanently.", what)) + (dirs ? " " + t("Folders are deleted with their contents.") : "") + " <b>" + t("This cannot be undone.") + "</b>", t("Delete permanently"), true)
       : await confirmBox(t("Delete from server"), t("Really delete {0} on the server?", what) + (dirs ? " " + t("Folders are deleted with their contents.") : "") + " <b>" + t("This cannot be undone.") + "</b>", t("Delete"), true);
     if (!ok) return;
     // how many files are gone so far (the Recycle Bin is one Windows operation – no count there)
@@ -679,7 +681,7 @@ class Pane {
     const cur = rows.indexOf(this.anchor);
     switch (e.key) {
       case "F5": e.preventDefault(); return this.load(this.dir, true);
-      case "Backspace": e.preventDefault(); return this.up();
+      case "Backspace": e.preventDefault(); return MAC && e.metaKey ? sel.length && this.del(sel) : this.up();
       case "Delete": e.preventDefault(); return sel.length && this.del(sel);
       case "F2": e.preventDefault(); return sel.length === 1 && this.rename(sel[0]);
       case "F7": e.preventDefault(); return this.mkdir();
@@ -693,9 +695,9 @@ class Pane {
       case "Escape": this.sel.clear(); return this.paintSel();
       case "Tab": e.preventDefault(); return setFocus(e.shiftKey ? (this.local ? "Q" : "L") : (this.local ? "R" : "Q"));
     }
-    if (e.ctrlKey && (e.key === "a" || e.key === "A")) { e.preventDefault(); this.sel = new Set(rows); this.paintSel(); }
-    else if (e.ctrlKey && (e.key === "c" || e.key === "C") && sel.length) { A().CopyText(sel.map((x) => x.path).join("\n")); toast(t("Path copied")); }
-    else if (e.key.length === 1 && !e.ctrlKey && !e.altKey && e.key !== " ") { // jump to an item starting with the letter
+    if (MOD(e) && (e.key === "a" || e.key === "A")) { e.preventDefault(); this.sel = new Set(rows); this.paintSel(); }
+    else if (MOD(e) && (e.key === "c" || e.key === "C") && sel.length) { A().CopyText(sel.map((x) => x.path).join("\n")); toast(t("Path copied")); }
+    else if (e.key.length === 1 && !MOD(e) && !e.altKey && e.key !== " ") { // jump to an item starting with the letter
       const ch = e.key.toLowerCase();
       const list = this.visible();
       const start = cur + 1;
@@ -1035,6 +1037,9 @@ async function editServer(start, addNew = false) {
   };
   let cur = addNew || !drafts.length ? addDraft() : drafts.find((d) => d.key === start?.id) || drafts[0];
   const dirty = (d) => d.isNew || d.secret !== "" || JSON.stringify(normSrv(d.srv)) !== JSON.stringify(normSrv(d.orig));
+  // a new entry nothing was filled in yet (e.g. the one the dialog opens with when there is no server): never
+  // blocks saving the others, and "New server" reuses it instead of adding a second empty one
+  const blank = (d) => d.isNew && !d.secret && !["host", "user", "name"].some((k) => String(d.srv[k] || "").trim()) && (d.srv.proto || "sftp") === (blankServer().proto || "sftp");
 
   const res = await modal(`
     <h2>${t("Servers")}</h2>
@@ -1081,7 +1086,7 @@ async function editServer(start, addNew = false) {
         const i = drafts.indexOf(cur) + (e.key === "ArrowDown" ? 1 : -1);
         if (drafts[i]) show(drafts[i]).then(() => list.focus());
       };
-      $("#sm-new", m).onclick = () => show(addDraft());
+      $("#sm-new", m).onclick = () => { readInto(cur); show(drafts.find(blank) || addDraft()); };
       $("#sm-dup", m).onclick = () => { readInto(cur); show(addDraft(cur.srv)); };
       $("#sm-del", m).onclick = async (e) => {
         const b = e.currentTarget;
@@ -1122,7 +1127,7 @@ async function editServer(start, addNew = false) {
       $("#sm-testbtn", m).onclick = () => runTest();
       const saveAll = async () => {
         readInto(cur);
-        for (const d of drafts.filter(dirty)) {
+        for (const d of drafts.filter((d) => dirty(d) && !blank(d))) {
           const r = readServerForm(null, d);
           if (r.error) { await show(d); status(esc(r.error), "bad"); return false; }
           try {
@@ -1562,9 +1567,9 @@ $("#trList").addEventListener("click", (e) => {
   const ids = qIds(row);
   if (e.shiftKey && st.qanchor) {
     const a = rows.findIndex((r) => r.id === st.qanchor), b = rows.findIndex((r) => r.id === row.id);
-    if (!e.ctrlKey) st.qsel.clear();
+    if (!MOD(e)) st.qsel.clear();
     rows.slice(Math.min(a, b), Math.max(a, b) + 1).forEach((r) => qIds(r).forEach((id) => st.qsel.add(id)));
-  } else if (e.ctrlKey) {
+  } else if (MOD(e)) {
     const all = ids.every((id) => st.qsel.has(id));
     ids.forEach((id) => (all ? st.qsel.delete(id) : st.qsel.add(id)));
     st.qanchor = row.id;
@@ -1595,7 +1600,7 @@ $("#trList").addEventListener("click", (e) => {
   };
   box.addEventListener("mousedown", (e) => {
     eatClick = false;
-    if (e.button !== 0 || st.tab !== "queue" || e.shiftKey || e.ctrlKey || e.target.closest("button, .tw, input")) return;
+    if (e.button !== 0 || st.tab !== "queue" || e.shiftKey || MOD(e) || e.target.closest("button, .tw, input")) return;
     const el = e.target.closest(".tr");
     if (!el?._row || el._row.more) return;
     drag = { x: e.clientX, y: e.clientY, row: el._row, on: false };
@@ -1695,6 +1700,7 @@ async function removeItems(items) {
 
 function queueKey(e) {
   if (st.tab === "edits") return;
+  if (MAC && e.metaKey && e.key === "Backspace") { const ev = e; e = { key: "Delete", target: ev.target, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, preventDefault: () => ev.preventDefault() }; } // ⌘⌫ = Delete
   const rows = visibleRows();
   const sel = selectedItems();
   const cur = rows.findIndex((r) => r.id === st.qanchor);
@@ -1706,7 +1712,7 @@ function queueKey(e) {
     renderQueue();
     $$("#trList .tr").find((x) => x._row?.id === rows[i].id)?.scrollIntoView({ block: "nearest" });
   };
-  if (e.ctrlKey && st.tab === "queue" && sel.length) {
+  if (MOD(e) && st.tab === "queue" && sel.length) {
     const map = { ArrowUp: "up", ArrowDown: "down", Home: "top", End: "bottom" };
     if (map[e.key]) { e.preventDefault(); return A().Move(sel.map((x) => x.id), map[e.key]); }
   }
@@ -1732,7 +1738,7 @@ function queueKey(e) {
     case "Escape": st.qsel.clear(); return renderQueue();
     case "Tab": e.preventDefault(); return setFocus(e.shiftKey ? "R" : "L");
   }
-  if (e.ctrlKey && (e.key === "a" || e.key === "A")) {
+  if (MOD(e) && (e.key === "a" || e.key === "A")) {
     e.preventDefault();
     st.qsel = new Set(st.queue.filter((it) => inTab(it, st.tab) && (st.tab !== "queue" || it.status !== "done")).map((x) => x.id));
     renderQueue();
@@ -2016,7 +2022,7 @@ async function openSettings(tab = "transfer") {
     <div class="mtab" data-t="app" hidden>
       <div class="row"><label>${t("Language")}</label><select id="s-lang"><option value="en" ${s.lang !== "cs" ? "selected" : ""}>English</option><option value="cs" ${s.lang === "cs" ? "selected" : ""}>Čeština</option></select></div>
       <div class="row"><label>${t("Appearance")}</label><select id="s-theme"><option value="" ${!s.theme ? "selected" : ""}>${t("As in Windows")}</option><option value="light" ${s.theme === "light" ? "selected" : ""}>${t("Light")}</option><option value="dark" ${s.theme === "dark" ? "selected" : ""}>${t("Dark")}</option></select></div>
-      <div class="row"><label>${t("Closing the window")}</label><label class="chk"><input type="checkbox" id="s-tray" ${s.closeToTray ? "checked" : ""}> ${t("hide next to the clock (transfers keep running) – only then is there an icon by the clock")}</label></div>
+      <div class="row" ${OS === "win" ? "" : 'style="display:none"'}><label>${t("Closing the window")}</label><label class="chk"><input type="checkbox" id="s-tray" ${s.closeToTray ? "checked" : ""}> ${t("hide next to the clock (transfers keep running) – only then is there an icon by the clock")}</label></div>
       <div class="row"><label>${t("Notifications")}</label><label class="chk"><input type="checkbox" id="s-notify" ${s.notify ? "checked" : ""}> ${t("done, errors, limits, network switch")}</label></div>
       <div class="row"><label>${t("On start")}</label><label class="chk"><input type="checkbox" id="s-auto" ${s.autoResume ? "checked" : ""}> ${t("resume unfinished transfers automatically")}</label></div>
       <div class="row"><label>${t("Hibernation")}</label><span class="muted">${caps.hibernate ? t("available") : esc(caps.why || t("unavailable"))}</span></div>
@@ -2234,7 +2240,7 @@ async function boot() {
     await step("power options", async () => {
       const caps = await A().PowerCaps();
       const hib = $('#afterDone option[value="hibernate"]');
-      if (!caps.hibernate) { hib.disabled = true; hib.textContent += " (" + t("disabled in Windows") + ")"; }
+      if (!caps.hibernate) { hib.disabled = true; hib.textContent += " (" + (OS === "win" ? t("disabled in Windows") : t("not available")) + ")"; }
     });
     localPlaces = (await step("drives and folders", () => A().LocalPlaces())) || [];
     const saved = localStorage.getItem("tenaxfer.localDir");

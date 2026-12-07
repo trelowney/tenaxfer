@@ -539,5 +539,7 @@ Object.assign(I18N.cs, {
  "More – name and password or a key": "Další – jméno a heslo nebo klíč",
  "Signing in…": "Přihlašuji…",
  "Your sign-in details": "Přihlašovací údaje",
- "Filled in to sign in; Tenaxfer keeps only the sign-in, encrypted.": "Vyplňují se jen pro přihlášení; Tenaxfer si uloží pouze přihlášení, zašifrovaně."
+ "Filled in to sign in; Tenaxfer keeps only the sign-in, encrypted.": "Vyplňují se jen pro přihlášení; Tenaxfer si uloží pouze přihlášení, zašifrovaně.",
+ "This disk has no Trash (a network disk) – {0} will be deleted permanently.": "Tento disk nemá koš (síťový disk) – {0} se smaže natrvalo.",
+ "not available": "není k dispozici"
 });

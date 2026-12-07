@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	goruntime "runtime"
 	"runtime/debug"
 	"sort"
 	"strings"
@@ -52,11 +53,16 @@ type App struct {
 	upd        updater
 }
 
-// dataDir: PORTABLE – state next to the exe (Tenaxfer-data). INSTALLED (the installer's marker next to the exe)
+// dataDir (Windows): PORTABLE – state next to the exe (Tenaxfer-data). INSTALLED (the installer's marker next to the exe)
 // or not writable (Program Files…) → %APPDATA%\Tenaxfer.
 // Data of the same app under its old name (Spojka-data / %APPDATA%\Spojka) is taken over.
+// uiTestHook: set only in a build for testing the window (uitest.go, -tags uitest).
+var uiTestHook func(*App)
+
 func dataDir() string {
-	if exe, err := os.Executable(); err == nil && !isInstalled(exe) {
+	// macOS / Linux: always the user's settings folder (~/Library/Application Support/Tenaxfer, ~/.config/Tenaxfer)
+	// – the app or AppImage is replaced by updates and is often read-only
+	if exe, err := os.Executable(); err == nil && goruntime.GOOS == "windows" && !isInstalled(exe) {
 		dir := filepath.Dir(exe)
 		d := adoptLegacyDir(filepath.Join(dir, "Spojka-data"), filepath.Join(dir, "Tenaxfer-data"))
 		if os.MkdirAll(d, 0o700) == nil {
@@ -146,6 +152,9 @@ func (a *App) DataDir() string { return a.dataDir }
 
 // domReady: restore the window to its saved position/monitor (otherwise centre of the primary one), then show it.
 func (a *App) domReady(ctx context.Context) {
+	if uiTestHook != nil {
+		go uiTestHook(a)
+	}
 	a.winOnce.Do(func() {
 		restoreWindow(a.dataDir)
 		runtime.WindowShow(ctx)

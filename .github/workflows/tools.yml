@@ -1,0 +1,49 @@
+name: tools
+
+# rclone for macOS 12+: rclone's own Mac builds need macOS 26, so Tenaxfer uses the same release built from its
+# source with Go 1.26 (the last Go that runs on macOS 12). The build must give exactly the programs pinned in
+# internal/engine/rclone.go; then they are put on the pre-release "tools-rclone-v1.76.0" that the app downloads from.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  rclone-macos:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 1.26.11
+          cache: false
+      - name: Build rclone v1.76.0 for macOS (Intel and Apple Silicon)
+        run: |
+          curl -fsSL -o /tmp/rclone.tgz https://github.com/rclone/rclone/archive/refs/tags/v1.76.0.tar.gz
+          mkdir -p /tmp/src && tar -xzf /tmp/rclone.tgz -C /tmp/src
+          cd /tmp/src/rclone-1.76.0
+          for a in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=darwin GOARCH=$a GOFLAGS=-mod=mod go build -trimpath -buildvcs=false \
+              -ldflags "-s -X github.com/rclone/rclone/fs.Version=v1.76.0" -o /tmp/out/$a/rclone .
+          done
+      - name: Exactly the pinned programs, built for macOS 12
+        run: |
+          for a in amd64 arm64; do
+            want=$(grep -A1 "\"darwin/$a\"" internal/engine/rclone.go | grep -o '[0-9a-f]\{64\}' | tail -1)
+            got=$(sha256sum /tmp/out/$a/rclone | cut -d' ' -f1)
+            echo "$a: built $got, pinned $want"
+            [ "$got" = "$want" ] || { echo "::error::rclone $a differs from the pinned build"; exit 1; }
+          done
+      - name: Put them on the tools pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          t=tools-rclone-v1.76.0
+          gh release view $t -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create $t -R "$GITHUB_REPOSITORY" --prerelease \
+            --title "rclone v1.76.0 for macOS 12+ (used by Tenaxfer)" \
+            --notes "rclone v1.76.0 (MIT, https://github.com/rclone/rclone) built from its source with Go 1.26 so it runs on macOS 12 Monterey and later. Tenaxfer downloads it on first use of a cloud service on a Mac and checks it by SHA-256. Built by .github/workflows/tools.yml."
+          for a in amd64 arm64; do
+            (cd /tmp/out/$a && touch -d 2026-11-06T00:00:00Z rclone && zip -X -q ../rclone-v1.76.0-macos12-$a.zip rclone)
+            gh release upload $t /tmp/out/rclone-v1.76.0-macos12-$a.zip -R "$GITHUB_REPOSITORY" --clobber
+          done

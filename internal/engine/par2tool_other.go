@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !(linux && amd64) && !darwin
 
 package engine
 
@@ -14,5 +14,3 @@ func (e *Engine) par2Path() (string, error) {
 	}
 	return exec.LookPath("par2")
 }
-
-func hideProc(*exec.Cmd) {}

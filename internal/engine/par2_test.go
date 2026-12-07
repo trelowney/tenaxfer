@@ -412,7 +412,8 @@ func TestPar2NoGapBeforeCheck(t *testing.T) {
 	files := release(t, exe, []nzbTestFile{{"a.bin", a}}, 30, 2, nil)
 	nzb := post(t, ev.in, files, 64<<10, ev.news, nil, nil)
 	started, goOn := make(chan struct{}), make(chan struct{})
-	testOnPost = func(*Engine) { close(started); <-goOn }
+	var first sync.Once // the check can run again later (after "Clear finished") – only the first one is held
+	testOnPost = func(*Engine) { first.Do(func() { close(started); <-goOn }) }
 	var once sync.Once
 	release := func() { once.Do(func() { close(goOn) }) }
 	defer func() { testOnPost = nil }()

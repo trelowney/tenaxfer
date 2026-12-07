@@ -9,6 +9,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 //go:embed all:frontend/dist
@@ -16,9 +17,18 @@ var assets embed.FS
 
 var version = "dev"
 
+var theApp *App
+
+func minimizeWindow() {
+	if theApp != nil && theApp.ctx != nil {
+		runtime.WindowMinimise(theApp.ctx)
+	}
+}
+
 func main() {
 	afterUpdate(os.Args) // started by the previous version after an update: wait until it has quit
 	app := &App{dataDir: dataDir(), engReady: make(chan struct{}), ready: make(chan struct{})}
+	theApp = app
 	err := wails.Run(&options.App{
 		Title:     "Tenaxfer",
 		Width:     1200,
@@ -34,6 +44,7 @@ func main() {
 		OnBeforeClose: app.beforeClose,
 		OnShutdown:    app.shutdown,
 		Bind:          []interface{}{app},
+		Menu:          appMenu(),
 		// two instances would overwrite each other's queue → a second start just shows the first window
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId:               "cz.spojka.sftp.7f3c9a", // unchanged since the Spojka era: the old and the new exe must never run at once
