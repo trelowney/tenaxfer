@@ -660,3 +660,36 @@ func TestNZBSameNames(t *testing.T) {
 	checkFile(t, ev.out("video (1).mkv"), b)
 	checkFile(t, ev.out("video (2).mkv"), c)
 }
+
+// A crafted .nzb with tens of thousands of files of one name is queued quickly (no quadratic renaming).
+func TestNZBManySameNamesFast(t *testing.T) {
+	ev := newNewsEnv(t, 1)
+	var x strings.Builder
+	x.WriteString(`<?xml version="1.0" encoding="utf-8"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">`)
+	const n = 30000
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&x, `<file subject="&quot;x.bin&quot; yEnc (1/1)"><segments><segment bytes="10" number="1">%d@t</segment></segments></file>`, i)
+	}
+	x.WriteString(`</nzb>`)
+	p := filepath.Join(ev.in, "many.nzb")
+	os.WriteFile(p, []byte(x.String()), 0o644)
+	s := settings(1, 1)
+	e := ev.engine(s)
+	defer e.Close()
+	e.StopAll()
+	st := time.Now()
+	r, err := e.EnqueueNZB("", p, ev.ldir, true)
+	if err != nil || r.Added != n {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if d := time.Since(st); d > 10*time.Second {
+		t.Fatalf("queueing %d same-named files took %v", n, d)
+	}
+	names := map[string]bool{}
+	for _, v := range e.Snapshot() {
+		if names[v.Name] {
+			t.Fatalf("two items named %s", v.Name)
+		}
+		names[v.Name] = true
+	}
+}

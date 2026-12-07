@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -223,12 +224,23 @@ func (e *Engine) EnqueueNZB(serverID, nzbPath, localDir string, force bool) (Enq
 	e.mu.Lock()
 	claimed := e.claimedLocked(Download)
 	seen := map[string]bool{}
+	next := map[string]int{} // name → the last "(n)" used for it
 	for _, i := range order {
 		f := doc.Files[i]
 		fn := nzbName(f, i)
-		if seen[strings.ToLower(fn)] {
-			// the same name for different files in one .nzb → "name (1).ext", never over each other
-			fn = filepath.Base(uniqueName(folder, fn, func(p string) bool { return seen[strings.ToLower(filepath.Base(p))] }, filepath.Join))
+		if low := strings.ToLower(fn); seen[low] {
+			// the same name for different files in one .nzb → "name (1).ext", never over each other;
+			// the counter continues where the last one stopped (no quadratic search with thousands of duplicates)
+			base, ext := splitExt(fn)
+			k := next[low]
+			for {
+				k++
+				if c := fmt.Sprintf("%s (%d)%s", base, k, ext); !seen[strings.ToLower(c)] {
+					fn = c
+					break
+				}
+			}
+			next[low] = k
 		}
 		seen[strings.ToLower(fn)] = true
 		local := filepath.Join(folder, fn)
