@@ -1,5 +1,10 @@
 **Tenaxfer-Setup.exe** installs Tenaxfer for your Windows user (no admin rights needed) and keeps it up to date by itself. **Tenaxfer.exe** is the portable version: run it from any folder; its data is stored in the `Tenaxfer-data` folder next to it. Both update themselves from now on.
 
+**New in v0.8.0 – two more server types**
+- **Azure Blob Storage**: sign in with the storage account name and an access key, or a SAS token. Folders are containers and their prefixes; uploads go in 8 MB blocks and are verified by MD5.
+- **MEGA** (mega.nz): sign in with the e-mail and password of your account. Data is encrypted and decrypted on your PC, as in MEGA's own apps. A dropped download resumes where it stopped; every file is verified by MEGA's own checksum of the whole file. Uploading a file that already exists replaces it. Accounts with two-factor sign-in are not supported yet.
+- Fix: an S3 server saved with an empty port no longer gets port 22 (SSH's) – such saved servers work again without changes.
+
 **New in v0.7.6**
 - Connections: every server now has its own **Connections** number (Servers… → the server), not only news servers – some servers allow just a few. Empty = as before (12; a news server 8).
 - Settings → Transfers: **Max. connections in total** – all transfers together, on every server (empty = no limit, as before). Raising it applies at once, even to transfers already waiting.
