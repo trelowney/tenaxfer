@@ -199,9 +199,6 @@ func (a *App) startup(ctx context.Context) {
 		a.notify("Tenaxfer", msg)
 	}
 	a.plat = newPlatform(a)
-	runtime.OnFileDrop(ctx, func(x, y int, paths []string) {
-		runtime.EventsEmit(ctx, "drop", map[string]any{"x": x, "y": y, "paths": paths})
-	})
 	close(a.ready)
 }
 

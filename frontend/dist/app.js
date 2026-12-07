@@ -182,7 +182,9 @@ class Pane {
     this.tb.addEventListener("click", (e) => this.onRowClick(e));
     this.tb.addEventListener("contextmenu", (e) => { e.preventDefault(); const tr = e.target.closest("tr"); if (tr?.dataset.up) this.bgMenu(e); else if (tr) this.rowMenu(e); });
     this.wrap.addEventListener("contextmenu", (e) => { if (e.target.closest("tbody tr")) return; e.preventDefault(); this.bgMenu(e); });
-    this.wrap.addEventListener("mousedown", (e) => { if (!e.target.closest("tr") && e.target.closest(".listwrap") && !e.target.closest("thead")) { this.sel.clear(); this.render(); } });
+    // a click on empty space clears the selection – re-render only when something was selected (a re-render
+    // replaces the panel's content, so a button in it, e.g. "Open .nzb…", would lose its click)
+    this.wrap.addEventListener("mousedown", (e) => { if (this.sel.size && !e.target.closest("tr, button") && e.target.closest(".listwrap") && !e.target.closest("thead")) { this.sel.clear(); this.render(); } });
     // dragging between panels
     this.tb.addEventListener("dragstart", (e) => {
       const tr = e.target.closest("tr");
@@ -1759,12 +1761,23 @@ async function unlockIfNeeded() {
 }
 
 /* ---------- drag from Explorer (Wails OnFileDrop) ---------- */
+// registered by the page itself at start (boot): its listeners stop the WebView from opening a dropped file
+// (an .nzb used to open as text in a new window) and hand the paths to onOsDrop – anywhere in the window
+function initOsDrop() {
+  window.runtime.OnFileDrop((x, y, paths) => onOsDrop({ x, y, paths }), false);
+  const hint = (e) => { // the panel under the pointer shows its drop hint
+    if (!e.dataTransfer?.types.includes("Files")) return;
+    const pane = e.target.closest?.(".pane");
+    $$(".pane").forEach((p) => p.classList.toggle("dropping", p === pane && e.type === "dragover"));
+  };
+  ["dragover", "dragleave", "drop"].forEach((k) => window.addEventListener(k, hint));
+}
 function onOsDrop(d) {
   $$(".pane").forEach((p) => p.classList.remove("dropping"));
   const nzb = (d.paths || []).filter((p) => /\.nzb$/i.test(p));
-  if (nzb.length) return openNzb(nzb);
+  if (nzb.length) return openNzb(nzb); // anywhere in the window
   const el = document.elementFromPoint(d.x, d.y);
-  if (el?.closest("#pL")) return toast(t("Drag from Explorer onto the right panel (server) – that uploads the files."));
+  if (!el?.closest("#pR")) return toast(t("Drag from Explorer onto the right panel (server) – that uploads the files."));
   upload(d.paths || [], panes.R.dir);
 }
 
@@ -1812,6 +1825,7 @@ async function step(name, fn, warnMs = 5000) {
 
 async function boot() {
   const t0 = performance.now();
+  initOsDrop();
   // the program may still be loading its saved state (a big queue takes a while) – wait until it is ready
   await step("program start", () => A().Ready(), 10000);
   const cfg0 = (await step("settings", () => A().GetSettings())) || {}; // language + theme before anything renders
@@ -1824,7 +1838,6 @@ async function boot() {
   window.runtime.EventsOn("queue", (q) => { st.queue = q || []; updateAvg(st.queue); if (!document.hidden) renderQueue(); freeTick(); });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) { renderQueue(); drawGraph(); } });
   window.runtime.EventsOn("edits", (l) => { st.edits = l || []; renderQueue(); });
-  window.runtime.EventsOn("drop", onOsDrop);
   window.runtime.EventsOn("nzb", (paths) => openNzb(paths || []));
   $("#openNzb").onclick = pickNzb;
   window.runtime.EventsOn("afterdone", afterDoneCountdown);

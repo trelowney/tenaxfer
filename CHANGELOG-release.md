@@ -1,5 +1,9 @@
 **Tenaxfer-Setup.exe** installs Tenaxfer for your Windows user (no admin rights needed) and keeps it up to date by itself. **Tenaxfer.exe** is the portable version: run it from any folder; its data is stored in the `Tenaxfer-data` folder next to it. Both update themselves from now on.
 
+**Fixes in v0.7.3**
+- Dragging a file from Explorer into the window works again everywhere in it: an `.nzb` dropped anywhere starts its download (before, it opened as text in a new window); other files dropped on the right panel upload into the folder open there.
+- **Open .nzb…** in the right panel of a news server opens the file picker again (the click was lost).
+
 **Fix in v0.7.2 – the cause of the empty window**
 - The cause found: the window starts loading at the same time as the program loads its saved state. With a big queue (or a disk that is just waking up) that takes longer, and the window's first questions (settings, servers) came too early – they were never answered, so the window stayed empty and did not even offer updates. Now every question from the window waits until the program is ready. v0.7.1 already got around it after 5 seconds; v0.7.2 removes the cause.
 - Tested on Windows in CI with a 1500-item queue and a deliberately slow start.

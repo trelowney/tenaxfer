@@ -40,8 +40,8 @@ func main() {
 			OnSecondInstanceLaunch: app.secondInstance,
 		},
 		DragAndDrop: &options.DragAndDrop{
-			EnableFileDrop:     true,
-			DisableWebViewDrop: true,
+			// the page handles drops itself (app.js: window.runtime.OnFileDrop) – files are never opened by the WebView
+			EnableFileDrop: true,
 		},
 		Windows: &windows.Options{
 			WebviewUserDataPath: filepath.Join(app.dataDir, "webview"),
