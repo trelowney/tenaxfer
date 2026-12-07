@@ -511,18 +511,18 @@ func TestAzureAzurite(t *testing.T) {
 		t.Skip("TENAXFER_AZURITE not set")
 	}
 	ev := newEnv(t)
-	pe := &protoEnv{env: ev, root: "/tx", secret: "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="}
+	pe := &protoEnv{env: ev, root: "/tenaxfer-test", secret: "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="}
 	pe.sv = Server{Name: "azurite", Proto: "azure", Host: ep, User: "devstoreaccount1"}
 	e := pe.engine(settings(4, 1))
 	defer e.Close()
-	if err := e.Mkdir(pe.sv.ID, "/tx"); err != nil && !strings.Contains(err.Error(), "exist") {
+	if err := e.Mkdir(pe.sv.ID, "/tenaxfer-test"); err != nil && !strings.Contains(err.Error(), "exist") {
 		t.Fatal(err)
 	}
 	big := filepath.Join(ev.ldir, "velký soubor+%.bin")
 	data := randFile(t, big, 20<<20+12345)
 	small := filepath.Join(ev.ldir, "malý.txt")
 	sd := randFile(t, small, 1000)
-	if _, err := e.EnqueueUpload(pe.sv.ID, []string{big, small}, "/tx/up dir"); err != nil {
+	if _, err := e.EnqueueUpload(pe.sv.ID, []string{big, small}, "/tenaxfer-test/up dir"); err != nil {
 		t.Fatal(err)
 	}
 	waitDone(t, e, 120*time.Second)
@@ -532,18 +532,18 @@ func TestAzureAzurite(t *testing.T) {
 		}
 	}
 	e.ClearDone()
-	if err := e.Mkdir(pe.sv.ID, "/tx/up dir/empty"); err != nil {
+	if err := e.Mkdir(pe.sv.ID, "/tenaxfer-test/up dir/empty"); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.Rename(pe.sv.ID, "/tx/up dir", "/tx/moved"); err != nil {
+	if err := e.Rename(pe.sv.ID, "/tenaxfer-test/up dir", "/tenaxfer-test/moved"); err != nil {
 		t.Fatal(err)
 	}
-	l, err := e.ListDir(pe.sv.ID, "/tx/moved")
+	l, err := e.ListDir(pe.sv.ID, "/tenaxfer-test/moved")
 	if err != nil || len(l) != 3 {
 		t.Fatalf("list after rename: %+v %v", l, err)
 	}
 	out := filepath.Join(ev.ldir, "back")
-	if _, err := e.EnqueueDownload(pe.sv.ID, []string{"/tx/moved/velký soubor+%.bin", "/tx/moved/malý.txt"}, out, false); err != nil {
+	if _, err := e.EnqueueDownload(pe.sv.ID, []string{"/tenaxfer-test/moved/velký soubor+%.bin", "/tenaxfer-test/moved/malý.txt"}, out, false); err != nil {
 		t.Fatal(err)
 	}
 	waitDone(t, e, 120*time.Second)
@@ -554,7 +554,7 @@ func TestAzureAzurite(t *testing.T) {
 			t.Fatalf("download %s verified=%q", v.Name, v.Verified)
 		}
 	}
-	if err := e.Delete(pe.sv.ID, []string{"/tx"}); err != nil {
+	if err := e.Delete(pe.sv.ID, []string{"/tenaxfer-test"}); err != nil {
 		t.Fatal(err)
 	}
 }
