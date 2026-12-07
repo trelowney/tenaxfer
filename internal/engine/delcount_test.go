@@ -86,3 +86,36 @@ func TestDeleteCountsFiles(t *testing.T) {
 		})
 	}
 }
+
+// Deleting a symlink to a folder on an SMB share deletes the link only – never the folder it points to.
+func TestSMBDeleteDoesNotFollowSymlink(t *testing.T) {
+	pe := newSMBEnv(t)
+	e := pe.engine(settings(4, 1))
+	defer e.Close()
+	keep := filepath.Join(pe.rdir, "keep")
+	os.MkdirAll(keep, 0o777)
+	randFile(t, filepath.Join(keep, "precious.bin"), 100)
+	os.MkdirAll(filepath.Join(pe.rdir, "tree"), 0o777)
+	randFile(t, filepath.Join(pe.rdir, "tree", "a.bin"), 100)
+	if err := os.Symlink("../keep", filepath.Join(pe.rdir, "tree", "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("keep", filepath.Join(pe.rdir, "toplink")); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{keep, filepath.Join(pe.rdir, "tree")} { // the Samba user (not root) must be able to delete
+		os.Chmod(p, 0o777)
+	}
+	os.Chmod(filepath.Join(pe.rdir, "tree", "a.bin"), 0o666)
+	for _, p := range []string{"toplink", "tree"} {
+		if err := e.DeleteCount(pe.sv.ID, []string{pe.rp(p)}, nil); err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+		if _, err := os.Stat(filepath.Join(keep, "precious.bin")); err != nil {
+			t.Fatalf("deleting %s deleted the link's target: %v", p, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(pe.rdir, "tree")); !os.IsNotExist(err) {
+		t.Fatalf("tree not deleted: %v", err)
+	}
+}

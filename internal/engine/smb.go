@@ -185,7 +185,23 @@ func (f *smbFS) Stat(p string) (os.FileInfo, error) {
 	return fi, nil
 }
 
-func (f *smbFS) Lstat(p string) (os.FileInfo, error) { return f.Stat(p) }
+// Lstat: a symlink or junction is reported as itself (never as its target) – deleting one must delete only the
+// link, never walk into what it points to.
+func (f *smbFS) Lstat(p string) (os.FileInfo, error) {
+	name, rel := smbSplit(p)
+	if name == "" || rel == "" {
+		return f.Stat(p)
+	}
+	sh, err := f.share(name)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := sh.Lstat(rel)
+	if err != nil {
+		return nil, smbErr("stat", p, err)
+	}
+	return fi, nil
+}
 
 func (f *smbFS) Mkdir(p string) error {
 	sh, rel, err := f.at("mkdir", p)
@@ -269,7 +285,40 @@ func (f *smbFS) RemoveAllCount(p string, n func()) error {
 	} else if rel == "" {
 		return Errf("a whole share cannot be deleted: %w", ErrUnsupported)
 	}
-	return removeAllN(f, p, f.Remove, n)
+	fi, err := f.Lstat(p)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	return f.removeTree(p, fi, n)
+}
+
+// removeTree: tries to delete p itself FIRST and walks into it only when that fails (a non-empty folder).
+// Samba shows a symlink inside a share as an ordinary folder, so its type cannot be known up front – but
+// deleting it removes only the link. (The same order as the library's RemoveAll.)
+func (f *smbFS) removeTree(p string, fi os.FileInfo, n func()) error {
+	err := f.Remove(p)
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		if err == nil && !fi.IsDir() && n != nil {
+			n()
+		}
+		return nil
+	}
+	if !fi.IsDir() || fi.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return err
+	}
+	l, lerr := f.ReadDir(p)
+	if lerr != nil {
+		return lerr
+	}
+	for _, e := range l {
+		if err := f.removeTree(path.Join(p, e.Name()), e, n); err != nil {
+			return err
+		}
+	}
+	return f.Remove(p)
 }
 
 func (f *smbFS) RemoveAll(p string) error {
