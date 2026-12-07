@@ -26,7 +26,7 @@ func TestConnectionCaps(t *testing.T) {
 	defer cancel()
 	hold := make(chan struct{})
 	got := make(chan string, 16)
-	grab := func(sv Server, n int) {
+	grab := func(ctx context.Context, sv Server, n int, hold chan struct{}) { // channels passed in: no shared variable
 		for i := 0; i < n; i++ {
 			go e.withConnT(ctx, sv, time.Minute, func(*Conn) error { got <- sv.ID; <-hold; return nil })
 		}
@@ -46,8 +46,8 @@ func TestConnectionCaps(t *testing.T) {
 		case <-time.After(700 * time.Millisecond):
 		}
 	}
-	grab(ev.sv, 3)
-	grab(sv2, 3)
+	grab(ctx, ev.sv, 3, hold)
+	grab(ctx, sv2, 3, hold)
 	count(3, "total cap 3 over two servers")
 	s.MaxConnsTotal = 5
 	if _, err := e.SetSettings(s); err != nil {
@@ -68,11 +68,11 @@ func TestConnectionCaps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel = context.WithCancel(context.Background())
-	defer cancel()
-	hold = make(chan struct{})
-	defer close(hold)
-	grab(own, 4)
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	hold2 := make(chan struct{})
+	defer close(hold2)
+	grab(ctx2, own, 4, hold2)
 	count(2, "server's own limit 2")
 	if (Server{Conns: 0}).connLimit(12) != 12 || (Server{Proto: "nntps"}).connLimit(12) != defaultNewsConns || (Server{Conns: 500}).connLimit(12) != 100 {
 		t.Fatal("connLimit defaults")
