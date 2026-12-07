@@ -60,7 +60,7 @@ func (w *editWatcher) start(serverID, remote string) error {
 	w.mu.Unlock()
 	os.MkdirAll(filepath.Dir(local), 0o755)
 	os.Remove(local)
-	w.a.eng.EnqueueExact(serverID, engine.Download, []engine.Transfer{{Remote: remote, Local: local}}, "", true, false)
+	w.a.e().EnqueueExact(serverID, engine.Download, []engine.Transfer{{Remote: remote, Local: local}}, "", true, false)
 	w.changed()
 	return nil
 }
@@ -117,7 +117,7 @@ func (w *editWatcher) watch(e *editEntry) {
 		if time.Since(stableSince) < 1500*time.Millisecond {
 			continue
 		}
-		r := w.a.eng.EnqueueExact(e.ServerID, engine.Upload, []engine.Transfer{{Remote: e.Remote, Local: e.Local}}, "", false, false)
+		r := w.a.e().EnqueueExact(e.ServerID, engine.Upload, []engine.Transfer{{Remote: e.Remote, Local: e.Local}}, "", false, false)
 		w.mu.Lock()
 		if r.Added == 0 { // the previous version is still uploading → try again shortly
 			e.pending = true

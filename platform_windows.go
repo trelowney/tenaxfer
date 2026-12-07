@@ -249,9 +249,9 @@ func (p *platform) onReady() {
 	show.Click(p.a.showWindow)
 	systray.AddSeparator()
 	stop := systray.AddMenuItem(engine.T("Stop all"), engine.T("Stop transfers and disconnect"))
-	stop.Click(func() { go p.a.eng.StopAll() })
+	stop.Click(func() { go p.a.e().StopAll() })
 	res := systray.AddMenuItem(engine.T("Resume all"), "")
-	res.Click(func() { p.a.eng.ResumeAll() })
+	res.Click(func() { p.a.e().ResumeAll() })
 	systray.AddSeparator()
 	quit := systray.AddMenuItem(engine.T("Quit"), engine.T("Quit Tenaxfer (transfers resume on the next start)"))
 	quit.Click(p.a.Quit)
@@ -263,7 +263,7 @@ func (p *platform) onReady() {
 // the icon offers nothing (the X button quits anyway). Not hidden (NIS_HIDDEN proved unreliable),
 // really removed.
 func (p *platform) applyTray() {
-	on := p.a.eng.Settings().CloseToTray
+	on := p.a.e().Settings().CloseToTray
 	p.trayHide.Store(!on)
 	switch {
 	case !on:

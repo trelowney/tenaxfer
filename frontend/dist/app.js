@@ -1812,10 +1812,9 @@ async function step(name, fn, warnMs = 5000) {
 
 async function boot() {
   const t0 = performance.now();
-  // language + theme before anything renders – but never wait more than 5 s for them (the rest arrives later)
-  const late = A().GetSettings();
-  let cfg0 = await step("settings", () => Promise.race([late, new Promise((r) => setTimeout(r, 5000))]));
-  if (!cfg0) { cfg0 = {}; late.then((s) => { uiLog("start: settings arrived late"); fillQuick(s); }).catch(() => {}); }
+  // the program may still be loading its saved state (a big queue takes a while) – wait until it is ready
+  await step("program start", () => A().Ready(), 10000);
+  const cfg0 = (await step("settings", () => A().GetSettings())) || {}; // language + theme before anything renders
   setLang(cfg0.lang); setTheme(cfg0.theme); translateDOM(document.body);
   const f = parseFloat(localStorage.getItem("tenaxfer.split"));
   if (f) { $("#pL").style.flex = `0 0 ${f * 100}%`; $("#pR").style.flex = "1 1 0"; }

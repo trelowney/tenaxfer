@@ -24,12 +24,17 @@ type App struct {
 	eng     *engine.Engine
 	dataDir string
 	uiLogs  atomic.Int32 // LogUI lines this run
-	winOnce sync.Once
-	nzbOnce sync.Once
-	winStop chan struct{}
-	awake   func(bool)
-	plat    *platform
-	secrets *engine.FileSecrets
+	// Wails runs startup in parallel with loading the window: a call from the window can arrive before the
+	// engine exists (with a big queue, loading takes a while). Such a call used to panic, Wails swallowed it and
+	// never answered – the window waited forever (no servers, no queue). Now calls wait for these.
+	engReady chan struct{} // closed once a.eng is set
+	ready    chan struct{} // closed at the end of startup
+	winOnce  sync.Once
+	nzbOnce  sync.Once
+	winStop  chan struct{}
+	awake    func(bool)
+	plat     *platform
+	secrets  *engine.FileSecrets
 
 	emitMu   sync.Mutex
 	lastEmit time.Time
@@ -173,6 +178,9 @@ func (a *App) startup(ctx context.Context) {
 		os.Exit(1)
 	}
 	a.secrets = sec
+	if d, _ := time.ParseDuration(os.Getenv("TENAXFER_TEST_START_DELAY")); d > 0 { // CI: a slow start (big queue, sleeping disk)
+		time.Sleep(d)
+	}
 	eng, err := engine.New(a.dataDir, sec)
 	if err != nil {
 		engine.Log.Printf("start failed: %v", err)
@@ -181,6 +189,7 @@ func (a *App) startup(ctx context.Context) {
 		os.Exit(1)
 	}
 	a.eng = eng
+	close(a.engReady)
 	a.awake = keepAwake()
 	a.edits = newEditWatcher(a)
 	eng.OnChange = a.onChange
@@ -193,6 +202,19 @@ func (a *App) startup(ctx context.Context) {
 	runtime.OnFileDrop(ctx, func(x, y int, paths []string) {
 		runtime.EventsEmit(ctx, "drop", map[string]any{"x": x, "y": y, "paths": paths})
 	})
+	close(a.ready)
+}
+
+// e: the engine – waits until startup has created it (see engReady).
+func (a *App) e() *engine.Engine {
+	<-a.engReady
+	return a.eng
+}
+
+// Ready: the window asks first and gets the answer only when startup has finished.
+func (a *App) Ready() bool {
+	<-a.ready
+	return true
 }
 
 func (a *App) onItemDone(it engine.Item) {
@@ -284,7 +306,7 @@ func (a *App) checkFinished(v []engine.ItemView, active bool) {
 }
 
 func (a *App) notify(title, body string) {
-	if a.eng != nil && !a.eng.Settings().Notify {
+	if a.eng != nil && !a.e().Settings().Notify {
 		return
 	}
 	go notifyOS(a.dataDir, title, body)
@@ -295,12 +317,12 @@ func (a *App) beforeClose(ctx context.Context) bool {
 	a.stMu.Lock()
 	quitting := a.quitting
 	a.stMu.Unlock()
-	if !quitting && a.eng.Settings().CloseToTray && a.plat != nil && a.plat.hasTray() {
+	if !quitting && a.e().Settings().CloseToTray && a.plat != nil && a.plat.hasTray() {
 		runtime.WindowHide(ctx)
 		return true // transfers keep running, the window is in the tray
 	}
 	busy := 0
-	for _, it := range a.eng.Snapshot() {
+	for _, it := range a.e().Snapshot() {
 		if it.Status == engine.StRunning || it.Status == engine.StRetrying || it.Status == engine.StVerifying {
 			busy++
 		}
@@ -333,7 +355,7 @@ func (a *App) shutdown(ctx context.Context) {
 		a.edits.stopAll()
 	}
 	if a.eng != nil {
-		a.eng.Close()
+		a.e().Close()
 	}
 	if a.awake != nil {
 		a.awake(false)
@@ -347,17 +369,17 @@ func (a *App) shutdown(ctx context.Context) {
 
 // ---------- servers ----------
 
-func (a *App) Servers() []engine.Server { return a.eng.Servers() }
+func (a *App) Servers() []engine.Server { return a.e().Servers() }
 
 // SaveServer: setSecret=false → password/passphrase unchanged.
 func (a *App) SaveServer(s engine.Server, secret string, setSecret bool) (engine.Server, error) {
 	if setSecret {
-		return a.eng.SaveServer(s, &secret)
+		return a.e().SaveServer(s, &secret)
 	}
-	return a.eng.SaveServer(s, nil)
+	return a.e().SaveServer(s, nil)
 }
 
-func (a *App) DeleteServer(id string) error { return a.eng.DeleteServer(id) }
+func (a *App) DeleteServer(id string) error { return a.e().DeleteServer(id) }
 
 type ConnectResult struct {
 	Home    string                `json:"home"`
@@ -366,19 +388,19 @@ type ConnectResult struct {
 }
 
 func (a *App) Connect(id string) (ConnectResult, error) {
-	home, err := a.eng.Home(id)
+	home, err := a.e().Home(id)
 	if err != nil {
 		var uh *engine.UnknownHostError
 		if errors.As(err, &uh) {
-			return ConnectResult{HostKey: a.eng.PendingHostKey(id)}, nil
+			return ConnectResult{HostKey: a.e().PendingHostKey(id)}, nil
 		}
 		return ConnectResult{}, errors.New(humanize(err))
 	}
-	return ConnectResult{Home: home, Caps: a.eng.Caps(id)}, nil
+	return ConnectResult{Home: home, Caps: a.e().Caps(id)}, nil
 }
 
-func (a *App) AcceptHost(id, fingerprint string) error { return a.eng.AcceptHost(id, fingerprint) }
-func (a *App) Disconnect(id string)                    { a.eng.Disconnect(id) }
+func (a *App) AcceptHost(id, fingerprint string) error { return a.e().AcceptHost(id, fingerprint) }
+func (a *App) Disconnect(id string)                    { a.e().Disconnect(id) }
 
 func humanize(err error) string {
 	s := err.Error()
@@ -442,13 +464,13 @@ func (a *App) SetMasterPassword(old, new string) error {
 // ---------- server: browser ----------
 
 func (a *App) ListDir(id, dir string) ([]engine.Entry, error) {
-	l, err := a.eng.ListDir(id, dir)
+	l, err := a.e().ListDir(id, dir)
 	return l, wrap(err)
 }
 
 // FreeSpace / LocalFree: free space (bytes); -1 = unknown.
 func (a *App) FreeSpace(id, dir string) int64 {
-	if n, ok := a.eng.FreeSpace(id, dir); ok {
+	if n, ok := a.e().FreeSpace(id, dir); ok {
 		return n
 	}
 	return -1
@@ -473,20 +495,20 @@ func (a *App) Mkdir(id, dir, name string) error {
 	if err := validName(name); err != nil {
 		return err
 	}
-	return wrap(a.eng.Mkdir(id, path.Join(dir, name)))
+	return wrap(a.e().Mkdir(id, path.Join(dir, name)))
 }
 
 func (a *App) Rename(id, from, newName string) error {
 	if err := validName(newName); err != nil {
 		return err
 	}
-	return wrap(a.eng.Rename(id, from, path.Join(path.Dir(from), newName)))
+	return wrap(a.e().Rename(id, from, path.Join(path.Dir(from), newName)))
 }
 
-func (a *App) Delete(id string, paths []string) error { return wrap(a.eng.Delete(id, paths)) }
+func (a *App) Delete(id string, paths []string) error { return wrap(a.e().Delete(id, paths)) }
 
 func (a *App) Chmod(id string, paths []string, perm uint32) error {
-	return wrap(a.eng.Chmod(id, paths, perm))
+	return wrap(a.e().Chmod(id, paths, perm))
 }
 
 // ---------- this PC: left panel ----------
@@ -529,7 +551,7 @@ func (a *App) LocalStart() string {
 }
 
 func (a *App) localStart() string {
-	if d := a.eng.Settings().DownloadDir; d != "" {
+	if d := a.e().Settings().DownloadDir; d != "" {
 		if fi, err := os.Stat(d); err == nil && fi.IsDir() {
 			return d
 		}
@@ -636,7 +658,7 @@ func (a *App) Download(id string, paths []string, localDir string, force bool) (
 	if localDir == "" {
 		localDir = a.LocalStart()
 	}
-	r, err := a.eng.EnqueueDownloadChecked(id, paths, localDir, false, force)
+	r, err := a.e().EnqueueDownloadChecked(id, paths, localDir, false, force)
 	return r, wrap(err)
 }
 
@@ -652,7 +674,7 @@ func (a *App) OpenRemote(id, p string) (engine.EnqueueResult, error) {
 	if local, err := engine.SafeJoin(dir, path.Base(p)); err == nil {
 		os.Remove(local) // always a fresh copy
 	}
-	r, err := a.eng.EnqueueDownload(id, []string{p}, dir, true)
+	r, err := a.e().EnqueueDownload(id, []string{p}, dir, true)
 	return r, wrap(err)
 }
 
@@ -661,7 +683,7 @@ func (a *App) OpenNZB(id, nzbPath, localDir string, force bool) (engine.EnqueueR
 	if localDir == "" {
 		localDir = a.LocalStart()
 	}
-	r, err := a.eng.EnqueueNZB(id, nzbPath, localDir, force)
+	r, err := a.e().EnqueueNZB(id, nzbPath, localDir, force)
 	return r, wrap(err)
 }
 
@@ -677,39 +699,39 @@ func (a *App) PickFiles(title string) []string {
 }
 
 func (a *App) UploadPaths(id, remoteDir string, paths []string, force bool) (engine.EnqueueResult, error) {
-	r, err := a.eng.EnqueueUploadChecked(id, paths, remoteDir, force)
+	r, err := a.e().EnqueueUploadChecked(id, paths, remoteDir, force)
 	return r, wrap(err)
 }
 
-func (a *App) StartNow(ids []string) { a.eng.StartNow(ids) }
-func (a *App) Redo(ids []string)     { a.eng.Redo(ids) }
+func (a *App) StartNow(ids []string) { a.e().StartNow(ids) }
+func (a *App) Redo(ids []string)     { a.e().Redo(ids) }
 
 // SetBookmarks: favourite folders on the server (stored with the server in servers.json).
 func (a *App) SetBookmarks(id string, list []string) error {
-	for _, s := range a.eng.Servers() {
+	for _, s := range a.e().Servers() {
 		if s.ID == id {
 			s.Bookmarks = list
-			_, err := a.eng.SaveServer(s, nil)
+			_, err := a.e().SaveServer(s, nil)
 			return wrap(err)
 		}
 	}
 	return engine.Err("unknown server")
 }
 
-func (a *App) Queue() []engine.ItemView        { return a.eng.Snapshot() }
-func (a *App) Stop(ids []string)               { go a.eng.Pause(ids) }
-func (a *App) Resume(ids []string)             { a.eng.Resume(ids) }
-func (a *App) StopAll()                        { go a.eng.StopAll() }
-func (a *App) ResumeAll()                      { a.eng.ResumeAll() }
-func (a *App) Remove(ids []string)             { go a.eng.Remove(ids) }
-func (a *App) ClearDone()                      { a.eng.ClearDone() }
-func (a *App) Move(ids []string, where string) { a.eng.Move(ids, where) }
-func (a *App) Usage() []engine.UsageView       { return a.eng.Usage() }
-func (a *App) ResetUsage(iface string)         { a.eng.ResetUsage(iface) }
-func (a *App) OverrideDataLimit()              { a.eng.OverrideDataLimit(); a.eng.ResumeAll() }
+func (a *App) Queue() []engine.ItemView        { return a.e().Snapshot() }
+func (a *App) Stop(ids []string)               { go a.e().Pause(ids) }
+func (a *App) Resume(ids []string)             { a.e().Resume(ids) }
+func (a *App) StopAll()                        { go a.e().StopAll() }
+func (a *App) ResumeAll()                      { a.e().ResumeAll() }
+func (a *App) Remove(ids []string)             { go a.e().Remove(ids) }
+func (a *App) ClearDone()                      { a.e().ClearDone() }
+func (a *App) Move(ids []string, where string) { a.e().Move(ids, where) }
+func (a *App) Usage() []engine.UsageView       { return a.e().Usage() }
+func (a *App) ResetUsage(iface string)         { a.e().ResetUsage(iface) }
+func (a *App) OverrideDataLimit()              { a.e().OverrideDataLimit(); a.e().ResumeAll() }
 func (a *App) Interfaces() []engine.NetIface   { return engine.ListInterfaces() }
-func (a *App) FallbackActive() bool            { return a.eng.FallbackActive() }
-func (a *App) GetSettings() engine.Settings    { return a.eng.Settings() }
+func (a *App) FallbackActive() bool            { return a.e().FallbackActive() }
+func (a *App) GetSettings() engine.Settings    { return a.e().Settings() }
 func (a *App) Version() string                 { return version }
 
 // LogUI: errors and start-up progress of the window (JavaScript) into tenaxfer.log – otherwise a broken window
@@ -727,7 +749,7 @@ func (a *App) CopyText(s string) { runtime.ClipboardSetText(a.ctx, s) }
 func (a *App) OpenDataDir()      { openFile(a.dataDir) }
 func (a *App) OpenLog()          { openFile(filepath.Join(a.dataDir, "tenaxfer.log")) }
 func (a *App) SetSettings(s engine.Settings) (engine.Settings, error) {
-	r, err := a.eng.SetSettings(s)
+	r, err := a.e().SetSettings(s)
 	if err == nil && a.plat != nil {
 		a.plat.applyTray()
 	}
@@ -742,11 +764,11 @@ type StatusInfo struct {
 }
 
 func (a *App) Status() StatusInfo {
-	p, why := a.eng.ScheduleState()
+	p, why := a.e().ScheduleState()
 	a.stMu.Lock()
 	ad := a.afterDone
 	a.stMu.Unlock()
-	return StatusInfo{SchedPaused: p, SchedWhy: why, Fallback: a.eng.FallbackActive(), AfterDone: ad}
+	return StatusInfo{SchedPaused: p, SchedWhy: why, Fallback: a.e().FallbackActive(), AfterDone: ad}
 }
 
 // ---------- synchronization ----------
@@ -756,11 +778,11 @@ func (a *App) PlanSync(id, remoteDir, localDir string, up bool) (engine.SyncPlan
 	if up {
 		d = engine.Upload
 	}
-	p, err := a.eng.PlanSync(id, remoteDir, localDir, d)
+	p, err := a.e().PlanSync(id, remoteDir, localDir, d)
 	return p, wrap(err)
 }
 
-func (a *App) RunSync(p engine.SyncPlan) engine.EnqueueResult { return a.eng.RunSync(p) }
+func (a *App) RunSync(p engine.SyncPlan) engine.EnqueueResult { return a.e().RunSync(p) }
 
 // ---------- when finished ----------
 
@@ -794,7 +816,7 @@ func (a *App) DoAfterDone(mode string) error {
 		a.Quit()
 		return nil
 	case "shutdown", "sleep", "hibernate":
-		a.eng.Close() // save state (resumes after wake / power-on)
+		a.e().Close() // save state (resumes after wake / power-on)
 		return powerAction(mode)
 	}
 	return nil

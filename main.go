@@ -18,7 +18,7 @@ var version = "dev"
 
 func main() {
 	afterUpdate(os.Args) // started by the previous version after an update: wait until it has quit
-	app := &App{dataDir: dataDir()}
+	app := &App{dataDir: dataDir(), engReady: make(chan struct{}), ready: make(chan struct{})}
 	err := wails.Run(&options.App{
 		Title:     "Tenaxfer",
 		Width:     1200,

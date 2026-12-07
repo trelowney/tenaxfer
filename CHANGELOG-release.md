@@ -1,5 +1,9 @@
 **Tenaxfer-Setup.exe** installs Tenaxfer for your Windows user (no admin rights needed) and keeps it up to date by itself. **Tenaxfer.exe** is the portable version: run it from any folder; its data is stored in the `Tenaxfer-data` folder next to it. Both update themselves from now on.
 
+**Fix in v0.7.2 – the cause of the empty window**
+- The cause found: the window starts loading at the same time as the program loads its saved state. With a big queue (or a disk that is just waking up) that takes longer, and the window's first questions (settings, servers) came too early – they were never answered, so the window stayed empty and did not even offer updates. Now every question from the window waits until the program is ready. v0.7.1 already got around it after 5 seconds; v0.7.2 removes the cause.
+- Tested on Windows in CI with a 1500-item queue and a deliberately slow start.
+
 **Fix in v0.7.1 – the window always loads**
 - Fixed: on some starts the window stayed empty – no servers, an empty queue and empty panels – while transfers kept running in the background. The window now loads the servers and the queue on their own, independently of this PC's disks and folders; a disk, folder or Windows call that does not answer can delay only the left panel, never the rest.
 - The queue is saved to disk outside the engine lock, so a slow disk can no longer hold up the window.
