@@ -337,5 +337,3 @@ button.mini.x { font-size: 11px; }
 #signin-st { flex: 1; }
 #signin-st.ok { color: var(--ok, #2e7d32); }
 #signin-st.bad { color: var(--err); }
-.gapp { display: flex; gap: 6px; }
-.gapp input { flex: 1; min-width: 0; }

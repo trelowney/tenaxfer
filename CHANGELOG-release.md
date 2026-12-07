@@ -1,5 +1,10 @@
 **Tenaxfer-Setup.exe** installs Tenaxfer for your Windows user (no admin rights needed) and keeps it up to date by itself. **Tenaxfer.exe** is the portable version: run it from any folder; its data is stored in the `Tenaxfer-data` folder next to it. Both update themselves from now on.
 
+**New in v0.10.0 – MEGA two-factor sign-in, more clouds**
+- **MEGA with two-factor sign-in**: when connecting (or on Test) Tenaxfer asks for the code from your authenticator app. The MEGA session is then kept encrypted, so the code is needed again only when MEGA ends the session (or after you change the password).
+- **More cloud services** in the Cloud type, sorted so the list stays short: *Most used* (OneDrive, Dropbox, Google Drive, Box, pCloud), *More – sign-in in the browser* (Yandex Disk, HiDrive, Put.io, premiumize.me) and *More – name and password or a key* (Koofr, Mail.ru Cloud, OpenDrive, PikPak, 1Fichier, Pixeldrain, Gofile, Internet Archive). Each shows only the fields it needs, with a hint where to find its app password or key. A name and password are tried right away – a wrong one is reported at sign-in, not later.
+- Nothing changes for your existing servers.
+
 **New in v0.9.0 – OneDrive, Dropbox, Google Drive, Box and pCloud**
 - New server type **Cloud**: pick the service and click **Sign in** – the service's page opens in your browser, you allow access there and Tenaxfer never sees your password. The sign-in is stored encrypted like every password and renewed by itself.
 - It works through [rclone](https://rclone.org), a free tool that Tenaxfer downloads on first use (about 32 MB, a fixed version checked by its checksum) and runs only inside your PC. If it stops or crashes, Tenaxfer starts it again: an interrupted download resumes where it stopped, an interrupted upload starts over. Files are verified by the service's own checksum (MD5 or SHA-1).

@@ -382,9 +382,10 @@ func (a *App) DeleteServer(id string) error { return a.e().DeleteServer(id) }
 func (a *App) RcloneServices() any { return engine.RcloneServices }
 
 // RcloneSignIn: signs a saved cloud entry in – rclone opens the service's page in the browser and this waits
-// until the user allows access (or cancels). clientID/secret: the user's own app (Google Drive).
-func (a *App) RcloneSignIn(id, clientID, clientSecret string) error {
-	if err := a.e().RcloneSignIn(id, clientID, clientSecret); err != nil {
+// until the user allows access (or cancels). vals: what the service asks for (a name and password, a key,
+// Google Drive's own app).
+func (a *App) RcloneSignIn(id string, vals map[string]string) error {
+	if err := a.e().RcloneSignIn(id, vals); err != nil {
 		if errors.Is(err, context.Canceled) {
 			return errors.New("cancelled")
 		}

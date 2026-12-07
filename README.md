@@ -2,7 +2,7 @@
 
 **A file transfer client for Windows that never gets stuck.** Every transfer resumes exactly where it stopped – after a dropped connection, a silent link that just stops sending data, a sleeping laptop, a crash or a restart. Made for mobile hotspots, flaky Wi-Fi and huge files.
 
-Supports **SFTP**, **FTP / FTPS**, **WebDAV**, **S3**, **Azure Blob Storage**, **MEGA**, **OneDrive**, **Dropbox**, **Google Drive**, **Box**, **pCloud**, **SMB** and **Usenet** (`.nzb` downloads). Free and open source (GPL-3.0).
+Supports **SFTP**, **FTP / FTPS**, **WebDAV**, **S3**, **Azure Blob Storage**, **MEGA**, **OneDrive**, **Dropbox**, **Google Drive**, **Box**, **pCloud** (and 12 more clouds), **SMB** and **Usenet** (`.nzb` downloads). Free and open source (GPL-3.0).
 
 ![Tenaxfer – downloading a folder from a NAS, light theme](docs/screenshots/main-light.png)
 
@@ -56,7 +56,7 @@ Most clients notice a dead connection only when the operating system gives up �
 - **Schedule**: pause transfers or limit their speed at chosen times and days of the week
 
 ### Servers and files
-- **SFTP** (password or OpenSSH key), **FTP / FTPS** (explicit and implicit TLS), **WebDAV** (Nextcloud, ownCloud, NAS), **S3** (AWS, Backblaze B2, Wasabi, Cloudflare R2, MinIO…), **Azure Blob Storage** (account key or SAS), **MEGA** (e-mail and password; data encrypted on your PC), **OneDrive, Dropbox, Google Drive, Box, pCloud** (sign-in in your browser, through [rclone](https://rclone.org) – downloaded on first use, checked by its checksum) and **SMB** (Windows / NAS shared folders). **Google Cloud Storage** works as S3: server `storage.googleapis.com` and an HMAC key (Cloud Storage → Settings → Interoperability).
+- **SFTP** (password or OpenSSH key), **FTP / FTPS** (explicit and implicit TLS), **WebDAV** (Nextcloud, ownCloud, NAS), **S3** (AWS, Backblaze B2, Wasabi, Cloudflare R2, MinIO…), **Azure Blob Storage** (account key or SAS), **MEGA** (e-mail and password, two-factor sign-in supported; data encrypted on your PC), **OneDrive, Dropbox, Google Drive, Box, pCloud, Yandex Disk, HiDrive, Put.io, premiumize.me** (sign-in in your browser) and **Koofr, Mail.ru Cloud, OpenDrive, PikPak, 1Fichier, Pixeldrain, Gofile, Internet Archive** (app password or key) – the clouds through [rclone](https://rclone.org), downloaded on first use and checked by its checksum and **SMB** (Windows / NAS shared folders). **Google Cloud Storage** works as S3: server `storage.googleapis.com` and an HMAC key (Cloud Storage → Settings → Interoperability).
 - **Usenet**: open an `.nzb` file (button, drag & drop, or double-click in Explorer) and its files download from your news server – article by article, each checked by CRC32, resuming after every outage. Articles your main server lacks come from your backup servers (order set in Settings). The release is checked and repaired with its `.par2` files (built-in par2cmdline-turbo): recovery files are downloaded only when needed, a repaired file keeps its name, obfuscated files get their real names back; a release that cannot be repaired is given up instead of downloaded for nothing. No unpacking
 - Two panels – this PC and the server – with **panel comparison** (only here / different size / same), filter, hidden files, favourite and recent folders, free space on both sides
 - Rename, delete, new folder, permissions (chmod), copy paths, properties

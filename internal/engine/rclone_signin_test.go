@@ -83,15 +83,19 @@ func TestRcloneSignIn(t *testing.T) {
 	needRclone(t)
 	oa, tokens := fakeOAuth(t)
 	fakeBrowser(t)
-	// pCloud: same sign-in, but it swaps the code for the token at the real api.pcloud.com (not mockable);
-	// OneDrive: after the sign-in rclone asks Microsoft for the account's drive (needs a real account)
-	for _, backend := range []string{"dropbox", "box", "drive"} {
+	// every service signed in in the browser – except pCloud (it swaps the code for the token at the real
+	// api.pcloud.com) and OneDrive (after the sign-in rclone asks Microsoft for the account's drive)
+	for _, svc := range RcloneServices {
+		backend := svc.Backend
+		if !svc.browser() || backend == "pcloud" || backend == "onedrive" {
+			continue
+		}
 		t.Run(backend, func(t *testing.T) {
 			before := tokens.Load()
 			extra := map[string]string{"client_id": "cid", "client_secret": "cs", "auth_url": oa.URL + "/auth", "token_url": oa.URL + "/token"}
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
-			secret, err := RcloneSignIn(ctx, t.TempDir(), backend, extra)
+			secret, err := RcloneSignIn(ctx, t.TempDir(), backend, extra, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -115,7 +119,7 @@ func TestRcloneSignInCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(2*time.Second, cancel)
 	start := time.Now()
-	_, err := RcloneSignIn(ctx, t.TempDir(), "dropbox", nil)
+	_, err := RcloneSignIn(ctx, t.TempDir(), "dropbox", nil, false)
 	if err == nil || time.Since(start) > 10*time.Second {
 		t.Fatalf("err %v after %v", err, time.Since(start))
 	}
@@ -148,16 +152,16 @@ func TestRcloneEngineSignIn(t *testing.T) {
 	if e.RcloneSignedIn(sv.ID) {
 		t.Fatal("signed in before signing in")
 	}
-	if err := e.RcloneSignIn(sv.ID, "", ""); err == nil || !strings.Contains(err.Error(), "own Google app") {
+	if err := e.RcloneSignIn(sv.ID, nil); err == nil || !strings.Contains(err.Error(), "own Google app") {
 		t.Fatalf("no own app: %v", err)
 	}
-	if err := e.RcloneSignIn(sv.ID, " cid ", "cs"); err != nil {
+	if err := e.RcloneSignIn(sv.ID, map[string]string{"client_id": " cid ", "client_secret": "cs"}); err != nil {
 		t.Fatal(err)
 	}
 	if !e.RcloneSignedIn(sv.ID) {
 		t.Fatal("not signed in")
 	}
-	if err := e.RcloneSignIn(sv.ID, "", ""); err != nil { // again: the app from the previous sign-in
+	if err := e.RcloneSignIn(sv.ID, nil); err != nil { // again: the app from the previous sign-in
 		t.Fatal(err)
 	}
 	sec, _ := ev.sec.Get(sv.ID)
@@ -171,7 +175,8 @@ func TestRcloneEngineSignIn(t *testing.T) {
 	if sv, err = e.SaveServer(sv, nil); err != nil || e.RcloneSignedIn(sv.ID) {
 		t.Fatalf("after switching service: %v", err)
 	}
-	if err := e.RcloneSignIn(sv.ID, "cid", "cs"); err != nil || !e.RcloneSignedIn(sv.ID) {
+	rcloneSignInExtra["client_id"], rcloneSignInExtra["client_secret"] = "cid", "cs" // the fake service knows only "cid"
+	if err := e.RcloneSignIn(sv.ID, nil); err != nil || !e.RcloneSignedIn(sv.ID) {
 		t.Fatalf("dropbox: %v", err)
 	}
 }

@@ -969,7 +969,7 @@ const ifaceVal = (sel) => [sel.value, sel.selectedOptions[0]?.dataset.desc || ""
 
 // server types: SFTP is the default and primary one
 const PROTOS = () => [["sftp", "SFTP (SSH)"], ["ftps", t("FTPS – FTP with encryption (AUTH TLS)")], ["ftpsi", t("FTPS implicit (port 990)")], ["ftp", t("FTP without encryption")],
-  ["davs", "WebDAV (HTTPS) – Nextcloud, NAS…"], ["dav", t("WebDAV without encryption (HTTP)")], ["s3", "S3 – AWS, Backblaze B2, Wasabi, R2, MinIO…"], ["azure", "Azure Blob Storage"], ["mega", "MEGA (mega.nz)"], ["rclone", t("Cloud – OneDrive, Dropbox, Google Drive, Box, pCloud")], ["smb", t("SMB – Windows / NAS shared folder")],
+  ["davs", "WebDAV (HTTPS) – Nextcloud, NAS…"], ["dav", t("WebDAV without encryption (HTTP)")], ["s3", "S3 – AWS, Backblaze B2, Wasabi, R2, MinIO…"], ["azure", "Azure Blob Storage"], ["mega", "MEGA (mega.nz)"], ["rclone", t("Cloud – OneDrive, Dropbox, Google Drive, Box, pCloud and more")], ["smb", t("SMB – Windows / NAS shared folder")],
   ["nntps", t("Usenet – news server (encrypted)")], ["nntp", t("Usenet – news server without encryption")]];
 const PORT = { sftp: 22, ftp: 21, ftps: 21, ftpsi: 990, dav: 80, davs: 443, s3: 0, azure: 0, mega: 0, rclone: 0, smb: 445, nntps: 563, nntp: 119 };
 const isNews = (s) => s && (s.proto === "nntps" || s.proto === "nntp");
@@ -1009,7 +1009,7 @@ const PROTO_HINT = {
   dav: "Warning: the password and data travel unencrypted. Files are verified by data samples. An interrupted upload starts over.",
   davs: "Files are verified by data samples (WebDAV provides no hash). An interrupted upload starts over.",
   s3: "Folders = buckets and prefixes. Verified by MD5 (ETag), large objects by data samples. An interrupted upload starts over. Google Cloud Storage: server storage.googleapis.com and an HMAC key (Cloud Storage → Settings → Interoperability).",
-  rclone: "You sign in in your browser – Tenaxfer never sees your password. Works through rclone (a free tool, downloaded on first use, about 32 MB). Verified by the service's own checksum. An interrupted download resumes, an interrupted upload starts over.",
+  rclone: "Most services sign you in in your browser – Tenaxfer never sees that password; the rest with an app password or a key. Tenaxfer keeps only the sign-in, encrypted. Works through rclone (a free tool, downloaded on first use, about 32 MB). Verified by the service's own checksum. An interrupted download resumes, an interrupted upload starts over.",
   mega: "Sign in with the e-mail and password of your MEGA account; with two-factor sign-in Tenaxfer asks for the code when connecting. Data is encrypted on this PC; files are verified by MEGA's own checksum. An interrupted download resumes, an interrupted upload starts over.",
   azure: "Folders = containers and prefixes. Sign in with the storage account name and an access key, or a SAS token. Verified by MD5. An interrupted upload starts over.",
   smb: "Files are verified by data samples. SMB is usually blocked on the internet – use it at home or over a VPN.",
@@ -1156,7 +1156,20 @@ const normSrv = (s) => s && { proto: s.proto || "", name: s.name || "", host: s.
 let rcloneSvc = null;
 async function rcloneOpts(cur) {
   rcloneSvc ||= await A().RcloneServices();
-  return `<option value="" ${cur ? "" : "selected"} disabled>${t("choose…")}</option>` + rcloneSvc.map((r) => `<option value="${esc(r.backend)}" ${r.backend === cur ? "selected" : ""}>${esc(r.name)}</option>`).join("");
+  // grouped – the big ones first, the rest by how you sign in (not one long list)
+  const groups = [["popular", t("Most used")], ["browser", t("More – sign-in in the browser")], ["login", t("More – name and password or a key")]];
+  return `<option value="" ${cur ? "" : "selected"} disabled>${t("choose…")}</option>` + groups.map(([g, label]) => {
+    const l = rcloneSvc.filter((r) => r.group === g);
+    return l.length ? `<optgroup label="${esc(label)}">${l.map((r) => `<option value="${esc(r.backend)}" ${r.backend === cur ? "selected" : ""}>${esc(r.name)}</option>`).join("")}</optgroup>` : "";
+  }).join("");
+}
+// what the chosen service asks for (a name and password, a key, Google Drive's own app) – only to sign in
+function rcloneFields(backend, kept) {
+  const svc = rcloneSvc?.find((r) => r.backend === backend);
+  if (!svc?.fields?.length) return "";
+  const rows = svc.fields.map((f) => `<div class="row"><label>${t(f.label)}</label><input type="${f.secret ? "password" : "text"}" data-k="${esc(f.key)}" autocomplete="off" spellcheck="false" placeholder="${f.keep && kept ? t("unchanged") : ""}"></div>`).join("");
+  const hint = svc.hint ? t(svc.hint, `<a href="#" class="rguide">${t("guide")}</a>`) : t("Filled in to sign in; Tenaxfer keeps only the sign-in, encrypted.");
+  return rows + `<div class="row"><label></label><div class="hint" style="margin:0">${hint}</div></div>`;
 }
 const GAPP_GUIDE = "https://github.com/trelowney/tenaxfer#google-drive";
 
@@ -1169,8 +1182,7 @@ async function serverForm(d) {
     <div class="row"><label>${t("Type")}</label><select id="f-proto">${protoOpts}</select>
       <div class="hint" id="h-proto"></div></div>
     <div class="row" id="r-backend"><label>${t("Service")}</label><select id="f-backend">${await rcloneOpts(s.backend)}</select></div>
-    <div class="row" id="r-gapp"><label>${t("Your Google app")}</label><div class="gapp"><input type="text" id="f-gid" placeholder="${t("Client ID")}" spellcheck="false" autocomplete="off"><input type="password" id="f-gsecret" placeholder="${t("Client secret")}" autocomplete="off"></div>
-      <div class="hint">${t("Google no longer lets rclone sign in with a shared app – create your own free one (about 10 minutes, no fee): {0}. Filled in once; empty = the one from the last sign-in.", `<a href="#" id="gapp-guide">${t("guide")}</a>`)}</div></div>
+    <div id="r-rfields"></div>
     <div class="row" id="r-signin"><label>${t("Account")}</label><div class="inline"><span id="signin-st" class="muted"></span><button id="f-signin">${t("Sign in")}</button></div></div>
     <div class="row"><label>${t("Name")}</label><input type="text" id="f-name" value="${esc(s.name)}" placeholder="${t("e.g. Seedbox (optional)")}"></div>
     <div class="row"><label>${t(t("Server"))}</label><input type="text" id="f-host" value="${esc(s.host)}" placeholder="${t("example.com or IP")}" spellcheck="false"></div>
@@ -1217,7 +1229,12 @@ function bindServerForm(m, d, changed) {
     $("#f-user", m).closest(".row").style.display = cloud ? "none" : "";
     $("#f-secret", m).closest(".row").style.display = cloud ? "none" : "";
     $("#r-backend", m).style.display = $("#r-signin", m).style.display = cloud ? "" : "none";
-    $("#r-gapp", m).style.display = cloud && rcloneSvc?.find((r) => r.backend === $("#f-backend", m).value)?.ownApp ? "" : "none";
+    const rf = $("#r-rfields", m), be = cloud ? $("#f-backend", m).value : "";
+    if (rf.dataset.b !== be) { // re-drawn only when the service changes (keeps what is typed)
+      rf.dataset.b = be;
+      rf.innerHTML = rcloneFields(be, !d.isNew && d.orig?.backend === be);
+      $$(".rguide", rf).forEach((a) => (a.onclick = (e) => { e.preventDefault(); window.runtime.BrowserOpenURL(GAPP_GUIDE); }));
+    }
     $("#f-if", m).closest(".row").style.display = cloud ? "none" : ""; // a connection inside this PC
     if (cloud) signinState();
     $("#l-user", m).textContent = p === "s3" ? "Access key" : p === "azure" ? t("Storage account") : p === "mega" ? t("E-mail") : t("User");
@@ -1240,14 +1257,14 @@ function bindServerForm(m, d, changed) {
     b.textContent = ok ? t("Sign in again") : t("Sign in");
   };
   $("#f-backend", m).onchange = () => { upd(); changed(); };
-  $("#gapp-guide", m).onclick = (e) => { e.preventDefault(); window.runtime.BrowserOpenURL(GAPP_GUIDE); };
   $("#f-signin", m).onclick = async () => {
     const b = $("#f-signin", m), el = $("#signin-st", m);
     if (b.dataset.busy) { A().RcloneCancelSignIn(); return; }
     const r = readServerForm(m, d);
     if (r.error) { el.textContent = r.error; el.className = "bad"; return; }
     b.dataset.busy = "1"; b.textContent = t("Cancel");
-    el.textContent = t("Waiting for the browser – allow access there…"); el.className = "busy";
+    const svc = rcloneSvc?.find((x) => x.backend === r.srv.backend);
+    el.textContent = svc?.group === "login" ? t("Signing in…") : t("Waiting for the browser – allow access there…"); el.className = "busy";
     try {
       // saved first (the sign-in belongs to an entry) – a failed sign-in then leaves one saved entry, not one per try
       const saved = await A().SaveServer({ ...r.srv, id: d.isNew ? "" : d.key }, "", false);
@@ -1255,8 +1272,10 @@ function bindServerForm(m, d, changed) {
       Object.assign(d, { key: saved.id, orig: saved, srv: { ...saved }, secret: "", isNew: false });
       $("#f-name", m).value = saved.name; // the name filled in on saving (the service)
       changed();
-      await A().RcloneSignIn(saved.id, $("#f-gid", m).value, $("#f-gsecret", m).value);
-      $("#f-gid", m).value = $("#f-gsecret", m).value = "";
+      const vals = {};
+      $$("#r-rfields [data-k]", m).forEach((i) => (vals[i.dataset.k] = i.value));
+      await A().RcloneSignIn(saved.id, vals);
+      $$("#r-rfields [data-k]", m).forEach((i) => { i.value = ""; if (i.placeholder === "" && rcloneSvc?.find((x) => x.backend === saved.backend)?.fields?.find((f) => f.key === i.dataset.k)?.keep) i.placeholder = t("unchanged"); });
       delete b.dataset.busy;
       await signinState();
       changed();

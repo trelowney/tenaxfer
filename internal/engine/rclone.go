@@ -58,27 +58,85 @@ const rcloneRemote = "tenaxfer"
 
 var rcloneDownloadBase = "https://github.com/rclone/rclone/releases/download/v" + rcloneVersion + "/"
 
-// RcloneServices: the services offered in the UI (rclone backend name → shown name).
-var RcloneServices = []struct {
-	Backend string `json:"backend"`
-	Name    string `json:"name"`
-	OwnApp  bool   `json:"ownApp,omitempty"` // needs the user's own registered app (client ID + secret)
-}{
-	{"onedrive", "OneDrive", false},
-	{"dropbox", "Dropbox", false},
-	{"drive", "Google Drive", true},
-	{"box", "Box", false},
-	{"pcloud", "pCloud", false},
+// RcloneField: what the user fills in for a service (labels and hints are English UI texts, translated there).
+type RcloneField struct {
+	Key    string `json:"key"`              // rclone's option
+	Label  string `json:"label"`            // shown name
+	Secret bool   `json:"secret,omitempty"` // a password field in the form
+	Keep   bool   `json:"keep,omitempty"`   // empty = the value from the previous sign-in (never one rclone hides)
+}
+
+// RcloneService: a cloud offered in the UI. Group: "popular" (the big ones), "browser" (more – sign-in in
+// the browser), "login" (more – a name and password or a key, checked right after signing in).
+type RcloneService struct {
+	Backend string            `json:"backend"`
+	Name    string            `json:"name"`
+	Group   string            `json:"group"`
+	Fields  []RcloneField     `json:"fields,omitempty"`
+	Hint    string            `json:"hint,omitempty"`
+	Fixed   map[string]string `json:"-"` // set without asking
+}
+
+func (r RcloneService) browser() bool { return r.Group != "login" }
+
+var (
+	fUser   = RcloneField{Key: "user", Label: "User"}
+	fMail   = RcloneField{Key: "user", Label: "E-mail"}
+	fAPIKey = RcloneField{Key: "api_key", Label: "API key", Secret: true}
+)
+
+// RcloneServices: the services offered (rclone backend name → shown name). Only ones whose set-up rclone
+// finishes without further questions (checked by TestRcloneServicesSetUp).
+var RcloneServices = []RcloneService{
+	{Backend: "onedrive", Name: "OneDrive", Group: "popular"},
+	{Backend: "dropbox", Name: "Dropbox", Group: "popular"},
+	{Backend: "drive", Name: "Google Drive", Group: "popular", Fixed: map[string]string{"scope": "drive"},
+		Fields: []RcloneField{{Key: "client_id", Label: "Client ID", Keep: true}, {Key: "client_secret", Label: "Client secret", Secret: true, Keep: true}},
+		Hint:   "Google no longer lets rclone sign in with a shared app – create your own free one (about 10 minutes, no fee): {0}. Filled in once; empty = the one from the last sign-in."},
+	{Backend: "box", Name: "Box", Group: "popular"},
+	{Backend: "pcloud", Name: "pCloud", Group: "popular"},
+
+	{Backend: "yandex", Name: "Yandex Disk", Group: "browser"},
+	{Backend: "hidrive", Name: "HiDrive", Group: "browser"},
+	{Backend: "putio", Name: "Put.io", Group: "browser"},
+	{Backend: "premiumizeme", Name: "premiumize.me", Group: "browser"},
+
+	{Backend: "koofr", Name: "Koofr", Group: "login", Fixed: map[string]string{"provider": "koofr"},
+		Fields: []RcloneField{fMail, {Key: "password", Label: "App password", Secret: true}},
+		Hint:   "Koofr: create an app password in Preferences → Password → App passwords."},
+	{Backend: "mailru", Name: "Mail.ru Cloud", Group: "login",
+		Fields: []RcloneField{fMail, {Key: "pass", Label: "App password", Secret: true}},
+		Hint:   "Mail.ru: create an app password in the account security settings (Passwords for external applications)."},
+	{Backend: "opendrive", Name: "OpenDrive", Group: "login",
+		Fields: []RcloneField{{Key: "username", Label: "User"}, {Key: "password", Label: "Password", Secret: true}}},
+	{Backend: "pikpak", Name: "PikPak", Group: "login",
+		Fields: []RcloneField{fUser, {Key: "pass", Label: "Password", Secret: true}}},
+	{Backend: "fichier", Name: "1Fichier", Group: "login", Fields: []RcloneField{fAPIKey},
+		Hint: "1Fichier: the API key is in Parameters → API Key (premium accounts)."},
+	{Backend: "pixeldrain", Name: "Pixeldrain", Group: "login", Fields: []RcloneField{fAPIKey},
+		Hint: "Pixeldrain: the API key is in your account → API keys."},
+	{Backend: "gofile", Name: "Gofile", Group: "login", Fields: []RcloneField{{Key: "access_token", Label: "API token", Secret: true}},
+		Hint: "Gofile: the API token is on your profile page (premium accounts)."},
+	{Backend: "internetarchive", Name: "Internet Archive", Group: "login",
+		Fields: []RcloneField{{Key: "access_key_id", Label: "Access key"}, {Key: "secret_access_key", Label: "Secret key", Secret: true}},
+		Hint:   "Internet Archive: the keys are at archive.org/account/s3.php."},
 }
 
 // Google Drive: rclone's shared Google sign-in is retired (2026) → the user's own Google app (README).
 // Google Cloud Storage: not here – the S3 server type with an HMAC key (storage.googleapis.com) does it.
 
-func rcloneServiceName(backend string) string {
-	for _, s := range RcloneServices {
-		if s.Backend == backend {
-			return s.Name
+func rcloneService(backend string) (RcloneService, bool) {
+	for _, r := range RcloneServices {
+		if r.Backend == backend {
+			return r, true
 		}
+	}
+	return RcloneService{}, false
+}
+
+func rcloneServiceName(backend string) string {
+	if r, ok := rcloneService(backend); ok {
+		return r.Name
 	}
 	return backend
 }
@@ -612,12 +670,9 @@ func (f *rcloneFS) Hash(p string) (string, string, error) {
 
 // RcloneSignIn: rclone opens the service's sign-in page in the browser and waits until the user allows
 // access; returns the account settings (the server's secret). extra = more settings (e.g. project_number).
-func RcloneSignIn(ctx context.Context, dataDir, backend string, extra map[string]string) (string, error) {
-	ok := false
-	for _, s := range RcloneServices {
-		ok = ok || s.Backend == backend
-	}
-	if !ok {
+// check: list the top folder right after (rclone stores a name and password without trying them).
+func RcloneSignIn(ctx context.Context, dataDir, backend string, extra map[string]string, check bool) (string, error) {
+	if _, ok := rcloneService(backend); !ok {
 		return "", Errf("unknown service %q", backend)
 	}
 	bin, err := rcloneBin(ctx, dataDir)
@@ -630,7 +685,8 @@ func RcloneSignIn(ctx context.Context, dataDir, backend string, extra map[string
 	}
 	defer os.RemoveAll(dir) // holds the new token until it is in the secrets
 	conf := filepath.Join(dir, "rclone.conf")
-	args := []string{"config", "create", rcloneRemote, backend, "--config", conf, "--ask-password=false"} // questions: rclone takes the defaults
+	// questions: rclone takes the defaults; --obscure: passwords typed in plain are stored the way rclone reads them
+	args := []string{"config", "create", rcloneRemote, backend, "--config", conf, "--obscure", "--ask-password=false"}
 	keys := make([]string, 0, len(extra))
 	for k := range extra {
 		keys = append(keys, k)
@@ -678,6 +734,19 @@ func RcloneSignIn(ctx context.Context, dataDir, backend string, extra map[string
 	if err != nil {
 		return "", rcloneErr(lastLine(out.String()))
 	}
+	if check {
+		cmd := exec.CommandContext(cctx, bin, "lsf", rcloneRemote+":", "--max-depth", "1", "--config", conf, "--low-level-retries", "2", "--retries", "1", "--ask-password=false")
+		hideProc(cmd)
+		killWithParent(cmd)
+		var cout bytes.Buffer
+		cmd.Stdout, cmd.Stderr = io.Discard, &cout
+		if err := cmd.Run(); err != nil {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			return "", rcloneErr(rcloneErrLine(cout.String()))
+		}
+	}
 	b, err := json.Marshal(p)
 	return string(b), err
 }
@@ -687,32 +756,39 @@ func lastLine(s string) string {
 	return strings.TrimSpace(l[len(l)-1])
 }
 
-// RcloneSignIn: signs a saved cloud entry in (again) and stores the sign-in as its secret. clientID/secret:
-// the user's own app (Google Drive); empty = the one from the previous sign-in.
-func (e *Engine) RcloneSignIn(id, clientID, clientSecret string) error {
+// RcloneSignIn: signs a saved cloud entry in (again) and stores the sign-in as its secret. vals: what the
+// service asks for (its Fields); a Keep field left empty = its value from the previous sign-in.
+func (e *Engine) RcloneSignIn(id string, vals map[string]string) error {
 	s, ok := e.server(id)
 	if !ok || s.Proto != "rclone" {
 		return Err("unknown server")
 	}
+	svc, ok := rcloneService(s.Backend)
+	if !ok {
+		return Err("pick the cloud service")
+	}
+	var prev map[string]string
+	if old, err := e.secrets.Get(id); err == nil {
+		if p, err := rcloneParams(old); err == nil && p["type"] == s.Backend {
+			prev = p
+		}
+	}
 	extra := map[string]string{}
-	clientID, clientSecret = strings.TrimSpace(clientID), strings.TrimSpace(clientSecret)
-	if clientID == "" {
-		if old, err := e.secrets.Get(id); err == nil {
-			if p, err := rcloneParams(old); err == nil && p["type"] == s.Backend {
-				clientID, clientSecret = p["client_id"], p["client_secret"]
+	for _, f := range svc.Fields {
+		v := strings.TrimSpace(vals[f.Key])
+		if v == "" && f.Keep {
+			v = prev[f.Key]
+		}
+		if v == "" {
+			if s.Backend == "drive" {
+				return fatal(Err("Google Drive needs your own Google app – fill in its client ID and client secret (see the guide)"))
 			}
+			return fatal(Errf("fill in: %s", T(f.Label)))
 		}
+		extra[f.Key] = v
 	}
-	for _, r := range RcloneServices {
-		if r.Backend == s.Backend && r.OwnApp && (clientID == "" || clientSecret == "") {
-			return fatal(Err("Google Drive needs your own Google app – fill in its client ID and client secret (see the guide)"))
-		}
-	}
-	if clientID != "" {
-		extra["client_id"], extra["client_secret"] = clientID, clientSecret
-	}
-	if s.Backend == "drive" {
-		extra["scope"] = "drive"
+	for k, v := range svc.Fixed {
+		extra[k] = v
 	}
 	for k, v := range rcloneSignInExtra {
 		extra[k] = v
@@ -725,7 +801,7 @@ func (e *Engine) RcloneSignIn(id, clientID, clientSecret string) error {
 	e.signInCancel = cancel
 	e.mu.Unlock()
 	defer cancel()
-	secret, err := RcloneSignIn(ctx, e.p.dir, s.Backend, extra)
+	secret, err := RcloneSignIn(ctx, e.p.dir, s.Backend, extra, !svc.browser())
 	if err != nil {
 		return err
 	}
@@ -752,7 +828,19 @@ func (e *Engine) RcloneSignedIn(id string) bool {
 		return false
 	}
 	p, err := rcloneParams(sec)
-	return err == nil && p["type"] == s.Backend && p["token"] != ""
+	if err != nil || p["type"] != s.Backend {
+		return false
+	}
+	svc, _ := rcloneService(s.Backend)
+	if svc.browser() {
+		return p["token"] != ""
+	}
+	for _, f := range svc.Fields { // a name and password / a key: all of them stored
+		if p[f.Key] == "" {
+			return false
+		}
+	}
+	return true
 }
 
 // RcloneCancelSignIn: the user closed the dialog before allowing access in the browser.
@@ -775,4 +863,14 @@ func defaultIface() string {
 	}
 	defer c.Close()
 	return ifaceOfLocal(c.LocalAddr())
+}
+
+// rcloneErrLine: the first ERROR / Failed line rclone printed (the cause; later lines repeat it).
+func rcloneErrLine(out string) string {
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "ERROR") || strings.Contains(l, "Failed") || strings.Contains(l, "CRITICAL") {
+			return strings.TrimSpace(l)
+		}
+	}
+	return lastLine(out)
 }

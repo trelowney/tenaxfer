@@ -253,4 +253,5 @@ var csCatalog = map[string]string{
 	"Google Drive needs your own Google app – fill in its client ID and client secret (see the guide)": "Google Drive potřebuje vaši vlastní Google aplikaci – vyplňte její Client ID a Client secret (viz návod)",
 	"this MEGA account uses two-factor authentication – enter the code from your authenticator app":    "tento účet MEGA používá dvoufázové přihlášení – zadejte kód z ověřovací aplikace",
 	"the two-factor code is wrong or expired – enter the current one":                                  "kód pro dvoufázové přihlášení je špatný nebo prošlý – zadejte aktuální",
+	"fill in: %s": "vyplňte: %s",
 }

@@ -311,11 +311,7 @@ func normServer(s Server) (Server, error) {
 		s.Host = "mega.nz" // one service – the address is only a label
 	}
 	if s.Proto == "rclone" { // a cloud through rclone: the service is the address, the sign-in is the secret
-		known := false
-		for _, r := range RcloneServices {
-			known = known || r.Backend == s.Backend
-		}
-		if !known {
+		if _, known := rcloneService(s.Backend); !known {
 			return s, Err("pick the cloud service")
 		}
 		s.Host, s.User, s.Port, s.Auth, s.KeyPath = rcloneServiceName(s.Backend), "", 0, "password", ""
