@@ -44,10 +44,11 @@ func watchStall(ctx context.Context, c *Conn, timeout time.Duration) func() {
 		t := time.NewTicker(step)
 		defer t.Stop()
 		type sample struct {
-			at time.Time
-			n  int64
+			at      time.Time
+			n       int64
+			replies int64
 		}
-		hist := []sample{{time.Now(), c.Traffic()}}
+		hist := []sample{{time.Now(), c.Traffic(), c.replies.Load()}}
 		for {
 			select {
 			case <-ctx.Done():
@@ -56,18 +57,20 @@ func watchStall(ctx context.Context, c *Conn, timeout time.Duration) func() {
 				return
 			case now := <-t.C:
 				cur := c.Traffic()
+				rep := c.replies.Load()
 				if c.waiting.Load() > 0 { // waiting for the speed limit → restart the window
-					hist = []sample{{now, cur}}
+					hist = []sample{{now, cur, rep}}
 					continue
 				}
-				hist = append(hist, sample{now, cur})
+				hist = append(hist, sample{now, cur, rep})
 				// the oldest sample that is still >= timeout old
 				i := 0
 				for i+1 < len(hist) && now.Sub(hist[i+1].at) >= timeout {
 					i++
 				}
 				hist = hist[i:]
-				if now.Sub(hist[0].at) >= timeout && cur-hist[0].n < StallMinBytes {
+				// little data AND no complete reply from the server within the window = the link is dead
+				if now.Sub(hist[0].at) >= timeout && cur-hist[0].n < StallMinBytes && rep == hist[0].replies {
 					logf("connection %s: no data (%d B in %v) – closing and resuming", c.label, cur-hist[0].n, timeout)
 					c.Close()
 					return

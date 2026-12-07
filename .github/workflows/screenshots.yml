@@ -24,7 +24,9 @@ jobs:
           $shots = @(
             @('main-light','main','light'), @('main-dark','main','dark'),
             @('settings','settings','light'), @('network','network','light'),
-            @('server','server','light'), @('main-cs','main','light','cs')
+            @('server','server','light'), @('main-cs','main','light','cs'),
+            @('news','news','light'), @('news-server','newsserver','light'),
+            @('news-cs','news','dark','cs'), @('settings-cs','settings','light','cs')
           )
           foreach ($s in $shots) {
             $lang = if ($s.Count -gt 3) { $s[3] } else { 'en' }

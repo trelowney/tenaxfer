@@ -34,6 +34,7 @@ type runState struct {
 	schedReq  bool
 	replanReq atomic.Bool
 	hashWait  atomic.Bool // done, waiting for another file's verification to finish (1 per server)
+	abortMsg  string      // .nzb given up (cannot be repaired) → error with this message
 }
 
 type Engine struct {
@@ -57,6 +58,8 @@ type Engine struct {
 	hashSem  map[string]chan struct{} // server → semaphore: at most 1 hash at a time
 	lastTick time.Time
 	noSave   bool // test: simulated crash
+
+	nzbs nzbCache
 
 	browseMu sync.Mutex
 	browse   map[string]*Conn
@@ -138,7 +141,12 @@ func New(dir string, sec Secrets) (*Engine, error) {
 	if e.usage.Days == nil {
 		e.usage.Days = map[string]map[string][2]int64{}
 	}
-	e.pool = newPool(func() int { return e.Settings().MaxConnsPerServer })
+	e.pool = newPool(func(s Server) int {
+		if s.IsNews() {
+			return s.newsConns() // the provider's limit, not the per-server setting
+		}
+		return e.Settings().MaxConnsPerServer
+	})
 	e.limDown, e.limUp = rate.NewLimiter(rate.Inf, chunk), rate.NewLimiter(rate.Inf, chunk)
 	setLimit(e.limDown, e.settings.LimitDownKB)
 	setLimit(e.limUp, e.settings.LimitUpKB)
@@ -254,17 +262,26 @@ func (e *Engine) server(id string) (Server, bool) {
 func (e *Engine) SaveServer(s Server, secret *string) (Server, error) {
 	s.Host = strings.TrimSpace(s.Host)
 	s.User = strings.TrimSpace(s.User)
-	if s.Host == "" || s.User == "" {
+	if s.Host == "" || (s.User == "" && !s.IsNews()) { // some news servers need no login
 		return s, Err("fill in the server and user")
+	}
+	if s.Port == 0 && s.IsNews() {
+		s.Port = nntpPort(s)
 	}
 	if s.Port == 0 {
 		s.Port = 22
+	}
+	if s.Conns < 0 {
+		s.Conns = 0
 	}
 	if s.Auth != "key" {
 		s.Auth = "password"
 	}
 	if s.Name == "" {
 		s.Name = s.User + "@" + s.Host
+		if s.User == "" {
+			s.Name = s.Host
+		}
 	}
 	e.mu.Lock()
 	if s.ID == "" {
@@ -859,6 +876,11 @@ func (e *Engine) ClearDone() {
 }
 
 func (e *Engine) dropLocked(id string) {
+	var nzb string
+	if it := e.byID[id]; it != nil {
+		nzb = it.Nzb
+	}
+	defer e.gcNZBLocked(nzb)
 	delete(e.byID, id)
 	out := e.items[:0]
 	for _, it := range e.items {
@@ -984,6 +1006,9 @@ func (e *Engine) tick() {
 
 var testOnStart func(remote string) // tests: start order
 
+// testAfterFinish: tests close the app exactly when a file has just been finished (renamed).
+var testAfterFinish func(e *Engine)
+
 func (e *Engine) schedule() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -1061,6 +1086,9 @@ func (e *Engine) runItem(ctx context.Context, it *Item, rs *runState) {
 			break
 		}
 	}
+	if err == nil && testAfterFinish != nil {
+		testAfterFinish(e)
+	}
 	e.mu.Lock()
 	e.endOutageLocked(it, rs)
 	delete(e.running, it.ID)
@@ -1068,16 +1096,21 @@ func (e *Engine) runItem(ctx context.Context, it *Item, rs *runState) {
 	switch {
 	case rs.removeReq:
 		e.dropLocked(it.ID)
+	case err == nil:
+		// finished – even when Stop / closing the app came at the same moment: the partial file is already
+		// renamed, so "queued" would download the whole file again on the next start
+		it.Status = StDone
+		it.Error = ""
+		it.Finished = time.Now()
+	case rs.abortMsg != "":
+		it.Status = StError
+		it.Error = rs.abortMsg
 	case rs.pauseReq:
 		it.Status = StPaused
 	case rs.schedReq && e.ctx.Err() == nil: // schedule: waits in the queue for the window to end
 		it.Status = StQueued
 	case ctx.Err() != nil: // app closing: stays queued for the next start
 		it.Status = StQueued
-	case err == nil:
-		it.Status = StDone
-		it.Error = ""
-		it.Finished = time.Now()
 	default:
 		it.Status = StError
 		it.Error = humanErr(err)
@@ -1094,8 +1127,15 @@ func (e *Engine) runItem(ctx context.Context, it *Item, rs *runState) {
 		logf("%s: stopped (Stop) at %d/%d B", it.Remote, it.DoneBytes(), it.Size)
 	}
 	snap := *it
+	hopeless := ""
+	if !removed && it.Nzb != "" && it.MissSize > 0 {
+		hopeless = e.checkHopelessLocked(it.GroupID)
+	}
 	e.saveLocked()
 	e.mu.Unlock()
+	if hopeless != "" {
+		e.event("nzb", hopeless)
+	}
 	if removed {
 		e.cleanupTemp(&snap)
 	}
@@ -1119,6 +1159,9 @@ func (e *Engine) attempt(ctx context.Context, it *Item, rs *runState) error {
 	srv, ok := e.server(it.ServerID)
 	if !ok {
 		return fatal(Err("the server was deleted"))
+	}
+	if it.Nzb != "" {
+		return e.attemptNZB(ctx, it, rs, srv)
 	}
 	if err := e.prepare(ctx, it, srv); err != nil {
 		return err
@@ -1198,6 +1241,7 @@ func (e *Engine) Snapshot() []ItemView {
 	for _, it := range e.items {
 		v := ItemView{Item: *it, Done: it.DoneBytes(), ServerNm: names[it.ServerID]}
 		v.Segments = nil
+		v.Arts = nil // shared with the running download; the UI needs only the totals
 		if it.Dir == Download {
 			v.Name = filepath.Base(it.Local)
 		} else {
@@ -1215,6 +1259,14 @@ func (e *Engine) Snapshot() []ItemView {
 		}
 		// how many connections the file may have: unfinished segments, at most per settings
 		v.Total = min(unfinished(it.Segments), max(1, e.settings.Segments))
+		if it.Nzb != "" {
+			v.Total = 0
+			for _, s := range e.servers {
+				if s.ID == it.ServerID {
+					v.Total = s.newsConns()
+				}
+			}
+		}
 		if it.Status == StVerifying {
 			v.Speed, v.Active, v.Total = 0, 0, 0 // transfer finished; verification has no speed or segments
 			if rs := e.running[it.ID]; rs != nil {

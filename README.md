@@ -2,7 +2,7 @@
 
 **A file transfer client for Windows that never gets stuck.** Every transfer resumes exactly where it stopped – after a dropped connection, a silent link that just stops sending data, a sleeping laptop, a crash or a restart. Made for mobile hotspots, flaky Wi-Fi and huge files.
 
-Supports **SFTP**, **FTP / FTPS**, **WebDAV**, **S3** and **SMB**. Free and open source (GPL-3.0).
+Supports **SFTP**, **FTP / FTPS**, **WebDAV**, **S3**, **SMB** and **Usenet** (`.nzb` downloads). Free and open source (GPL-3.0).
 
 ![Tenaxfer – downloading a folder from a NAS, light theme](docs/screenshots/main-light.png)
 
@@ -54,6 +54,7 @@ Most clients notice a dead connection only when the operating system gives up �
 
 ### Servers and files
 - **SFTP** (password or OpenSSH key), **FTP / FTPS** (explicit and implicit TLS), **WebDAV** (Nextcloud, ownCloud, NAS), **S3** (AWS, Backblaze B2, Wasabi, Cloudflare R2, MinIO…) and **SMB** (Windows / NAS shared folders)
+- **Usenet**: open an `.nzb` file (button, drag & drop, or double-click in Explorer) and its files download from your news server – article by article, each checked by CRC32, resuming after every outage. Articles your server lacks come from your other news servers; a release that cannot be repaired by its `.par2` files is given up instead of downloaded for nothing. Downloading only – no unpacking or repair
 - Two panels – this PC and the server – with **panel comparison** (only here / different size / same), filter, hidden files, favourite and recent folders, free space on both sides
 - Rename, delete, new folder, permissions (chmod), copy paths, properties
 - Remembers the last opened folder for each server
@@ -80,7 +81,7 @@ Most clients notice a dead connection only when the operating system gives up �
 ## Building and tests
 
 - Go + [Wails v2](https://wails.io) (WebView2), plain JavaScript UI in `frontend/dist`
-- `go test ./...` – the resume logic is tested against in-process SFTP / FTP / WebDAV / S3 servers over a deliberately broken network (dropped connections, silent links, throttling, app crashes and restarts); SMB and OpenSSH against real servers
+- `go test ./...` – the resume logic is tested against in-process SFTP / FTP / WebDAV / S3 / NNTP (Usenet) servers over a deliberately broken network (dropped connections, silent links, throttling, app crashes and restarts); SMB and OpenSSH against real servers
 - Windows builds and Windows tests run in CI (`wails build`, installer via Inno Setup); every release is built and published by CI
 - The in-app update is tested end to end in CI on every build – installed and portable, clicked in the real window – and after every release the previous release must update itself from GitHub to the new one, otherwise the release is withdrawn
 

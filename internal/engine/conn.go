@@ -169,11 +169,13 @@ type Conn struct {
 	tr       *traffic
 	socks    *sockets
 	ssh      *ssh.Client // SFTP only (commands on the server, keepalive)
+	nntp     *nntpClient // news server only
 	FS       RemoteFS
 	ping     func() error // per-protocol keepalive; nil = data-flow watchdog only
 	dead     atomic.Bool
 	done     chan struct{}
 	waiting  atomic.Int32 // >0 = a segment waits for the speed limiter (silence is intended, not an outage)
+	replies  atomic.Int64 // complete replies from the server (NNTP: "430 no such article" is tiny but proves the link lives)
 	tm       timeouts
 	once     sync.Once
 	lastUse  time.Time
@@ -183,6 +185,9 @@ func (c *Conn) Close() {
 	c.once.Do(func() {
 		c.dead.Store(true)
 		close(c.done)
+		if c.nntp != nil {
+			c.nntp.quit() // the provider frees the connection right away (otherwise it may count it for minutes)
+		}
 		c.socks.closeAll() // hard: unblocks everything waiting on the socket
 		if c.FS != nil {
 			c.FS.Close()
@@ -544,10 +549,10 @@ type pool struct {
 	idle    map[string][]*Conn
 	slots   map[string]chan struct{}
 	dialing map[string]chan struct{}
-	limit   func() int
+	limit   func(s Server) int
 }
 
-func newPool(limit func() int) *pool {
+func newPool(limit func(s Server) int) *pool {
 	return &pool{idle: map[string][]*Conn{}, slots: map[string]chan struct{}{}, dialing: map[string]chan struct{}{}, limit: limit}
 }
 
@@ -574,7 +579,7 @@ func (p *pool) get(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm 
 func (p *pool) getX(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeouts, extra bool) (*Conn, func(ok bool), error) {
 	slots := make(chan struct{}, 1)
 	if !extra {
-		slots = p.sem(p.slots, s.ID, p.limit())
+		slots = p.sem(p.slots, s.ID, p.limit(s))
 	}
 	select {
 	case slots <- struct{}{}:

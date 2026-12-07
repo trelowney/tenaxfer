@@ -23,6 +23,7 @@ type App struct {
 	eng     *engine.Engine
 	dataDir string
 	winOnce sync.Once
+	nzbOnce sync.Once
 	winStop chan struct{}
 	awake   func(bool)
 	plat    *platform
@@ -94,7 +95,40 @@ func adoptLegacyDir(old, cur string) string {
 	return cur
 }
 
-func (a *App) secondInstance(_ options.SecondInstanceData) { a.showWindow() }
+// secondInstance: Tenaxfer is already running and was started again – e.g. by double-clicking an .nzb file.
+func (a *App) secondInstance(d options.SecondInstanceData) {
+	a.showWindow()
+	if p := nzbArgs(d.Args, d.WorkingDirectory); len(p) > 0 {
+		runtime.EventsEmit(a.ctx, "nzb", p)
+	}
+}
+
+// nzbArgs: existing .nzb files among the command-line arguments.
+func nzbArgs(args []string, wd string) []string {
+	var out []string
+	for _, p := range args {
+		if !strings.EqualFold(filepath.Ext(p), ".nzb") {
+			continue
+		}
+		if !filepath.IsAbs(p) && wd != "" {
+			p = filepath.Join(wd, p)
+		}
+		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// PendingNZB: the .nzb files this start was opened with (once – the UI asks after it has loaded).
+func (a *App) PendingNZB() []string {
+	var p []string
+	a.nzbOnce.Do(func() {
+		wd, _ := os.Getwd()
+		p = nzbArgs(os.Args[1:], wd)
+	})
+	return p
+}
 
 func (a *App) showWindow() {
 	runtime.WindowShow(a.ctx)
@@ -593,6 +627,21 @@ func (a *App) OpenRemote(id, p string) (engine.EnqueueResult, error) {
 	}
 	r, err := a.eng.EnqueueDownload(id, []string{p}, dir, true)
 	return r, wrap(err)
+}
+
+// OpenNZB: the files of an .nzb into localDir/<name of the .nzb>/ from the news server id ("" = the first one).
+func (a *App) OpenNZB(id, nzbPath, localDir string, force bool) (engine.EnqueueResult, error) {
+	if localDir == "" {
+		localDir = a.LocalStart()
+	}
+	r, err := a.eng.EnqueueNZB(id, nzbPath, localDir, force)
+	return r, wrap(err)
+}
+
+func (a *App) PickNZB() []string {
+	files, _ := runtime.OpenMultipleFilesDialog(a.ctx, runtime.OpenDialogOptions{Title: engine.T("Open .nzb"), DefaultDirectory: a.LocalStart(),
+		Filters: []runtime.FileFilter{{DisplayName: "NZB (*.nzb)", Pattern: "*.nzb"}}})
+	return files
 }
 
 func (a *App) PickFiles(title string) []string {

@@ -104,6 +104,7 @@ func (e *Engine) Redo(ids []string) {
 		it.Segments, it.Verified, it.Hash = nil, "", ""
 		it.Attempts, it.Restarts, it.Outages, it.DownMs = 0, 0, 0, 0
 		it.Existing, it.Adopted = false, 0
+		it.Arts, it.ArtsDone, it.Missing = nil, 0, 0
 		it.Finished = time.Time{}
 	}
 	e.saveLocked()

@@ -61,7 +61,8 @@ type Caps struct {
 	ServerExec     bool   `json:"serverExec"`     // commands on the server (sha256sum)
 	Chmod          bool   `json:"chmod"`
 	Truncate       bool   `json:"truncate"`
-	Mtime          bool   `json:"mtime"` // setting the modification time on the server
+	Mtime          bool   `json:"mtime"`          // setting the modification time on the server
+	News           bool   `json:"news,omitempty"` // Usenet: nothing to browse, downloads from .nzb files
 }
 
 // ErrUnsupported: the protocol cannot do the operation (fatal – retrying will not help).
@@ -114,6 +115,8 @@ func protoCaps(proto string) Caps {
 		return Caps{Proto: proto, Mtime: true}
 	case "smb":
 		return Caps{Proto: proto, ParallelUpload: true, ResumeUpload: true, Truncate: true, Mtime: true}
+	case "nntps", "nntp":
+		return Caps{Proto: proto, News: true}
 	}
 	return Caps{Proto: proto}
 }

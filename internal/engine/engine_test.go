@@ -705,3 +705,33 @@ func TestUploadRenameReplyLost(t *testing.T) {
 	}
 	checkFile(t, filepath.Join(ev.rdir, "up", "r.bin"), data)
 }
+
+// Closing the app exactly when a file has just been finished (renamed to its name): it stays done and is not
+// downloaded again on the next start.
+func TestCloseRightAfterFinish(t *testing.T) {
+	ev := newEnv(t)
+	data := randFile(t, filepath.Join(ev.rdir, "f.bin"), 2<<20)
+	e := ev.engine(settings(2, 1))
+	testAfterFinish = func(e *Engine) { e.cancel() } // what Close does first
+	defer func() { testAfterFinish = nil }()
+	e.EnqueueDownload(ev.sv.ID, []string{ev.rp("f.bin")}, ev.ldir, false)
+	waitFor(t, 30*time.Second, "finished", func() bool {
+		_, err := os.Stat(filepath.Join(ev.ldir, "f.bin"))
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return err == nil && len(e.running) == 0
+	})
+	e.Close()
+	testAfterFinish = nil
+	ev.px.fromSrv.Store(0)
+	e2 := ev.engine(settings(2, 1))
+	defer e2.Close()
+	if st := item(e2, 0).Status; st != StDone {
+		t.Fatalf("status after restart: %s", st)
+	}
+	time.Sleep(500 * time.Millisecond)
+	if n := ev.px.fromSrv.Load(); n > 0 {
+		t.Fatalf("downloaded again after restart: %d B", n)
+	}
+	checkFile(t, filepath.Join(ev.ldir, "f.bin"), data)
+}

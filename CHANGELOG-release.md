@@ -1,5 +1,13 @@
 **Tenaxfer-Setup.exe** installs Tenaxfer for your Windows user (no admin rights needed) and keeps it up to date by itself. **Tenaxfer.exe** is the portable version: run it from any folder; its data is stored in the `Tenaxfer-data` folder next to it. Both update themselves from now on.
 
+**New in v0.7.0 – Usenet (.nzb) downloads**
+- **Usenet news servers:** add one under ＋ → type *Usenet* (encrypted or not, with the number of connections your provider allows). Open an `.nzb` file with **Open .nzb…** at the top, drag it into the window, or double-click it in Explorer (the installer offers Tenaxfer for `.nzb` files without taking them over from another app). Its files download into the folder open on the left, in a subfolder named after the `.nzb`.
+- **Resumes like everything else:** every article is fetched and checked (CRC32) on its own and counts as done only once it is on disk – after a dropped connection, a silent hotspot, closing the app or a crash the download continues from the articles already there. Speed limits, the data counter, the network interface choice and the schedule apply as for other servers.
+- **Missing articles:** what your news server lacks (or has damaged) is fetched from your other news servers. What none of them has leaves a gap the release's `.par2` files can repair; the file says so.
+- **Gives up what cannot be repaired** (Settings → Transfers, on by default): when more is missing than the release's `.par2` recovery files can replace, the rest is not downloaded. Recovery files come last, so a hopeless release is recognised before they are fetched.
+- Only downloading – no unpacking and no repair (that stays with your archive and par2 tools).
+- Fixed: closing the app at the very moment a file finished could leave it queued, and the next start downloaded it again.
+
 **Fix in v0.6.1**
 - The “what is new” text in the update window is cleaned of Windows line endings.
 - This is also the first release that v0.6.0 installs by itself. Right after every release, CI on Windows installs the previous release and lets it update itself from GitHub; if that fails, the release is withdrawn.

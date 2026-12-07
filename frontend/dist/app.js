@@ -339,6 +339,17 @@ class Pane {
       this.renderNav();
       return;
     }
+    if (!this.local && st.caps?.news) {
+      // a news server has nothing to browse
+      this.tb.innerHTML = "";
+      empty.innerHTML = `<p>${t("A Usenet news server has no folders to browse.")}</p><p>${t("Open an .nzb file – or drag it here, or double-click it in Explorer – and its files download into the folder open on the left.")}</p><p><button id="nzbHere">${t("Open .nzb…")}</button></p>`;
+      empty.classList.add("show");
+      $("#nzbHere", empty).onclick = () => pickNzb();
+      $(".pane-foot", this.el).textContent = "";
+      this.updateActions();
+      this.renderNav();
+      return;
+    }
     const rows = this.visible();
     // ".." like in Total Commander: double-click = one folder up (not an item, cannot be selected or transferred)
     const upRow = this.hasParent ? `<tr class="updir" data-up="1" title="${t("Up one folder (Backspace)")}"><td class="c-name"><span class="ico dir">▴</span>..</td><td class="c-size"></td><td class="c-date"></td>${this.local ? "" : `<td class="c-mode"></td>`}</tr>` : "";
@@ -387,7 +398,9 @@ class Pane {
     }
   }
   updateActions() {
-    const can = this.ready && other(this).ready;
+    const news = st.connected && st.caps?.news; // nothing to browse or upload on a news server
+    const can = this.ready && other(this).ready && !news;
+    if (news && !this.local) { $$(".pane-actions [data-act]", this.el).forEach((b) => (b.disabled = true)); return; }
     $$(".pane-actions [data-act]", this.el).forEach((b) => {
       const a = b.dataset.act;
       if (a === "download") b.disabled = !can || !this.sel.size || other(this).root;
@@ -642,6 +655,18 @@ function download(paths, localDir) {
   const id = st.cur;
   return enqueueChecked((force) => A().Download(id, paths, localDir, force), t("to download"));
 }
+// .nzb → its files into the folder open on the left (subfolder named after the .nzb), from the selected news server
+async function openNzb(paths) {
+  if (!st.servers.some(isNews)) return toast(t("Add a news server first: ＋ at the top → type Usenet."), true);
+  const dir = panes.L.dir;
+  if (!dir) return toast(t("First open the download folder in the left panel"), true);
+  const id = isNews(st.servers.find((s) => s.id === st.cur)) ? st.cur : "";
+  for (const p of paths) await enqueueChecked((force) => A().OpenNZB(id, p, dir, force), t("to download"));
+}
+async function pickNzb() {
+  const f = await A().PickNZB();
+  if (f?.length) openNzb(f);
+}
 async function downloadTo(paths) {
   const d = await A().PickFolder(t("Download to…"));
   if (d) return download(paths, d);
@@ -733,8 +758,9 @@ async function loadServers() {
     st.cur = st.servers.some((s) => s.id === last) ? last : st.servers[0].id;
   }
   $("#srvSel").innerHTML = st.servers.length
-    ? st.servers.map((s) => `<option value="${esc(s.id)}" ${s.id === st.cur ? "selected" : ""}>${esc(s.name)} (${s.proto ? esc(s.proto) + "://" : ""}${esc(s.user)}@${esc(s.host)})</option>`).join("")
+    ? st.servers.map((s) => `<option value="${esc(s.id)}" ${s.id === st.cur ? "selected" : ""}>${esc(s.name)} (${s.proto ? esc(s.proto) + "://" : ""}${s.user ? esc(s.user) + "@" : ""}${esc(s.host)})</option>`).join("")
     : `<option value="">${t("— no server —")}</option>`;
+  $("#openNzb").hidden = !st.servers.some(isNews);
   updateConn();
 }
 function updateConn(state) {
@@ -813,8 +839,10 @@ const ifaceVal = (sel) => [sel.value, sel.selectedOptions[0]?.dataset.desc || ""
 
 // server types: SFTP is the default and primary one
 const PROTOS = () => [["sftp", "SFTP (SSH)"], ["ftps", t("FTPS – FTP with encryption (AUTH TLS)")], ["ftpsi", t("FTPS implicit (port 990)")], ["ftp", t("FTP without encryption")],
-  ["davs", "WebDAV (HTTPS) – Nextcloud, NAS…"], ["dav", t("WebDAV without encryption (HTTP)")], ["s3", "S3 – AWS, Backblaze B2, Wasabi, R2, MinIO…"], ["smb", t("SMB – Windows / NAS shared folder")]];
-const PORT = { sftp: 22, ftp: 21, ftps: 21, ftpsi: 990, dav: 80, davs: 443, s3: 0, smb: 445 };
+  ["davs", "WebDAV (HTTPS) – Nextcloud, NAS…"], ["dav", t("WebDAV without encryption (HTTP)")], ["s3", "S3 – AWS, Backblaze B2, Wasabi, R2, MinIO…"], ["smb", t("SMB – Windows / NAS shared folder")],
+  ["nntps", t("Usenet – news server (encrypted)")], ["nntp", t("Usenet – news server without encryption")]];
+const PORT = { sftp: 22, ftp: 21, ftps: 21, ftpsi: 990, dav: 80, davs: 443, s3: 0, smb: 445, nntps: 563, nntp: 119 };
+const isNews = (s) => s && (s.proto === "nntps" || s.proto === "nntp");
 const PROTO_HINT = {
   ftp: "Warning: the password and data travel unencrypted. Files are verified by hash only if the server supports HASH, otherwise by data samples.",
   ftps: "Files are verified by hash when the server supports it (FileZilla Server, ProFTPD…), otherwise by data samples. Uploads use one stream and resume.",
@@ -823,6 +851,8 @@ const PROTO_HINT = {
   davs: "Files are verified by data samples (WebDAV provides no hash). An interrupted upload starts over.",
   s3: "Folders = buckets and prefixes. Verified by MD5 (ETag), large objects by data samples. An interrupted upload starts over.",
   smb: "Files are verified by data samples. SMB is usually blocked on the internet – use it at home or over a VPN.",
+  nntps: "Downloads the files of .nzb files (no unpacking or repair). Every article is checked by its CRC32; an interrupted download continues from the articles already on disk. What this server lacks is fetched from your other news servers.",
+  nntp: "Warning: the password and data travel unencrypted. Downloads the files of .nzb files (no unpacking or repair); every article is checked by its CRC32.",
 };
 
 async function editServer(s) {
@@ -848,9 +878,11 @@ async function editServer(s) {
     <div class="row" id="r-key"><label>${t("Key file")}</label><div class="inline"><input type="text" id="f-key" value="${esc(s.keyPath)}" spellcheck="false"><button class="ghost" id="pickKey">${t("Browse…")}</button></div>
       <div class="hint">${t("OpenSSH format (id_ed25519, id_rsa). Convert a PuTTY .ppk in PuTTYgen (Conversions → Export OpenSSH key).")}</div></div>
     <div class="row"><label id="l-secret">${t("Password")}</label><input type="password" id="f-secret" placeholder="${isNew ? "" : t("unchanged")}"></div>
+    <div class="row" id="r-conns"><label>${t("Connections")}</label><input type="number" id="f-conns" value="${s.conns || 8}" min="1" max="100">
+      <div class="hint">${t("How many connections your Usenet provider allows (often 20–50). Fewer is gentler on a slow or mobile link.")}</div></div>
     <div class="row"><label></label><div class="hint" style="margin:0">${t("Stored encrypted in Tenaxfer's data folder (not in Windows).")}</div></div>
     <div class="section">${t("Default folders and network")}</div>
-    <div class="row"><label>${t("On the server")}</label><input type="text" id="f-rdir" value="${esc(s.remoteDir)}" placeholder="${t("home folder")}" spellcheck="false"></div>
+    <div class="row" id="r-rdir"><label>${t("On the server")}</label><input type="text" id="f-rdir" value="${esc(s.remoteDir)}" placeholder="${t("home folder")}" spellcheck="false"></div>
     <div class="row"><label>${t("On this PC")}</label><div class="inline"><input type="text" id="f-ldir" value="${esc(s.localDir)}" placeholder="${t("unchanged")}" spellcheck="false"><button class="ghost" id="pickL">${t("Browse…")}</button></div></div>
     <div class="row"><label>${t("Network interface")}</label><select id="f-if">${ifOpts}</select></div>
     <div class="foot">${isNew ? "" : `<button class="ghost left" data-x="del" style="color:var(--err)">${t("Delete server")}</button>`}
@@ -864,6 +896,9 @@ async function editServer(s) {
         $("#r-key", m).style.display = sftp && auth.value === "key" ? "" : "none";
         $("#r-path", m).style.display = p === "dav" || p === "davs" ? "" : "none";
         $("#r-region", m).style.display = p === "s3" ? "" : "none";
+        const news = p === "nntps" || p === "nntp";
+        $("#r-conns", m).style.display = news ? "" : "none";
+        $("#r-rdir", m).style.display = news ? "none" : "";
         $("#l-user", m).textContent = p === "s3" ? "Access key" : t("User");
         $("#l-secret", m).textContent = sftp && auth.value === "key" ? t("Key passphrase") : p === "s3" ? "Secret key" : t("Password");
         $("#h-proto", m).textContent = t(PROTO_HINT[p] || "");
@@ -882,7 +917,8 @@ async function editServer(s) {
       if (del) del.onclick = () => close({ del: true });
       $('[data-x="1"]', m).onclick = () => {
         const host = $("#f-host", m).value.trim(), user = $("#f-user", m).value.trim();
-        if (!host || !user) return toast(t("Fill in the server and user"), true);
+        const news = proto.value === "nntps" || proto.value === "nntp";
+        if (!host || (!user && !news)) return toast(t("Fill in the server and user"), true);
         const secret = $("#f-secret", m).value;
         const [ifn, ifd] = ifaceVal($("#f-if", m));
         close({
@@ -890,7 +926,7 @@ async function editServer(s) {
             port: +$("#f-port", m).value || 0, user, auth: proto.value === "sftp" ? auth.value : "password",
             path: $("#f-path", m).value.trim(), region: $("#f-region", m).value.trim(),
             keyPath: $("#f-key", m).value.trim(), remoteDir: $("#f-rdir", m).value.trim(), localDir: $("#f-ldir", m).value.trim(),
-            interface: ifn, ifaceDesc: ifd },
+            interface: ifn, ifaceDesc: ifd, conns: news ? Math.max(1, Math.min(100, +$("#f-conns", m).value || 8)) : 0 },
           secret, setSecret: isNew || secret !== "",
         });
       };
@@ -1068,7 +1104,7 @@ function fillRow(el, row, now) {
   setA(b, "className", "badge " + status);
   let lbl = statusLabel[status] ?? status;
   if (!g && status === "retrying" && row.nextTry > now) lbl += " " + t("in {0} s", Math.ceil((row.nextTry - now) / 1000));
-  if (!g && status === "done") lbl = { ok: t("done · SHA-256 matches"), md5: t("done · MD5 matches"), sample: t("done · size and samples match"), skipped: t("done · not verified") }[row.verified] || t("done");
+  if (!g && status === "done") lbl = { ok: t("done · SHA-256 matches"), md5: t("done · MD5 matches"), sample: t("done · size and samples match"), skipped: t("done · not verified"), crc: t("done · every article checked (CRC32)") }[row.verified] || t("done");
   if (g && status === "retrying") lbl = t("resuming ({0})", g.nRetry);
   if (!g && status === "verifying" && row.hashWait) lbl = t("waiting for verification");
   setA(b, "title", !g && status === "verifying" ? (row.hashWait ? t("Another file is being verified on the server right now. Only one at a time is verified so the server is not overloaded; this one is next.") : t("Comparing the SHA-256 checksum of the file on this PC and on the server.")) : "");
@@ -1511,6 +1547,8 @@ async function openSettings(tab = "transfer") {
         <option value="overwrite" ${s.mismatch !== "keep" && s.mismatch !== "rename" ? "selected" : ""}>${t("download again and overwrite (only once finished)")}</option>
         <option value="rename" ${s.mismatch === "rename" ? "selected" : ""}>${t("keep the original, save the new one as “name (1)”")}</option>
         <option value="keep" ${s.mismatch === "keep" ? "selected" : ""}>${t("keep the original and report it (Errors tab)")}</option></select></div>
+      <div class="row"><label>${t("Usenet (.nzb)")}</label><label class="chk"><input type="checkbox" id="s-hopeless" ${s.nzbKeepHopeless ? "" : "checked"}> ${t("give up a download that cannot be repaired")}</label>
+        <div class="hint">${t("When more is missing on your news servers than the release's .par2 files can repair, the rest is not downloaded – it would never work.")}</div></div>
     </div>
     <div class="mtab" data-t="net" hidden>
       <div class="row"><label>${t("Network interface")}</label><select id="s-if">${ifMain}</select>
@@ -1598,7 +1636,7 @@ async function openSettings(tab = "transfer") {
         close({
           ...s, maxFiles: +$("#s-files", m).value, parallelFolders: !$("#s-pfold", m).checked, segments: +$("#s-segs", m).value, minSegmentMB: +$("#s-minseg", m).value,
           maxConnsPerServer: +$("#s-conns", m).value, limitDownKB: mbToKB($("#s-ldown", m).value), limitUpKB: mbToKB($("#s-lup", m).value),
-          verify: $("#s-verify", m).checked, conflict: $("#s-conf", m).value, mismatch: $("#s-mism", m).value,
+          verify: $("#s-verify", m).checked, nzbKeepHopeless: !$("#s-hopeless", m).checked, conflict: $("#s-conf", m).value, mismatch: $("#s-mism", m).value,
           interface: ifn, interfaceDesc: ifd, fallbackIface: fbn, fallbackIfaceDesc: fbd, fallbackAfterSec: +$("#s-fbafter", m).value,
           stallTimeoutSec: +$("#s-stall", m).value, keepaliveSec: +$("#s-ka", m).value, keepaliveWaitSec: +$("#s-kaw", m).value,
           connectTimeoutSec: +$("#s-conn", m).value, maxRetries: +$("#s-retries", m).value, retryMaxDelaySec: +$("#s-delay", m).value,
@@ -1660,6 +1698,8 @@ async function unlockIfNeeded() {
 /* ---------- drag from Explorer (Wails OnFileDrop) ---------- */
 function onOsDrop(d) {
   $$(".pane").forEach((p) => p.classList.remove("dropping"));
+  const nzb = (d.paths || []).filter((p) => /\.nzb$/i.test(p));
+  if (nzb.length) return openNzb(nzb);
   const el = document.elementFromPoint(d.x, d.y);
   if (el?.closest("#pL")) return toast(t("Drag from Explorer onto the right panel (server) – that uploads the files."));
   upload(d.paths || [], panes.R.dir);
@@ -1709,6 +1749,8 @@ async function boot() {
   document.addEventListener("visibilitychange", () => { if (!document.hidden) { renderQueue(); drawGraph(); } });
   window.runtime.EventsOn("edits", (l) => { st.edits = l || []; renderQueue(); });
   window.runtime.EventsOn("drop", onOsDrop);
+  window.runtime.EventsOn("nzb", (paths) => openNzb(paths || []));
+  $("#openNzb").onclick = pickNzb;
   window.runtime.EventsOn("afterdone", afterDoneCountdown);
   window.runtime.EventsOn("update", (p) => {
     const pr = $("#modal .updprog");
@@ -1744,6 +1786,8 @@ async function boot() {
   fixHeadWidths();
   await unlockIfNeeded();
   if (st.cur) connect();
+  const nzb = await A().PendingNZB(); // started by double-clicking an .nzb in Explorer
+  if (nzb?.length) openNzb(nzb);
 }
 if (window.go && window.runtime) boot();
 else window.addEventListener("load", () => { const iv = setInterval(() => { if (window.go && window.runtime) { clearInterval(iv); boot(); } }, 30); });

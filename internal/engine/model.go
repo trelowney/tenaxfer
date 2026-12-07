@@ -28,7 +28,7 @@ const (
 // Server = a saved server entry. The password / passphrase is NEVER here, only in the secret store.
 type Server struct {
 	ID        string   `json:"id"`
-	Proto     string   `json:"proto,omitempty"` // "" = sftp (default); ftp, ftps, ftpsi, dav, davs, s3, smb
+	Proto     string   `json:"proto,omitempty"` // "" = sftp (default); ftp, ftps, ftpsi, dav, davs, s3, smb, nntps, nntp
 	Name      string   `json:"name"`
 	Host      string   `json:"host"`
 	Port      int      `json:"port"`
@@ -42,6 +42,20 @@ type Server struct {
 	Interface string   `json:"interface"`           // "" = as in settings, "-" = automatic, otherwise interface name
 	IfaceDesc string   `json:"ifaceDesc"`           // adapter description – fallback in case Windows renames the adapter
 	Bookmarks []string `json:"bookmarks,omitempty"` // favourite folders on the server
+	Conns     int      `json:"conns,omitempty"`     // news server: connections allowed by the provider (0 = default)
+}
+
+// IsNews: a Usenet news server (downloads from .nzb files only).
+func (s Server) IsNews() bool { return s.Proto == "nntps" || s.Proto == "nntp" }
+
+// defaultNewsConns: most providers allow 20–50; fewer is gentler on a slow link.
+const defaultNewsConns = 8
+
+func (s Server) newsConns() int {
+	if s.Conns > 0 {
+		return min(s.Conns, 100)
+	}
+	return defaultNewsConns
 }
 
 type Segment struct {
@@ -75,8 +89,16 @@ type Item struct {
 	Now          bool      `json:"now,omitempty"`      // "Start now" – outside the order and the files-at-once limit
 	OpenWhenDone bool      `json:"openWhenDone,omitempty"`
 	Edit         bool      `json:"edit,omitempty"` // opened in the editor: when done, watch for changes and upload back
-	Created      time.Time `json:"created"`
-	Finished     time.Time `json:"finished,omitempty"`
+	// Usenet (.nzb): the copy of the .nzb in the data folder, the file's index in it, which articles are
+	// safely on disk (bitmap, base64) and their decoded bytes; articles no news server had.
+	Nzb      string    `json:"nzb,omitempty"`
+	NzbFile  int       `json:"nzbFile,omitempty"`
+	Arts     []byte    `json:"arts,omitempty"`
+	ArtsDone int64     `json:"artsDone,omitempty"`
+	Missing  int       `json:"missing,omitempty"`
+	MissSize int64     `json:"missSize,omitempty"` // their size (estimate from the .nzb)
+	Created  time.Time `json:"created"`
+	Finished time.Time `json:"finished,omitempty"`
 }
 
 func (it *Item) DoneBytes() int64 {
@@ -84,7 +106,7 @@ func (it *Item) DoneBytes() int64 {
 	for _, s := range it.Segments {
 		n += s.Done
 	}
-	return n
+	return n + it.ArtsDone
 }
 
 // partExt: unfinished transfers live under this suffix until verified and renamed.
@@ -147,6 +169,9 @@ type Settings struct {
 	InterfaceDesc     string   `json:"interfaceDesc"`
 
 	NoUpdateCheck bool `json:"noUpdateCheck,omitempty"` // do not look for new versions automatically (default: look once a day)
+	// NzbKeepHopeless: keep downloading an .nzb even when more is missing on the news servers than its
+	// .par2 files can repair (default: give it up – it would never work)
+	NzbKeepHopeless bool `json:"nzbKeepHopeless,omitempty"`
 }
 
 func DefaultSettings() Settings {

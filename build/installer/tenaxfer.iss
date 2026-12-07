@@ -50,6 +50,14 @@ Source: "..\bin\Tenaxfer.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; marks the installed copy: data go to %APPDATA%\Tenaxfer instead of next to the exe
 Filename: "{app}\tenaxfer-installed.ini"; Section: "Tenaxfer"; Key: "installed"; String: "1"
 
+[Registry]
+; .nzb files: Tenaxfer is offered in "Open with" (and opens them when nothing else is set) – an existing
+; default app for .nzb is left alone
+Root: HKCU; Subkey: "Software\Classes\Tenaxfer.nzb"; ValueType: string; ValueName: ""; ValueData: "NZB file"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Tenaxfer.nzb\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\Tenaxfer.exe,0"
+Root: HKCU; Subkey: "Software\Classes\Tenaxfer.nzb\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Tenaxfer.exe"" ""%1"""
+Root: HKCU; Subkey: "Software\Classes\.nzb\OpenWithProgids"; ValueType: string; ValueName: "Tenaxfer.nzb"; ValueData: ""; Flags: uninsdeletevalue
+
 [Icons]
 Name: "{userprograms}\Tenaxfer"; Filename: "{app}\Tenaxfer.exe"
 Name: "{userdesktop}\Tenaxfer"; Filename: "{app}\Tenaxfer.exe"; Tasks: desktopicon

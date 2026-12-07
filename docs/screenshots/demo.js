@@ -8,7 +8,8 @@
   const day = 86400;
 
   localStorage.clear();
-  localStorage.setItem("tenaxfer.server", "nas");
+  const newsScene = scene === "news" || scene === "newsserver";
+  localStorage.setItem("tenaxfer.server", newsScene ? "news" : "nas");
   localStorage.setItem("tenaxfer.compare", "1");
   localStorage.setItem("tenaxfer.split", "0.5");
 
@@ -17,6 +18,7 @@
     { id: "web", proto: "ftps", name: "Web hosting", host: "ftp.example.com", port: 21, user: "deploy", auth: "password" },
     { id: "b2", proto: "s3", name: "Offsite backup", host: "s3.eu-central-003.backblazeb2.com", port: 443, user: "0031a2b4c5d6e7f", auth: "password", region: "eu-central-003" },
     { id: "cloud", proto: "davs", name: "Nextcloud", host: "cloud.example.org", port: 443, user: "alex", auth: "password", path: "/remote.php/dav/files/alex" },
+    { id: "news", proto: "nntps", name: "Usenet", host: "news.example.net", port: 563, user: "alex", auth: "password", conns: 20 },
   ];
 
   const f = (name, size, ago, dir) => ({ name, path: "", size, mtime: now - ago, isDir: !!dir, isLink: false, mode: dir ? "drwxr-xr-x" : "-rw-r--r--", perm: dir ? 0o755 : 0o644 });
@@ -63,6 +65,20 @@
     item({ id: "9", dir: "up", group: "", name: "site-backup-2026-12.zip", size: 1.38 * GB, status: "running", done: 0.61 * GB, speed: 1.2 * MB, active: 1, total: 1, outages: 2, downMs: 9000 }),
   ];
   base[8].serverId = "web"; base[8].serverName = "Web hosting";
+  if (newsScene) {
+    // an .nzb being downloaded: index .par2 done, data parts, recovery volumes last
+    const nz = (o) => ({ ...item({ ...o, group: undefined }), serverId: "news", serverName: "Usenet", group: "Holiday.Video.2026", groupId: "g-nzb",
+      remote: "Holiday.Video.2026/" + o.name, local: "C:\\Users\\alex\\Downloads\\Holiday.Video.2026\\" + o.name, nzb: "nzb/x.nzb" });
+    base.length = 0;
+    base.push(
+      nz({ id: "n1", name: "Holiday.Video.2026.par2", size: 42 * 1024, status: "done", done: 42 * 1024, verified: "crc", finished: new Date().toISOString() }),
+      nz({ id: "n2", name: "Holiday.Video.2026.part01.rar", size: 500 * MB, status: "done", done: 500 * MB, verified: "crc", finished: new Date().toISOString() }),
+      nz({ id: "n3", name: "Holiday.Video.2026.part02.rar", size: 500 * MB, status: "running", done: 312 * MB, speed: 38 * MB, active: 20, total: 20, outages: 1, downMs: 6000 }),
+      nz({ id: "n4", name: "Holiday.Video.2026.part03.rar", size: 500 * MB, status: "queued" }),
+      nz({ id: "n5", name: "Holiday.Video.2026.part04.rar", size: 263 * MB, status: "queued" }),
+      nz({ id: "n6", name: "Holiday.Video.2026.vol00+16.par2", size: 88 * MB, status: "queued" }),
+    );
+  }
   base[8].remote = "/backups/site-backup-2026-12.zip"; base[8].local = "C:\\Users\\alex\\Documents\\Backups\\site-backup-2026-12.zip";
 
   let tick = 0;
@@ -92,7 +108,7 @@
     Usage: [{ iface: "Wi-Fi", today: 21.7 * GB, month: 318 * GB }], Status: { schedPaused: false, schedWhy: "", fallback: false, afterDone: "" },
     Interfaces: [{ name: "Wi-Fi", desc: "Intel(R) Wi-Fi 6E AX211 160MHz", addrs: ["192.168.1.42"] }, { name: "Ethernet 3", desc: "Apple Mobile Device Ethernet", addrs: ["172.20.10.3"] }],
     LocalFree: 412 * GB, FreeSpace: 7.4 * 1024 * GB,
-    Connect: { home: "/volume1", caps: { proto: "sftp", parallelUpload: true, resumeUpload: true, serverExec: true, chmod: true, truncate: true, mtime: true } },
+    Connect: newsScene ? { home: "/", caps: { proto: "nntps", news: true } } : { home: "/volume1", caps: { proto: "sftp", parallelUpload: true, resumeUpload: true, serverExec: true, chmod: true, truncate: true, mtime: true } },
   };
   const calls = {
     Queue: () => snapshot(),
@@ -124,6 +140,8 @@
     if (scene === "settings") { openSettings("transfer"); }
     if (scene === "network") { openSettings("net"); }
     if (scene === "server") { editServer(servers[0]); }
+    if (scene === "news") { st.expanded.add("g-nzb"); renderQueue(); }
+    if (scene === "newsserver") { editServer(servers[4]); }
   };
   window.addEventListener("load", () => window.__demoScene());
 })();
