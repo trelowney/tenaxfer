@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"crypto/md5"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -19,6 +20,7 @@ var errRestart = errors.New("restart")
 var (
 	hex64 = regexp.MustCompile(`[0-9a-fA-F]{64}`)
 	hex32 = regexp.MustCompile(`\b[0-9a-fA-F]{32}\b`)
+	hex40 = regexp.MustCompile(`\b[0-9a-fA-F]{40}\b`)
 )
 
 func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
@@ -72,6 +74,8 @@ func parseHash(out string, kind string, last bool) string {
 	re := hex64
 	if kind == "md5" {
 		re = hex32
+	} else if kind == "sha1" { // only clouds through rclone offer SHA-1
+		re = hex40
 	}
 	m := re.FindAllString(strings.TrimSpace(out), -1)
 	if len(m) == 0 {
@@ -238,6 +242,12 @@ func (e *Engine) verify(ctx context.Context, it *Item, srv Server) (string, erro
 		local, label = l.h.md5, "md5"
 	case "mac": // MEGA: compared on our side against the MAC stored with the file
 		local, label = "the MEGA file MAC", "mac"
+	case "sha1": // some clouds through rclone keep only SHA-1: one more read of the local file, only then
+		h, err := sha1File(ctx, localPath)
+		if err != nil {
+			return "", fatal(Errf("hash of the local file: %w", err))
+		}
+		local, label = h, "sha1"
 	default:
 		// the server cannot hash → at least size + data samples (start, middle, end)
 		release, err := e.hashSlot(ctx, srv.ID) // samples too: one verification per server, on its own connection
@@ -259,7 +269,7 @@ func (e *Engine) verify(ctx context.Context, it *Item, srv Server) (string, erro
 		local, remote, label = "samples", "different", "sample"
 	}
 	if local == remote {
-		logf("%s: %s matches (%s…)", it.Remote, strings.ToUpper(map[string]string{"ok": "sha-256", "md5": "md5", "mac": "mega mac"}[label]), local[:min(16, len(local))])
+		logf("%s: %s matches (%s…)", it.Remote, strings.ToUpper(map[string]string{"ok": "sha-256", "md5": "md5", "mac": "mega mac", "sha1": "sha-1"}[label]), local[:min(16, len(local))])
 		return label, nil
 	}
 	logf("%s: verification MISMATCH (%s) – local %s, server %s", it.Remote, label, local, remote)
@@ -316,4 +326,17 @@ func (e *Engine) megaMAC(ctx context.Context, it *Item, srv Server, local, remot
 		return "mac", "the MEGA file MAC", nil
 	}
 	return "mac", "different", nil
+}
+
+func sha1File(ctx context.Context, p string) (string, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha1.New()
+	if _, err := io.Copy(h, ctxReader{ctx, f}); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }

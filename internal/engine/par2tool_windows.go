@@ -5,9 +5,7 @@ package engine
 import (
 	"archive/zip"
 	"bytes"
-	"crypto/sha256"
 	_ "embed"
-	"encoding/hex"
 	"io"
 	"os"
 	"os/exec"
@@ -73,8 +71,6 @@ func (e *Engine) par2Path() (string, error) {
 	}
 	return "", Err("par2.exe is missing in the build")
 }
-
-func sha256hex(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 
 // hideProc: no console window flashing up (CREATE_NO_WINDOW).
 func hideProc(c *exec.Cmd) {

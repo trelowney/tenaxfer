@@ -1,0 +1,132 @@
+//go:build linux
+
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// fakeOAuth: the service's sign-in page and token endpoint. The "user" allows access at once.
+func fakeOAuth(t *testing.T) (*httptest.Server, *atomic.Int32) {
+	var tokens atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth":
+			q := r.URL.Query()
+			if q.Get("client_id") != "cid" || q.Get("state") == "" {
+				http.Error(w, "bad auth request", 400)
+				return
+			}
+			u, _ := url.Parse(q.Get("redirect_uri"))
+			v := u.Query()
+			v.Set("code", "the-code")
+			v.Set("state", q.Get("state"))
+			u.RawQuery = v.Encode()
+			http.Redirect(w, r, u.String(), http.StatusFound)
+		case "/token":
+			r.ParseForm()
+			if r.Form.Get("code") != "the-code" {
+				http.Error(w, "bad code", 400)
+				return
+			}
+			tokens.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"access_token":"AT-1","token_type":"bearer","refresh_token":"RT-1","expires_in":3600}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &tokens
+}
+
+// fakeBrowser: rclone opens the sign-in page with xdg-open – ours "clicks Allow" by following the redirects.
+func fakeBrowser(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "opened")
+	os.WriteFile(filepath.Join(dir, "xdg-open"), []byte("#!/bin/sh\necho \"$1\" >> "+log+"\n"), 0o755)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	go func() {
+		seen := 0
+		for {
+			select {
+			case <-done:
+				return
+			case <-time.After(50 * time.Millisecond):
+			}
+			b, _ := os.ReadFile(log)
+			l := strings.Fields(string(b))
+			for ; seen < len(l); seen++ {
+				if resp, err := http.Get(l[seen]); err == nil {
+					resp.Body.Close()
+				}
+			}
+		}
+	}()
+}
+
+func TestRcloneSignIn(t *testing.T) {
+	needRclone(t)
+	oa, tokens := fakeOAuth(t)
+	fakeBrowser(t)
+	// pCloud: same sign-in, but it swaps the code for the token at the real api.pcloud.com (not mockable);
+	// OneDrive: after the sign-in rclone asks Microsoft for the account's drive (needs a real account)
+	for _, backend := range []string{"dropbox", "box"} {
+		t.Run(backend, func(t *testing.T) {
+			before := tokens.Load()
+			extra := map[string]string{"client_id": "cid", "client_secret": "cs", "auth_url": oa.URL + "/auth", "token_url": oa.URL + "/token"}
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			secret, err := RcloneSignIn(ctx, t.TempDir(), backend, extra)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var p map[string]string
+			if err := json.Unmarshal([]byte(secret), &p); err != nil {
+				t.Fatal(err)
+			}
+			if p["type"] != backend || !strings.Contains(p["token"], "AT-1") || !strings.Contains(p["token"], "RT-1") || tokens.Load() != before+1 {
+				t.Fatalf("secret %q", secret)
+			}
+		})
+	}
+}
+
+// The user closes the dialog instead of allowing access: the waiting rclone ends at once.
+func TestRcloneSignInCancel(t *testing.T) {
+	needRclone(t)
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "xdg-open"), []byte("#!/bin/sh\n"), 0o755) // the browser opens, nobody clicks
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(2*time.Second, cancel)
+	start := time.Now()
+	_, err := RcloneSignIn(ctx, t.TempDir(), "dropbox", nil)
+	if err == nil || time.Since(start) > 10*time.Second {
+		t.Fatalf("err %v after %v", err, time.Since(start))
+	}
+	// the port rclone listened on for the answer is free again → the next sign-in can start
+	ln, err := (&netListen{}).tcp("127.0.0.1:53682")
+	if err != nil {
+		t.Fatalf("port still taken: %v", err)
+	}
+	ln.Close()
+}
+
+type netListen struct{}
+
+func (netListen) tcp(a string) (interface{ Close() error }, error) { return net.Listen("tcp", a) }

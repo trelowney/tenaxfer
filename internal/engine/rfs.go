@@ -133,7 +133,7 @@ func protoCaps(proto string) Caps {
 		return Caps{Proto: proto, ParallelUpload: true, ResumeUpload: true, Truncate: true, Mtime: true}
 	case "nntps", "nntp":
 		return Caps{Proto: proto, News: true}
-	case "azure", "mega":
+	case "azure", "mega", "rclone":
 		return Caps{Proto: proto}
 	}
 	return Caps{Proto: proto}

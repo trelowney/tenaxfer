@@ -18,11 +18,11 @@ jobs:
       matrix:
         include:
           - shard: protocols
-            args: -run '^Test(FTP|DAV|S3|SMB|Azure)'
+            args: -run '^Test(FTP|DAV|S3|SMB|Azure|Rclone)'
           - shard: chaos
             args: -run '^Test(SharedSlowLink|AppLimitSlow|DownloadSurvives|ServerDownThenBack|StopResumeCycles|UploadSurvives|SilenceDetected|PartialSegments)'
           - shard: rest
-            args: -skip '^Test(FTP|DAV|S3|SMB|Azure|SharedSlowLink|AppLimitSlow|DownloadSurvives|ServerDownThenBack|StopResumeCycles|UploadSurvives|SilenceDetected|PartialSegments)'
+            args: -skip '^Test(FTP|DAV|S3|SMB|Azure|Rclone|SharedSlowLink|AppLimitSlow|DownloadSurvives|ServerDownThenBack|StopResumeCycles|UploadSurvives|SilenceDetected|PartialSegments)'
     name: test-linux (${{ matrix.shard }})
     steps:
       - run: git config --global init.defaultBranch main
@@ -65,6 +65,7 @@ jobs:
         env:
           TENAXFER_SMB: 127.0.0.1:4450
           TENAXFER_SMB_DIR: /srv/smbdata
+          TENAXFER_RCLONE_DL: ${{ runner.temp }}/rclone # the tests download the pinned rclone like the app does
 
   windows-tests:
     runs-on: windows-latest
@@ -81,6 +82,7 @@ jobs:
         run: go test -count=1 -timeout 30m -v ./internal/...
         env:
           TENAXFER_REQUIRE_PAR2: 1 # the par2.exe built into the app – a missing one fails
+          TENAXFER_RCLONE_DL: ${{ runner.temp }}/rclone # the tests download the pinned rclone like the app does
 
   windows:
     runs-on: windows-latest

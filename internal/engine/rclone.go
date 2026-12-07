@@ -1,0 +1,717 @@
+package engine
+
+// Cloud services through rclone (OneDrive, Dropbox, Box, pCloud):
+// services that need a registered OAuth app. rclone (MIT, https://rclone.org) has its own registered apps
+// and does the sign-in itself, so Tenaxfer needs none. rclone is downloaded on first use (a pinned version,
+// checked by SHA-256) and runs locally as an SFTP server (`rclone serve sftp`, 127.0.0.1 only, random
+// password, our own host key); Tenaxfer talks to it over SFTP. Nothing here is used by the other server types.
+//
+// The account settings (rclone's config section with the OAuth token) are the server's secret – encrypted
+// like every password. rclone needs them in a config file: written when its server starts, read back while
+// it runs (rclone renews tokens and saves them there) and deleted when it stops.
+
+import (
+	"archive/zip"
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
+)
+
+const rcloneVersion = "1.76.0"
+
+type rcloneBuild struct{ zip, zipSHA, exe, exeSHA string }
+
+// rcloneBuilds: the files of the pinned release (SHA-256 from its SHA256SUMS and of the unpacked program).
+var rcloneBuilds = map[string]rcloneBuild{
+	"windows/amd64": {"rclone-v1.76.0-windows-amd64.zip", "8b4fd2737ade4e70c057ef4a49deb7cffe94b0fb9d7587c189d149823f21a1dc",
+		"rclone-v1.76.0-windows-amd64/rclone.exe", "acd80683e23151e93bbe0d6ffa74d26e542ec510332f630beecb9944f8d1a623"},
+	"linux/amd64": {"rclone-v1.76.0-linux-amd64.zip", "b00f00b3266c3764413afe599d3ec316f6f43b3e0ea8a0bc1d186d2133e46df7",
+		"rclone-v1.76.0-linux-amd64/rclone", "62e4d3e5432f2c685f1834b8bb342058ff0611c99d048aeb44bb8d8fd611527e"},
+}
+
+var rcloneDownloadBase = "https://github.com/rclone/rclone/releases/download/v" + rcloneVersion + "/"
+
+// RcloneServices: the services offered in the UI (rclone backend name → shown name).
+var RcloneServices = []struct {
+	Backend string `json:"backend"`
+	Name    string `json:"name"`
+}{
+	{"onedrive", "OneDrive"},
+	{"dropbox", "Dropbox"},
+	{"box", "Box"},
+	{"pcloud", "pCloud"},
+}
+
+// Not offered: Google Drive and Google Cloud Storage – rclone's shared Google sign-in is being retired
+// (2026); they would need the user's own registered Google app.
+
+func rcloneServiceName(backend string) string {
+	for _, s := range RcloneServices {
+		if s.Backend == backend {
+			return s.Name
+		}
+	}
+	return backend
+}
+
+var rcloneBinMu sync.Mutex
+
+// rcloneBin: the rclone program in <data>/tools – downloaded once, checked by SHA-256 every time (a damaged
+// or replaced file is downloaded again). TENAXFER_RCLONE = use that one (tests, development).
+func rcloneBin(ctx context.Context, dataDir string) (string, error) {
+	if p := os.Getenv("TENAXFER_RCLONE"); p != "" {
+		return p, nil
+	}
+	b, ok := rcloneBuilds[runtime.GOOS+"/"+runtime.GOARCH]
+	if !ok {
+		return "", Errf("rclone is not available for %s", runtime.GOOS+"/"+runtime.GOARCH)
+	}
+	rcloneBinMu.Lock()
+	defer rcloneBinMu.Unlock()
+	dst := filepath.Join(dataDir, "tools", "rclone-"+rcloneVersion+map[bool]string{true: ".exe"}[runtime.GOOS == "windows"])
+	if x, err := os.ReadFile(dst); err == nil && sha256hex(x) == b.exeSHA {
+		return dst, nil
+	}
+	logf("downloading rclone %s", rcloneVersion)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rcloneDownloadBase+b.zip, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := (&http.Client{Timeout: 10 * time.Minute}).Do(req)
+	if err != nil {
+		return "", Errf("downloading rclone: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", Errf("downloading rclone: HTTP %s", resp.Status)
+	}
+	z, err := io.ReadAll(io.LimitReader(resp.Body, 128<<20))
+	if err != nil {
+		return "", Errf("downloading rclone: %w", err)
+	}
+	if sha256hex(z) != b.zipSHA {
+		return "", fatal(Err("the downloaded rclone does not match its checksum – not used"))
+	}
+	zr, err := zip.NewReader(bytes.NewReader(z), int64(len(z)))
+	if err != nil {
+		return "", err
+	}
+	for _, f := range zr.File {
+		if f.Name != b.exe {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return "", err
+		}
+		x, err := io.ReadAll(io.LimitReader(rc, 256<<20))
+		rc.Close()
+		if err != nil {
+			return "", err
+		}
+		if sha256hex(x) != b.exeSHA {
+			return "", fatal(Err("the downloaded rclone does not match its checksum – not used"))
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+			return "", err
+		}
+		tmp := dst + ".tmp"
+		if err := writeFileSync(tmp, x); err != nil {
+			return "", err
+		}
+		os.Chmod(tmp, 0o700)
+		os.Remove(dst)
+		if err := os.Rename(tmp, dst); err != nil {
+			return "", err
+		}
+		return dst, nil
+	}
+	return "", Err("rclone is missing in the downloaded archive")
+}
+
+// --- account settings (the server's secret) ---
+
+// rcloneParams: the server's secret = rclone's config section as JSON ({"type": "onedrive", "token": …}).
+func rcloneParams(secret string) (map[string]string, error) {
+	var p map[string]string
+	if err := json.Unmarshal([]byte(secret), &p); err != nil || p["type"] == "" {
+		return nil, fatal(Err("not signed in – open Servers…, pick the server and click Sign in"))
+	}
+	return p, nil
+}
+
+func rcloneConfText(p map[string]string) (string, error) {
+	keys := make([]string, 0, len(p))
+	for k, v := range p {
+		if strings.ContainsAny(k+v, "\r\n") || strings.ContainsAny(k, "=[] ") || k == "" {
+			return "", Err("invalid rclone settings")
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	b.WriteString("[r]\n")
+	for _, k := range keys {
+		b.WriteString(k + " = " + p[k] + "\n")
+	}
+	return b.String(), nil
+}
+
+// rcloneReadConf: section [r] of an rclone config file.
+func rcloneReadConf(path string) (map[string]string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	p := map[string]string{}
+	in := false
+	for _, l := range strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n") {
+		l = strings.TrimSpace(l)
+		if strings.HasPrefix(l, "[") {
+			in = l == "[r]"
+			continue
+		}
+		if k, v, ok := strings.Cut(l, "="); in && ok {
+			p[strings.TrimSpace(k)] = strings.TrimSpace(v)
+		}
+	}
+	if p["type"] == "" {
+		return nil, Err("rclone saved no settings")
+	}
+	return p, nil
+}
+
+// --- the local rclone SFTP server, one per server entry, shared by its connections ---
+
+type rcloneServe struct {
+	key     string
+	id      string
+	conf    string
+	port    int
+	pass    string
+	hostKey ssh.PublicKey
+	cmd     *exec.Cmd
+	exited  chan struct{}
+	refs    int
+	idle    *time.Timer
+	sec     Secrets
+	saved   string // the secret as last stored
+}
+
+var (
+	rcloneMu     sync.Mutex
+	rcloneServes = map[string]*rcloneServe{}
+	rcloneIdle   = 2 * time.Minute
+	rcloneListen = regexp.MustCompile(`SFTP server listening on 127\.0\.0\.1:(\d+)`)
+)
+
+// rcloneHostKey: Tenaxfer's own host key for the local rclone server (created once) – the SFTP connection
+// accepts only that key, so nothing asks the user to trust an "unknown server".
+func rcloneHostKey(dir string) (string, ssh.PublicKey, error) {
+	p := filepath.Join(dir, "hostkey")
+	if b, err := os.ReadFile(p); err == nil {
+		if k, err := ssh.ParsePrivateKey(b); err == nil {
+			return p, k.PublicKey(), nil
+		}
+	}
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return "", nil, err
+	}
+	blk, err := ssh.MarshalPrivateKey(priv, "tenaxfer rclone")
+	if err != nil {
+		return "", nil, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", nil, err
+	}
+	if err := writeFileSync(p, pem.EncodeToMemory(blk)); err != nil {
+		return "", nil, err
+	}
+	s, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		return "", nil, err
+	}
+	return p, s.PublicKey(), nil
+}
+
+func rcloneAcquire(ctx context.Context, s Server, sec Secrets, dataDir string) (*rcloneServe, error) {
+	secret, err := sec.Get(s.ID)
+	if err != nil {
+		return nil, err
+	}
+	params, err := rcloneParams(secret)
+	if err != nil {
+		return nil, err
+	}
+	if params["type"] != s.Backend { // the service was changed in the entry after signing in
+		return nil, fatal(Err("not signed in – open Servers…, pick the server and click Sign in"))
+	}
+	key := s.ID + "\x00" + sha256hex([]byte(secret))
+	rcloneMu.Lock()
+	defer rcloneMu.Unlock()
+	if rs := rcloneServes[key]; rs != nil {
+		select {
+		case <-rs.exited: // died (killed, crashed) → start again
+			delete(rcloneServes, key)
+		default:
+			rs.refs++
+			if rs.idle != nil {
+				rs.idle.Stop()
+				rs.idle = nil
+			}
+			return rs, nil
+		}
+	}
+	bin, err := rcloneBin(ctx, dataDir)
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(dataDir, "rclone")
+	keyFile, pub, err := rcloneHostKey(dir)
+	if err != nil {
+		return nil, err
+	}
+	conf := filepath.Join(dir, SafeName(s.ID)+".conf")
+	txt, err := rcloneConfText(params)
+	if err != nil {
+		return nil, err
+	}
+	// a file left by a crash may hold a token renewed since → keep the newer one
+	if old, err := rcloneReadConf(conf); err == nil && old["type"] == params["type"] && old["token"] != params["token"] && old["token"] != "" {
+		params = old
+		if b, err := json.Marshal(old); err == nil {
+			sec.Set(s.ID, string(b))
+			secret = string(b)
+		}
+		txt, _ = rcloneConfText(params)
+	}
+	if err := writeFileSync(conf, []byte(txt)); err != nil {
+		return nil, err
+	}
+	os.Chmod(conf, 0o600)
+	pw := make([]byte, 24)
+	rand.Read(pw)
+	rs := &rcloneServe{key: key, id: s.ID, conf: conf, pass: hex.EncodeToString(pw), hostKey: pub, exited: make(chan struct{}), refs: 1, sec: sec, saved: secret}
+	cmd := exec.Command(bin, "serve", "sftp", "r:", "--config", conf, "--addr", "127.0.0.1:0", "--key", keyFile,
+		"--user", "tenaxfer", "--vfs-cache-mode", "off", "--dir-cache-time", "10s", "--log-level", "NOTICE", "--ask-password=false")
+	cmd.Env = append(os.Environ(), "RCLONE_PASS="+rs.pass) // never on the command line (other programs can read that)
+	hideProc(cmd)
+	killWithParent(cmd)
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, Errf("starting rclone: %w", err)
+	}
+	afterStart(cmd)
+	rs.cmd = cmd
+	ready := make(chan int, 1)
+	var lastErr string
+	var mu sync.Mutex
+	go func() {
+		sc := bufio.NewScanner(stderr)
+		sc.Buffer(make([]byte, 64<<10), 1<<20)
+		for sc.Scan() {
+			l := sc.Text()
+			if m := rcloneListen.FindStringSubmatch(l); m != nil {
+				p, _ := strconv.Atoi(m[1])
+				select {
+				case ready <- p:
+				default:
+				}
+				continue
+			}
+			if strings.Contains(l, "ERROR") || strings.Contains(l, "Failed") || strings.Contains(l, "CRITICAL") {
+				mu.Lock()
+				lastErr = l
+				mu.Unlock()
+			}
+			logf("rclone %s: %s", rcloneServiceName(params["type"]), l)
+		}
+	}()
+	go func() {
+		cmd.Wait()
+		close(rs.exited)
+		rs.saveBack()
+	}()
+	go rs.watchConf()
+	select {
+	case p := <-ready:
+		rs.port = p
+	case <-rs.exited:
+		mu.Lock()
+		defer mu.Unlock()
+		return nil, rcloneErr(lastErr)
+	case <-ctx.Done():
+		cmd.Process.Kill()
+		return nil, ctx.Err()
+	case <-time.After(60 * time.Second):
+		cmd.Process.Kill()
+		return nil, Err("rclone did not start within 60 s")
+	}
+	rcloneServes[key] = rs
+	return rs, nil
+}
+
+// rcloneErr: rclone's last error line → a message for the user.
+func rcloneErr(l string) error {
+	switch {
+	case l == "":
+		return Err("rclone ended without saying why (see the log)")
+	case strings.Contains(l, "token") && (strings.Contains(l, "expired") || strings.Contains(l, "invalid_grant") || strings.Contains(l, "revoked")):
+		return fatal(Err("the sign-in has expired – open Servers…, pick the server and click Sign in again"))
+	}
+	if i := strings.Index(l, ": "); i >= 0 && strings.HasPrefix(l, "20") {
+		l = l[i+2:] // the date
+	}
+	return Errf("rclone: %s", l)
+}
+
+// watchConf: rclone renews the OAuth token while it runs and saves it to the config file – store it.
+func (rs *rcloneServe) watchConf() {
+	t := time.NewTicker(20 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-t.C:
+			rs.saveBack()
+		case <-rs.exited:
+			return
+		}
+	}
+}
+
+func (rs *rcloneServe) saveBack() {
+	rcloneMu.Lock()
+	defer rcloneMu.Unlock()
+	p, err := rcloneReadConf(rs.conf)
+	if err != nil {
+		return
+	}
+	b, err := json.Marshal(p)
+	if err != nil || string(b) == rs.saved {
+		return
+	}
+	if rs.sec.Set(rs.id, string(b)) == nil {
+		rs.saved = string(b)
+		logf("rclone %s: renewed sign-in saved", rcloneServiceName(p["type"]))
+	}
+	select {
+	case <-rs.exited:
+		os.Remove(rs.conf) // the token lives in the encrypted secrets, not in a plain file
+	default:
+	}
+}
+
+func (rs *rcloneServe) release() {
+	rcloneMu.Lock()
+	defer rcloneMu.Unlock()
+	rs.refs--
+	if rs.refs > 0 {
+		return
+	}
+	rs.idle = time.AfterFunc(rcloneIdle, func() {
+		rcloneMu.Lock()
+		stop := rs.refs == 0 && rcloneServes[rs.key] == rs
+		if stop {
+			delete(rcloneServes, rs.key)
+		}
+		rcloneMu.Unlock()
+		if stop {
+			rs.stop()
+		}
+	})
+}
+
+func (rs *rcloneServe) stop() {
+	if rs.cmd != nil && rs.cmd.Process != nil {
+		rs.cmd.Process.Kill()
+	}
+	<-rs.exited
+}
+
+// rcloneStopDir: when the engine closes (Tenaxfer quits) – its rclone servers end too.
+func rcloneStopDir(dataDir string) {
+	dir := filepath.Join(dataDir, "rclone") + string(filepath.Separator)
+	rcloneMu.Lock()
+	all := []*rcloneServe{}
+	for k, rs := range rcloneServes {
+		if strings.HasPrefix(rs.conf, dir) {
+			all = append(all, rs)
+			delete(rcloneServes, k)
+		}
+	}
+	rcloneMu.Unlock()
+	for _, rs := range all {
+		rs.stop()
+	}
+}
+
+// rcloneKillServer: tests – the local rclone dies (like a crash); the next connection starts it again.
+func rcloneKillServer(id string) bool {
+	rcloneMu.Lock()
+	defer rcloneMu.Unlock()
+	for _, rs := range rcloneServes {
+		if rs.id == id {
+			rs.cmd.Process.Kill()
+			return true
+		}
+	}
+	return false
+}
+
+func dialRclone(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeouts) (*Conn, error) {
+	if _, err := sec.Get(s.ID); errors.Is(err, ErrLocked) {
+		return nil, err
+	}
+	rs, err := rcloneAcquire(ctx, s, sec, filepath.Dir(hk.path))
+	if err != nil {
+		if ctx.Err() == nil {
+			logf("rclone %s: %v", s.Name, err)
+		}
+		return nil, err
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			rs.release()
+		}
+	}()
+	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(rs.port))
+	k := &sockets{tm: tm, tr: &traffic{}}
+	label := rcloneServiceName(s.Backend)
+	raw, err := k.dial(ctx, label, address, true)
+	if err != nil {
+		return nil, err
+	}
+	raw.SetDeadline(time.Now().Add(tm.dial + 10*time.Second))
+	stop := context.AfterFunc(ctx, func() { raw.Close() })
+	sc, chans, reqs, err := ssh.NewClientConn(raw, address, &ssh.ClientConfig{
+		User: "tenaxfer", Auth: []ssh.AuthMethod{ssh.Password(rs.pass)}, HostKeyCallback: ssh.FixedHostKey(rs.hostKey), Timeout: tm.dial,
+	})
+	stop()
+	if err != nil {
+		raw.Close()
+		return nil, Errf("connecting to rclone: %w", err)
+	}
+	raw.SetDeadline(time.Time{})
+	cl := ssh.NewClient(sc, chans, reqs)
+	// writes strictly in order: rclone without a local cache cannot write out of order
+	sf, err := sftp.NewClient(cl, sftp.UseConcurrentReads(true), sftp.UseConcurrentWrites(false))
+	if err != nil {
+		cl.Close()
+		return nil, err
+	}
+	if tm.primary && tm.result != nil {
+		tm.result(nil)
+	}
+	logf("connected %s (rclone %s)", label, rcloneVersion)
+	c := newConn(s, label, tm, k)
+	c.ssh = cl
+	c.FS = &rcloneFS{sftpFS: sftpFS{sf}, ssh: cl, rs: rs}
+	c.ping = func() error {
+		_, _, err := cl.SendRequest("keepalive@openssh.com", true, nil)
+		return err
+	}
+	go c.keepalive()
+	ok = true
+	return c, nil
+}
+
+// rcloneFS: SFTP to the local rclone; what the cloud cannot do is switched off in Caps.
+type rcloneFS struct {
+	sftpFS
+	ssh  *ssh.Client
+	rs   *rcloneServe
+	once sync.Once
+}
+
+func (f *rcloneFS) Caps() Caps                                 { return protoCaps("rclone") }
+func (f *rcloneFS) Chmod(string, os.FileMode) error            { return ErrUnsupported }
+func (f *rcloneFS) Truncate(string, int64) error               { return ErrUnsupported }
+func (f *rcloneFS) Chtimes(string, time.Time, time.Time) error { return nil }
+func (f *rcloneFS) FreeSpace(string) (int64, error)            { return 0, ErrUnsupported }
+
+func (f *rcloneFS) Close() error {
+	err := f.sftpFS.Close()
+	f.once.Do(f.rs.release)
+	return err
+}
+
+// rcloneEscape: rclone's SFTP server splits a command's arguments at spaces and unescapes backslashes
+// (quotes are not understood).
+func rcloneEscape(p string) string {
+	var b strings.Builder
+	for _, r := range p {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/._-", r)) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// Hash: the hash the cloud keeps for the file (MD5 or SHA-1, depending on the service) – the service
+// computed it from what it stored, so it is a real check of the transfer.
+func (f *rcloneFS) Hash(p string) (string, string, error) {
+	for _, h := range []struct{ cmd, kind string }{{"md5sum", "md5"}, {"sha1sum", "sha1"}} {
+		ss, err := f.ssh.NewSession()
+		if err != nil {
+			return "", "", err
+		}
+		out, err := ss.CombinedOutput(h.cmd + " " + rcloneEscape(p))
+		ss.Close()
+		if err != nil {
+			if strings.Contains(string(out), "not supported") {
+				continue
+			}
+			return "", "", Errf("hash of %s: %s", p, strings.TrimSpace(string(out)))
+		}
+		if sum := parseHash(string(out), h.kind, false); sum != "" {
+			return h.kind, sum, nil
+		}
+	}
+	return "", "", ErrUnsupported
+}
+
+// --- sign-in ---
+
+// RcloneSignIn: rclone opens the service's sign-in page in the browser and waits until the user allows
+// access; returns the account settings (the server's secret). extra = more settings (e.g. project_number).
+func RcloneSignIn(ctx context.Context, dataDir, backend string, extra map[string]string) (string, error) {
+	ok := false
+	for _, s := range RcloneServices {
+		ok = ok || s.Backend == backend
+	}
+	if !ok && os.Getenv("TENAXFER_RCLONE_ANY") == "" {
+		return "", Errf("unknown service %q", backend)
+	}
+	bin, err := rcloneBin(ctx, dataDir)
+	if err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(filepath.Join(dataDir), "rclone-signin-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(dir) // holds the new token until it is in the secrets
+	conf := filepath.Join(dir, "rclone.conf")
+	args := []string{"config", "create", "r", backend, "--config", conf, "--ask-password=false"} // questions: rclone takes the defaults
+	keys := make([]string, 0, len(extra))
+	for k := range extra {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if v := strings.TrimSpace(extra[k]); v != "" {
+			args = append(args, k+"="+v)
+		}
+	}
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, bin, args...)
+	hideProc(cmd)
+	killWithParent(cmd)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	err = cmd.Run()
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if cctx.Err() != nil {
+		return "", Err("the sign-in was not finished within 10 minutes")
+	}
+	// non-interactive mode answers with JSON when it needs another answer it cannot pick by default
+	var q struct {
+		State  string
+		Option *struct{ Name, Help string }
+		Error  string
+	}
+	if s := bytes.TrimSpace(out.Bytes()); bytes.HasPrefix(s, []byte("{")) && json.Unmarshal(s, &q) == nil && (q.State != "" || q.Error != "") {
+		if q.Error != "" {
+			return "", Errf("rclone: %s", q.Error)
+		}
+		name := ""
+		if q.Option != nil {
+			name = q.Option.Name
+		}
+		return "", Errf("rclone needs another setting (%s) – this service cannot be set up here yet", name)
+	}
+	if err != nil {
+		return "", rcloneErr(lastLine(out.String()))
+	}
+	p, err := rcloneReadConf(conf)
+	if err != nil {
+		return "", rcloneErr(lastLine(out.String()))
+	}
+	b, err := json.Marshal(p)
+	return string(b), err
+}
+
+func lastLine(s string) string {
+	l := strings.Split(strings.TrimSpace(s), "\n")
+	return strings.TrimSpace(l[len(l)-1])
+}
+
+// RcloneSignIn: signs a saved cloud entry in (again) and stores the sign-in as its secret.
+func (e *Engine) RcloneSignIn(id string) error {
+	s, ok := e.server(id)
+	if !ok || s.Proto != "rclone" {
+		return Err("unknown server")
+	}
+	ctx, cancel := context.WithCancel(e.ctx)
+	e.mu.Lock()
+	if e.signInCancel != nil {
+		e.signInCancel()
+	}
+	e.signInCancel = cancel
+	e.mu.Unlock()
+	defer cancel()
+	secret, err := RcloneSignIn(ctx, e.p.dir, s.Backend, nil)
+	if err != nil {
+		return err
+	}
+	if err := e.secrets.Set(id, secret); err != nil {
+		return err
+	}
+	e.pool.dropServer(id) // old connections still use the previous sign-in
+	logf("%s: signed in", s.Name)
+	return nil
+}
+
+// RcloneCancelSignIn: the user closed the dialog before allowing access in the browser.
+func (e *Engine) RcloneCancelSignIn() {
+	e.mu.Lock()
+	if e.signInCancel != nil {
+		e.signInCancel()
+		e.signInCancel = nil
+	}
+	e.mu.Unlock()
+}
+
+func sha256hex(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }

@@ -30,7 +30,7 @@ const (
 // Server = a saved server entry. The password / passphrase is NEVER here, only in the secret store.
 type Server struct {
 	ID        string   `json:"id"`
-	Proto     string   `json:"proto,omitempty"` // "" = sftp (default); ftp, ftps, ftpsi, dav, davs, s3, smb, nntps, nntp
+	Proto     string   `json:"proto,omitempty"` // "" = sftp (default); ftp, ftps, ftpsi, dav, davs, s3, smb, azure, mega, rclone, nntps, nntp
 	Name      string   `json:"name"`
 	Host      string   `json:"host"`
 	Port      int      `json:"port"`
@@ -45,6 +45,7 @@ type Server struct {
 	IfaceDesc string   `json:"ifaceDesc"`           // adapter description – fallback in case Windows renames the adapter
 	Bookmarks []string `json:"bookmarks,omitempty"` // favourite folders on the server
 	Conns     int      `json:"conns,omitempty"`     // connections allowed by the server / provider (0 = default)
+	Backend   string   `json:"backend,omitempty"`   // rclone: the cloud service (rclone backend name, e.g. onedrive)
 }
 
 // IsNews: a Usenet news server (downloads from .nzb files only).

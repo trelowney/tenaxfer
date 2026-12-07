@@ -38,27 +38,28 @@ type runState struct {
 }
 
 type Engine struct {
-	p        paths
-	mu       sync.Mutex
-	settings Settings
-	servers  []Server
-	items    []*Item
-	byID     map[string]*Item
-	running  map[string]*runState
-	secrets  Secrets
-	hk       *hostKeys
-	pool     *pool
-	dirty    bool
-	ctx      context.Context
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
-	loopDone chan struct{}
-	saver    *queueSaver // writes queue.json outside the lock
-	kickCh   chan struct{}
-	hashIdx  map[string]int           // server → index of the hash command that works there
-	hashSem  map[string]chan struct{} // server → semaphore: at most 1 hash at a time
-	lastTick time.Time
-	noSave   bool // test: simulated crash
+	p            paths
+	mu           sync.Mutex
+	settings     Settings
+	servers      []Server
+	items        []*Item
+	byID         map[string]*Item
+	running      map[string]*runState
+	secrets      Secrets
+	hk           *hostKeys
+	pool         *pool
+	dirty        bool
+	ctx          context.Context
+	cancel       context.CancelFunc
+	wg           sync.WaitGroup
+	loopDone     chan struct{}
+	saver        *queueSaver // writes queue.json outside the lock
+	kickCh       chan struct{}
+	hashIdx      map[string]int           // server → index of the hash command that works there
+	hashSem      map[string]chan struct{} // server → semaphore: at most 1 hash at a time
+	signInCancel context.CancelFunc       // a running rclone sign-in
+	lastTick     time.Time
+	noSave       bool // test: simulated crash
 
 	nzbs nzbCache
 	post map[string]bool // .nzb groups whose .par2 check / repair is running
@@ -193,6 +194,7 @@ func (e *Engine) Close() {
 		sv.flush()
 	}
 	e.saveUsage()
+	rcloneStopDir(e.p.dir)
 }
 
 func (e *Engine) saveUsage() {
@@ -307,6 +309,20 @@ func normServer(s Server) (Server, error) {
 	s.User = strings.TrimSpace(s.User)
 	if s.Proto == "mega" && s.Host == "" {
 		s.Host = "mega.nz" // one service – the address is only a label
+	}
+	if s.Proto == "rclone" { // a cloud through rclone: the service is the address, the sign-in is the secret
+		known := false
+		for _, r := range RcloneServices {
+			known = known || r.Backend == s.Backend
+		}
+		if !known {
+			return s, Err("pick the cloud service")
+		}
+		s.Host, s.User, s.Port, s.Auth, s.KeyPath = rcloneServiceName(s.Backend), "", 0, "password", ""
+		if s.Name == "" {
+			s.Name = s.Host
+		}
+		return s, nil
 	}
 	if s.Host == "" || (s.User == "" && !s.IsNews()) { // some news servers need no login
 		return s, Err("fill in the server and user")

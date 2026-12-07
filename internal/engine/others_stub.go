@@ -18,6 +18,8 @@ func dialOther(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm time
 		return dialAzure(ctx, s, sec, hk, tm)
 	case "mega":
 		return dialMEGA(ctx, s, sec, hk, tm)
+	case "rclone":
+		return dialRclone(ctx, s, sec, hk, tm)
 	case "nntps", "nntp":
 		return dialNNTP(ctx, s, sec, hk, tm)
 	}
