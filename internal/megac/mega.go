@@ -485,6 +485,7 @@ func (m *Mega) api_request(r []byte) (buf []byte, err error) {
 		// Send request
 		resp, err = m.client.Do(req)
 		if err != nil {
+			err = stripURL(err) // the URL carries the session id – never in an error text
 			continue
 		}
 
@@ -529,6 +530,7 @@ func (m *Mega) api_request(r []byte) (buf []byte, err error) {
 			// Send the new request
 			resp, err = m.client.Do(req)
 			if err != nil {
+				err = stripURL(err)
 				continue
 			}
 
@@ -2177,7 +2179,7 @@ func (m *Mega) pollEvents() {
 
 			// process the event if we can
 			if process != nil {
-				err := process(evRaw)
+				err := safeProcess(process, evRaw)
 				if err != nil {
 					m.logf("pollEvents: Error processing event %q '%s': %v", gev.Cmd, evRaw, err)
 				}

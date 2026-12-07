@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"strings"
@@ -114,6 +115,10 @@ func megaLoginErr(err error) error {
 		return fatal(Err("MEGA has blocked this account"))
 	case errors.Is(err, megac.ERATELIMIT), errors.Is(err, megac.ETOOMANY):
 		return Err("MEGA refuses more sign-ins for now (too many) – try again later")
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = ue.Err
 	}
 	return Errf("MEGA sign-in: %w", err)
 }
@@ -216,11 +221,16 @@ func megaErr(op, p string, err error) error {
 	case errors.Is(err, megac.EMACMISMATCH):
 		return Errf("%s %s: the data does not match MEGA's checksum", op, p)
 	}
-	var ue interface{ Unwrap() error }
-	if errors.As(err, &ue) && strings.Contains(err.Error(), "://") {
-		err = errors.Unwrap(err) // url.Error: the temporary data address is not worth showing
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = ue.Err // the temporary data address is a capability – never in an error text or the log
 	}
 	return Errf("%s %s: %w", op, p, err)
+}
+
+// megaBadName: a name that cannot be a single path element here or on Windows.
+func megaBadName(n string) bool {
+	return n == "" || n == "." || n == ".." || strings.ContainsAny(n, "/\\\x00")
 }
 
 func megaInfo(n *megac.Node) os.FileInfo {
@@ -243,9 +253,10 @@ func (f *megaFS) ReadDir(p string) ([]os.FileInfo, error) {
 	}
 	out := make([]os.FileInfo, 0, len(kids))
 	for _, k := range kids {
-		if k.GetName() != "" {
-			out = append(out, megaInfo(k))
+		if megaBadName(k.GetName()) {
+			continue // names come from the account's (possibly shared) data: never one that could act as a path
 		}
+		out = append(out, megaInfo(k))
 	}
 	return out, nil
 }

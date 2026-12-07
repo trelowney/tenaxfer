@@ -1,7 +1,9 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -143,4 +145,24 @@ func TestMEGALiveResume(t *testing.T) {
 		t.Fatalf("verified=%q", v.Verified)
 	}
 	t.Logf("paused at %d MB of %d MB, resumed and verified by MAC", at>>20, len(data)>>20)
+}
+
+func TestMEGANamesAndErrors(t *testing.T) {
+	for _, n := range []string{"", ".", "..", "a/b", `..\x`, "a\x00b"} {
+		if !megaBadName(n) {
+			t.Fatalf("%q accepted", n)
+		}
+	}
+	for _, n := range []string{"film.mkv", "..hidden", "a b"} {
+		if megaBadName(n) {
+			t.Fatalf("%q refused", n)
+		}
+	}
+	ue := &url.Error{Op: "Get", URL: "https://gfs.userstorage.mega.co.nz/dl/CAPABILITY/0-9", Err: errors.New("timeout")}
+	if s := megaErr("read", "/x", ue).Error(); strings.Contains(s, "CAPABILITY") {
+		t.Fatalf("data URL in the error: %q", s)
+	}
+	if s := megaLoginErr(&url.Error{Op: "Post", URL: "https://g.api.mega.co.nz/cs?sid=SID", Err: errors.New("x")}).Error(); strings.Contains(s, "SID") {
+		t.Fatalf("session id in the error: %q", s)
+	}
 }

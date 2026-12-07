@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 )
 
 // URL: the temporary download address of the file's encrypted data; GET <URL>/<start>-<end> returns a range.
@@ -161,7 +162,7 @@ func (u *Upload) PutChunk(ctx context.Context, cl *http.Client, id int, chunk []
 	req.ContentLength = int64(len(data))
 	resp, err := cl.Do(req)
 	if err != nil {
-		return err
+		return stripURL(err) // the upload URL is a capability
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	resp.Body.Close()
@@ -196,3 +197,22 @@ func (e *HTTPError) Error() string { return "HTTP " + e.Text }
 
 // SetAPIUrl: another API server (tests).
 func (m *Mega) SetAPIUrl(u string) *Mega { m.config.SetAPIUrl(u); m.baseurl = u; return m }
+
+// stripURL: a *url.Error names the request URL (with the session id, or a temporary data address) → only its cause.
+func stripURL(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return fmt.Errorf("%s: %w", ue.Op, ue.Err)
+	}
+	return err
+}
+
+// safeProcess: one malformed event from the server is logged and skipped – it must not stop the event poller.
+func safeProcess(fn func([]byte) error, ev []byte) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("malformed event: %v", r)
+		}
+	}()
+	return fn(ev)
+}

@@ -309,11 +309,15 @@ func decryptAttr(key []byte, data string) (attr FileAttr, err error) {
 		return attr, err
 	}
 	mode := cipher.NewCBCDecrypter(block, iv)
-	buf := make([]byte, len(data))
 	ddata, err := base64urldecode(data)
 	if err != nil {
 		return attr, err
 	}
+	// malformed attributes from the server must be an error, never a panic in CryptBlocks / buf[:4]
+	if len(ddata) < aes.BlockSize || len(ddata)%aes.BlockSize != 0 {
+		return attr, EBADATTR
+	}
+	buf := make([]byte, len(ddata))
 	mode.CryptBlocks(buf, ddata)
 
 	if string(buf[:4]) == "MEGA" {
