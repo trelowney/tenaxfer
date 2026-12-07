@@ -210,11 +210,30 @@ class Pane {
   }
 
   // load: returns true when the folder loaded. quiet = no message (checking whether it exists).
+  // busy: a line above the panel's footer while a slow operation runs ("Deleting … 12 s"), so a slow server
+  // or disk never looks like nothing is happening. Shown after 400 ms (quick ones do not flicker).
+  async busy(label, fn) {
+    const ops = (this.ops = this.ops || []);
+    const op = { label, t0: Date.now() };
+    ops.push(op);
+    const show = () => {
+      let b = $(".pane-busy", this.el);
+      const cur = ops[ops.length - 1];
+      if (!cur) { b?.remove(); return; }
+      if (Date.now() - cur.t0 < 400 && !b) return;
+      if (!b) { b = document.createElement("div"); b.className = "pane-busy"; b.innerHTML = `<span class="spin"></span><span class="txt"></span>`; $(".pane-foot", this.el).before(b); }
+      const sec = Math.floor((Date.now() - cur.t0) / 1000);
+      $(".txt", b).textContent = cur.label + (sec >= 1 ? " " + t("{0} s", sec) : "");
+    };
+    const tick = setInterval(show, 250);
+    try { return await fn(); }
+    finally { clearInterval(tick); ops.splice(ops.indexOf(op), 1); show(); }
+  }
   async load(dir, keepSel = false, quiet = false) {
     if (!this.ready) { this.render(); return false; }
     const seq = (this.loadSeq = (this.loadSeq || 0) + 1);
     try {
-      const list = this.local ? await A().ListLocal(dir) : await A().ListDir(st.cur, dir);
+      const list = await this.busy(t("Loading folder {0}…", dir), () => (this.local ? A().ListLocal(dir) : A().ListDir(st.cur, dir)));
       if (seq !== this.loadSeq) return undefined; // a newer folder was asked for meanwhile – an older listing never overwrites it
       const same = dir === this.dir;
       if (!same) this.free = -1;
@@ -522,7 +541,7 @@ class Pane {
     const n = await promptBox(t("New folder"), t("Name"));
     if (!n) return;
     try {
-      if (this.local) await A().LocalMkdir(this.dir, n); else await A().Mkdir(st.cur, this.dir, n);
+      await this.busy(t("Creating folder {0}…", n), () => (this.local ? A().LocalMkdir(this.dir, n) : A().Mkdir(st.cur, this.dir, n)));
       await this.load(this.dir);
       const p = this.entries.find((e) => e.name === n)?.path;
       if (p) { this.sel = new Set([p]); this.anchor = p; this.render(); }
@@ -533,7 +552,7 @@ class Pane {
     const n = await promptBox(t("Rename"), t("New name"), en.name);
     if (!n || n === en.name) return;
     try {
-      if (this.local) await A().LocalRename(en.path, n); else await A().Rename(st.cur, en.path, n);
+      await this.busy(t("Renaming {0}…", en.name), () => (this.local ? A().LocalRename(en.path, n) : A().Rename(st.cur, en.path, n)));
       await this.load(this.dir, true);
     } catch (e) { fail(e); }
   }
@@ -546,7 +565,9 @@ class Pane {
       : await confirmBox(t("Delete from server"), t("Really delete {0} on the server?", what) + (dirs ? " " + t("Folders are deleted with their contents.") : "") + " <b>" + t("This cannot be undone.") + "</b>", t("Delete"), true);
     if (!ok) return;
     try {
-      if (this.local) await A().LocalDelete(sel.map((x) => x.path)); else await A().Delete(st.cur, sel.map((x) => x.path));
+      const name = sel.length === 1 ? sel[0].name : t("{0} items", sel.length);
+      await this.busy(this.local ? t("Moving {0} to the Recycle Bin…", name) : t("Deleting {0} on the server…", name),
+        () => (this.local ? A().LocalDelete(sel.map((x) => x.path)) : A().Delete(st.cur, sel.map((x) => x.path))));
       await this.load(this.dir, true);
     } catch (e) { fail(e); }
   }
@@ -579,7 +600,7 @@ class Pane {
       one && { label: t("Rename…"), key: "F2", run: () => this.rename(one) },
       st.caps?.chmod !== false && { label: t("Permissions…"), run: () => chmod(sel) },
       { label: sel.length > 1 ? t("Copy paths") : t("Copy path"), key: "Ctrl+C", run: copy },
-      one && { label: t("Info"), run: () => info(one) },
+      one && { label: t("Info"), run: () => info(one, this) },
       "-",
       { label: t("Delete…"), key: "Delete", danger: true, run: () => this.del(sel) },
     ];
@@ -734,17 +755,44 @@ async function chmod(sel) {
       $('[data-x="1"]', m).onclick = () => close(parseInt($("#oct", m).value, 8));
     });
   if (res == null || isNaN(res)) return;
-  try { await A().Chmod(st.cur, sel.map((x) => x.path), res); await panes.R.load(panes.R.dir, true); } catch (e) { fail(e); }
+  try { await panes.R.busy(t("Changing permissions…"), () => A().Chmod(st.cur, sel.map((x) => x.path), res)); await panes.R.load(panes.R.dir, true); } catch (e) { fail(e); }
 }
-function info(en) {
-  modal(`<h2>${esc(en.name)}</h2>
+// Info. A folder's total size is counted only while this window is open – closing it stops the counting
+// (on a server: one extra connection, one folder listing at a time, so the server is barely loaded).
+function info(en, pane) {
+  const job = "ds" + Date.now() + Math.random().toString(36).slice(2, 6);
+  const sizeRow = en.isDir
+    ? `<div class="row"><label>${t("Size")}</label><span id="ds-size" class="muted">${t("Counting…")}</span></div>
+       <div class="row"><label>${t("Contains")}</label><span id="ds-cnt" class="muted">…</span></div>`
+    : `<div class="row"><label>${t("Size")}</label><span>${bytes(en.size)} (${en.size.toLocaleString(LOCALE())} B)</span></div>`;
+  let off = null, live = true;
+  const show = (p, done) => {
+    if (!live) return;
+    const sz = $("#ds-size"), cnt = $("#ds-cnt");
+    if (!sz) return;
+    sz.className = done ? "" : "muted";
+    sz.textContent = `${bytes(p.bytes)} (${p.bytes.toLocaleString(LOCALE())} B)` + (done ? "" : " – " + t("still counting…"));
+    cnt.className = done ? "" : "muted";
+    cnt.textContent = t("{0} files, {1} folders", p.files.toLocaleString(LOCALE()), p.dirs.toLocaleString(LOCALE())) + (p.skipped ? " · " + t("{0} folders could not be read", p.skipped) : "");
+  };
+  const closed = modal(`<h2>${esc(en.name)}</h2>
     <div class="row"><label>${t("Path")}</label><code>${esc(en.path)}</code></div>
     <div class="row"><label>${t("Type")}</label><span>${en.isDir ? t("folder") : t("file")}${en.isLink ? " (" + t("link") + ")" : ""}</span></div>
-    ${en.isDir ? "" : `<div class="row"><label>${t("Size")}</label><span>${bytes(en.size)} (${en.size.toLocaleString(LOCALE())} B)</span></div>`}
+    ${sizeRow}
     <div class="row"><label>${t("Modified")}</label><span>${date(en.mtime)}</span></div>
-    <div class="row"><label>${t("Permissions")}</label><code>${esc(en.mode)} (${(en.perm & 0o7777).toString(8)})</code></div>
+    ${en.mode ? `<div class="row"><label>${t("Permissions")}</label><code>${esc(en.mode)} (${(en.perm & 0o7777).toString(8)})</code></div>` : ""}
     <div class="foot"><button data-x="1" autofocus>${t("Close")}</button></div>`,
     (m, close) => ($("[data-x]", m).onclick = () => close()));
+  if (!en.isDir || en.isLink) {
+    if (en.isDir) { $("#ds-size").textContent = t("a link – not followed"); $("#ds-cnt").textContent = "–"; }
+    return;
+  }
+  off = window.runtime.EventsOn("dirsize", (p) => { if (p.job === job) show(p, false); });
+  A().DirSize(job, pane?.local ? "" : st.cur, en.path)
+    .then((p) => { if (p?.done) show(p, true); })
+    .catch((e) => { if (live && $("#ds-size")) { $("#ds-size").className = "err"; $("#ds-size").textContent = String(e?.message || e); } })
+    .finally(() => off && off());
+  closed.then(() => { live = false; A().CancelDirSize(job); });
 }
 
 /* ---------- synchronization ---------- */
@@ -943,7 +991,7 @@ async function editServer(start, addNew = false) {
       <div class="srvform" id="sm-form"></div>
     </div>
     <div class="srvtest" id="sm-test" hidden></div>
-    <div class="foot"><button class="ghost left" id="sm-testbtn">${t("Test")}</button>
+    <div class="foot"><button class="ghost" id="sm-testbtn">${t("Test")}</button>
       <button class="ghost" data-x="0">${t("Cancel")}</button><button class="ghost" id="sm-save">${t("Save")}</button><button id="sm-conn">${t("Save and connect")}</button></div>`,
     (m, close) => {
       const list = $("#sm-list", m), form = $("#sm-form", m), out = $("#sm-test", m);

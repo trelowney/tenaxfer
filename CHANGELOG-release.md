@@ -1,5 +1,10 @@
 **Tenaxfer-Setup.exe** installs Tenaxfer for your Windows user (no admin rights needed) and keeps it up to date by itself. **Tenaxfer.exe** is the portable version: run it from any folder; its data is stored in the `Tenaxfer-data` folder next to it. Both update themselves from now on.
 
+**New in v0.7.5**
+- **Info** on a folder (right-click) counts its total size and the number of files and folders – on the server and on this PC alike. You see the numbers grow while it counts ("still counting…"); closing the window stops the counting. On a server it uses one extra connection and lists one folder at a time, so the server is barely loaded.
+- A slow operation in a panel – loading a big folder, deleting, renaming, a new folder, permissions – now shows a line above the panel's footer ("Deleting Movies on the server… 12 s") until it is done, so a slow server or disk never looks like nothing is happening.
+- Servers: **Test** is now next to Cancel / Save / Save and connect on the right.
+
 **New in v0.7.4**
 - **Servers…** (top bar) is now a server manager like FileZilla's Site Manager: all your saved servers in a list on the left, the selected one's settings on the right. Pick any server to edit it – several SFTP or Usenet servers alike. New server, Duplicate and Delete are there too (the ＋ button on the top bar is gone). Changes to several servers are kept until **Save** / **Save and connect**; **Cancel** drops them.
 - **Test** in the server manager tries the settings before you save them: signs in and reads the default folder (a news server: signs in), and says what is wrong if it fails. A new server's key or certificate is shown to trust first. Nothing is saved by a test.

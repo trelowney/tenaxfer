@@ -36,7 +36,8 @@ Most clients notice a dead connection only when the operating system gives up �
 ### Transfers
 - Downloads and uploads of files and whole folders; drag & drop between the panels and from Windows Explorer
 - Server manager: all saved servers in one list, each one editable, with a **Test** button that checks the settings before saving
-- Queue order: drag rows with the mouse, or move them to the top / up / down / bottom
+- Queue order: drag rows with the mouse, or move them to the top / up / down / bottom – folders and the files in them
+- Info on a folder counts its total size (server or this PC), only while the Info window is open
 - Several files at once, and **segmented transfers** – one big file over several connections at the same time
 - Speed limits for download and upload, changeable on the fly right in the window
 - Folders are queued and transferred one after another (or in parallel)

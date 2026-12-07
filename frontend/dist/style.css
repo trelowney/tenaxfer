@@ -320,3 +320,10 @@ button.mini.x { font-size: 11px; }
 #trList.dragging, #trList.dragging * { cursor: grabbing !important; user-select: none; }
 .qdrop { position: absolute; left: 4px; right: 4px; height: 2px; background: var(--accent); border-radius: 1px; pointer-events: none; z-index: 5; }
 .qdrop[hidden] { display: none; }
+
+/* a slow operation in a panel (loading a big folder, deleting…) */
+.pane-busy { display: flex; align-items: center; gap: 6px; padding: 2px 8px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--accent); background: var(--accent-soft); }
+.pane-busy .txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.spin { width: 10px; height: 10px; flex: none; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation-duration: 2.4s; } }
