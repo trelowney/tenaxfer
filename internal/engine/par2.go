@@ -73,6 +73,17 @@ func (e *Engine) postReadyLocked(gid string) bool {
 	return idx != nil && idx.Status == StDone && idx.Par2 == ""
 }
 
+// markPostLocked: the index goes to "checking" in the same moment the release's last file finishes – never a
+// gap in which everything looks done (Clear finished could take the index away under the running check).
+func (e *Engine) markPostLocked(gid string) {
+	for _, it := range e.items {
+		if it.GroupID == gid && it.NzbIdx {
+			it.Status, it.Note = StRepairing, T("checking the files with .par2…")
+			e.dirty = true
+		}
+	}
+}
+
 func (e *Engine) startPost(gid string) {
 	e.mu.Lock()
 	if e.post == nil {

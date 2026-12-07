@@ -163,6 +163,7 @@ func New(dir string, sec Secrets) (*Engine, error) {
 		if it.NzbIdx && !seen[it.GroupID] {
 			seen[it.GroupID] = true
 			if e.postReadyLocked(it.GroupID) {
+				e.markPostLocked(it.GroupID)
 				posts = append(posts, it.GroupID)
 			}
 		}
@@ -1163,6 +1164,9 @@ func (e *Engine) runItem(ctx context.Context, it *Item, rs *runState) {
 		hopeless = e.checkHopelessLocked(it.GroupID)
 	}
 	post := !removed && it.Nzb != "" && e.postReadyLocked(it.GroupID)
+	if post {
+		e.markPostLocked(it.GroupID)
+	}
 	e.saveLocked()
 	e.mu.Unlock()
 	if post {

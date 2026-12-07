@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -400,4 +401,35 @@ func TestPar2LeavesOtherFilesAlone(t *testing.T) {
 	for _, f := range other {
 		checkFile(t, ev.out("own-"+f.name), f.data)
 	}
+}
+
+// Between the last finished file and the .par2 check there is no moment in which the release looks done:
+// "Clear finished" right then must not take the index away (found by CI on Windows).
+func TestPar2NoGapBeforeCheck(t *testing.T) {
+	exe := testPar2(t)
+	ev := newNewsEnv(t, 1)
+	a := rnd(600 << 10)
+	files := release(t, exe, []nzbTestFile{{"a.bin", a}}, 30, 2, nil)
+	nzb := post(t, ev.in, files, 64<<10, ev.news, nil, nil)
+	started, goOn := make(chan struct{}), make(chan struct{})
+	testOnPost = func(*Engine) { close(started); <-goOn }
+	var once sync.Once
+	release := func() { once.Do(func() { close(goOn) }) }
+	defer func() { testOnPost = nil }()
+	e := ev.engine(settings(2, 2))
+	defer e.Close()
+	defer release() // runs before Close: also on a failure the check must never stay blocked (Close waits for it)
+	e.EnqueueNZB("", nzb, ev.ldir, true)
+	select {
+	case <-started:
+	case <-time.After(30 * time.Second):
+		t.Fatal("no check")
+	}
+	if ix := idxItem(t, e); ix.Status != StRepairing {
+		t.Fatalf("index during the gap: %s", ix.Status)
+	}
+	e.ClearDone()
+	release()
+	waitFor(t, 30*time.Second, "checked", func() bool { return idxItem(t, e).Par2 == "ok" })
+	checkFile(t, ev.out("a.bin"), a)
 }
