@@ -183,6 +183,42 @@ jobs:
           if ($off.hr -eq 0) { throw "option off, yet the icon is in the tray" }
           $fresh = Probe $null; "fresh install: window=$($fresh.win) hr=$($fresh.hr)"
           if ($fresh.hr -eq 0) { throw "fresh install must not show a tray icon" }
+      - name: A big queue at start – servers and queue show, no UI errors
+        shell: pwsh
+        run: |
+          # 1500 items (~1 MB queue.json) resuming at start: the window must show the server and the queue quickly
+          # and log "UI: ready"; any JavaScript error in the window lands in the log as "UI: error" → fail
+          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+          $AE = [System.Windows.Automation.AutomationElement]
+          $data = "build/bin/Tenaxfer-data"
+          for ($i = 0; $i -lt 40 -and (Test-Path $data); $i++) { Remove-Item -Recurse -Force $data -ErrorAction SilentlyContinue; if (Test-Path $data) { Start-Sleep -Milliseconds 500 } }
+          New-Item -ItemType Directory $data -Force | Out-Null
+          '[{"id":"s1","name":"BigQueueServer","host":"127.0.0.1","port":1,"user":"u","auth":"password"}]' | Set-Content "$data/servers.json" -NoNewline
+          '{"lang":"en","autoResume":true,"noUpdateCheck":true}' | Set-Content "$data/settings.json" -NoNewline
+          $sb = [System.Text.StringBuilder]::new(); [void]$sb.Append('[')
+          for ($i = 0; $i -lt 1500; $i++) {
+            $g = if ($i -lt 750) { 'PackOne' } else { 'PackTwo' }; $st = if ($i % 3 -eq 0) { 'done' } else { 'queued' }; $sz = 1000000000 + $i
+            $seg = (0..4 | ForEach-Object { $s = [long]($sz/5*$_); $e = [long]($sz/5*($_+1)); "{`"start`":$s,`"end`":$e,`"done`":$(if ($st -eq 'done') { $e-$s } else { 0 })}" }) -join ','
+            if ($i) { [void]$sb.Append(',') }
+            [void]$sb.Append("{`"id`":`"i$i`",`"serverId`":`"s1`",`"dir`":`"down`",`"remote`":`"/data/$g/A fairly long file name ÄŇ ю number $i.mp4`",`"local`":`"C:\\tmp\\$g\\A fairly long file name number $i.mp4`",`"group`":`"$g`",`"groupId`":`"$g`",`"size`":$sz,`"mtime`":1796529171,`"segments`":[$seg],`"status`":`"$st`",`"attempts`":0,`"restarts`":0,`"created`":`"2026-12-07T00:05:23+01:00`"}")
+          }
+          [void]$sb.Append(']'); [IO.File]::WriteAllText("$data/queue.json", $sb.ToString())
+          $p = Start-Process build/bin/Tenaxfer.exe -PassThru
+          $t0 = Get-Date; $ok = $false
+          while (((Get-Date) - $t0).TotalSeconds -lt 20) {
+            Start-Sleep 1; $p.Refresh()
+            if ($p.MainWindowHandle -eq 0) { continue }
+            $names = @($AE::FromHandle($p.MainWindowHandle).FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name })
+            $srv = @($names | Where-Object { $_ -like '*BigQueueServer*' }).Count; $grp = @($names | Where-Object { $_ -like '*PackOne*' }).Count
+            if ($srv -gt 0 -and $grp -gt 0) { $ok = $true; break }
+          }
+          $sec = ((Get-Date) - $t0).TotalSeconds
+          Start-Sleep 3; Stop-Process $p; $p.WaitForExit()
+          $ui = @(Select-String -Path "$data/tenaxfer.log" -SimpleMatch "UI: " | ForEach-Object { $_.Line }); $ui
+          if (-not $ok) { throw "the window did not show the server and the queue within 20 s" }
+          "server and queue shown after $([math]::Round($sec, 1)) s"
+          if (-not ($ui | Where-Object { $_ -like '*UI: ready in*' })) { throw "no 'UI: ready' in the log" }
+          if ($ui | Where-Object { $_ -like '*UI: error*' -or $_ -like '*UI: unhandled*' -or $_ -like '*failed:*' }) { throw "errors in the window" }
       - name: Update from Spojka takes over its data
         shell: pwsh
         env:

@@ -4,6 +4,7 @@ package engine
 // (TestCzechCatalogComplete checks that every source string has an entry).
 
 var csCatalog = map[string]string{
+	"no answer – the disk or folder does not respond":            "bez odpovědi – disk nebo složka nereaguje",
 	" (and the queue another %s)":                                " (a fronta ještě %s)",
 	" and the queue has another %s":                              " a ve frontě je ještě %s",
 	" – downloading again (replaces the original when finished)": " – stahuji znovu (po dokončení nahradí původní)",

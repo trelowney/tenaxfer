@@ -53,6 +53,7 @@ type Engine struct {
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
 	loopDone chan struct{}
+	saver    *queueSaver // writes queue.json outside the lock
 	kickCh   chan struct{}
 	hashIdx  map[string]int           // server → index of the hash command that works there
 	hashSem  map[string]chan struct{} // server → semaphore: at most 1 hash at a time
@@ -190,7 +191,11 @@ func (e *Engine) Close() {
 	if !e.noSave {
 		e.saveLocked()
 	}
+	sv := e.saver
 	e.mu.Unlock()
+	if sv != nil {
+		sv.flush()
+	}
 	e.saveUsage()
 }
 
@@ -207,9 +212,15 @@ func (e *Engine) saveLocked() {
 	if e.noSave {
 		return
 	}
-	if err := writeJSON(e.p.queue(), e.items); err == nil {
-		e.dirty = false
+	b, err := json.MarshalIndent(e.items, "", " ")
+	if err != nil {
+		return
 	}
+	e.dirty = false
+	if e.saver == nil {
+		e.saver = newQueueSaver(e.p.queue())
+	}
+	e.saver.put(b)
 }
 
 func (e *Engine) Settings() Settings {

@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -22,6 +23,7 @@ type App struct {
 	ctx     context.Context
 	eng     *engine.Engine
 	dataDir string
+	uiLogs  atomic.Int32 // LogUI lines this run
 	winOnce sync.Once
 	nzbOnce sync.Once
 	winStop chan struct{}
@@ -456,8 +458,13 @@ func (a *App) LocalFree(dir string) int64 {
 	if dir == "" {
 		return -1
 	}
-	if n, ok := engine.LocalFree(dir); ok {
-		return n
+	type free struct {
+		n  int64
+		ok bool
+	}
+	r, _ := within(10*time.Second, "free space "+dir, func() (free, error) { n, ok := engine.LocalFree(dir); return free{n, ok}, nil })
+	if r.ok {
+		return r.n
 	}
 	return -1
 }
@@ -491,6 +498,17 @@ type Place struct {
 }
 
 func (a *App) LocalPlaces() []Place {
+	out, err := within(8*time.Second, "drives and folders", func() ([]Place, error) { return localPlaces(), nil })
+	if err != nil { // a known folder (e.g. on a share) does not answer → at least the drives
+		out = nil
+		for _, d := range drives() {
+			out = append(out, Place{d, d, "drive"})
+		}
+	}
+	return out
+}
+
+func localPlaces() []Place {
 	var out []Place
 	h, _ := os.UserHomeDir()
 	for _, f := range []struct{ n, p string }{{engine.T("Desktop"), "Desktop"}, {engine.T("Downloads"), "Downloads"}, {engine.T("Documents"), "Documents"}, {engine.T("Home"), ""}} {
@@ -506,6 +524,11 @@ func (a *App) LocalPlaces() []Place {
 }
 
 func (a *App) LocalStart() string {
+	s, _ := within(8*time.Second, "start folder", func() (string, error) { return a.localStart(), nil })
+	return s
+}
+
+func (a *App) localStart() string {
 	if d := a.eng.Settings().DownloadDir; d != "" {
 		if fi, err := os.Stat(d); err == nil && fi.IsDir() {
 			return d
@@ -539,6 +562,10 @@ func (a *App) ListLocal(dir string) ([]engine.Entry, error) {
 		}
 		return out, nil
 	}
+	return within(30*time.Second, dir, func() ([]engine.Entry, error) { return listLocal(dir) })
+}
+
+func listLocal(dir string) ([]engine.Entry, error) {
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, wrap(err)
@@ -684,9 +711,21 @@ func (a *App) Interfaces() []engine.NetIface   { return engine.ListInterfaces() 
 func (a *App) FallbackActive() bool            { return a.eng.FallbackActive() }
 func (a *App) GetSettings() engine.Settings    { return a.eng.Settings() }
 func (a *App) Version() string                 { return version }
-func (a *App) CopyText(s string)               { runtime.ClipboardSetText(a.ctx, s) }
-func (a *App) OpenDataDir()                    { openFile(a.dataDir) }
-func (a *App) OpenLog()                        { openFile(filepath.Join(a.dataDir, "tenaxfer.log")) }
+
+// LogUI: errors and start-up progress of the window (JavaScript) into tenaxfer.log – otherwise a broken window
+// leaves no trace. At most 200 lines per run, each shortened to 2000 characters.
+func (a *App) LogUI(msg string) {
+	if a.uiLogs.Add(1) > 200 {
+		return
+	}
+	if len(msg) > 2000 {
+		msg = msg[:2000] + "…"
+	}
+	engine.Log.Printf("UI: %s", msg)
+}
+func (a *App) CopyText(s string) { runtime.ClipboardSetText(a.ctx, s) }
+func (a *App) OpenDataDir()      { openFile(a.dataDir) }
+func (a *App) OpenLog()          { openFile(filepath.Join(a.dataDir, "tenaxfer.log")) }
 func (a *App) SetSettings(s engine.Settings) (engine.Settings, error) {
 	r, err := a.eng.SetSettings(s)
 	if err == nil && a.plat != nil {
@@ -731,7 +770,13 @@ type PowerCaps struct {
 	Why       string `json:"why"`
 }
 
-func (a *App) PowerCaps() PowerCaps { return powerCaps() }
+func (a *App) PowerCaps() PowerCaps {
+	pc, err := within(5*time.Second, "power options", func() (PowerCaps, error) { return powerCaps(), nil })
+	if err != nil {
+		return PowerCaps{Sleep: true}
+	}
+	return pc
+}
 
 func (a *App) SetAfterDone(mode string) {
 	a.stMu.Lock()

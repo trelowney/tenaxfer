@@ -11,6 +11,10 @@ for (const k of Object.keys(localStorage)) {
 
 
 const A = () => window.go.main.App;
+// errors in the window go to tenaxfer.log (a broken window must never be silent)
+const uiLog = (m) => { try { window.go?.main?.App?.LogUI(String(m)).catch(() => {}); } catch (_) {} };
+window.addEventListener("error", (e) => uiLog(`error: ${e.message} at ${(e.filename || "").split("/").pop()}:${e.lineno}:${e.colno}${e.error?.stack ? "\n" + e.error.stack : ""}`));
+window.addEventListener("unhandledrejection", (e) => uiLog(`unhandled: ${e.reason?.stack || e.reason?.message || e.reason}`));
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1796,13 +1800,27 @@ dragSplit($("#hsplit"), (ev) => {
 });
 
 /* ---------- start ---------- */
+// step: one part of the start-up. A slow one is written to the log (with its name) and a failed one never
+// stops the others – the servers and the queue must show even when e.g. a disk does not answer.
+async function step(name, fn, warnMs = 5000) {
+  const t0 = performance.now();
+  const warn = setTimeout(() => uiLog(`start: "${name}" still waiting after ${warnMs / 1000} s`), warnMs);
+  try { return await fn(); }
+  catch (e) { uiLog(`start: "${name}" failed: ${e?.stack || e?.message || e}`); return undefined; }
+  finally { clearTimeout(warn); const d = performance.now() - t0; if (d > warnMs) uiLog(`start: "${name}" took ${(d / 1000).toFixed(1)} s`); }
+}
+
 async function boot() {
-  const cfg0 = await A().GetSettings(); // language + theme before anything renders
+  const t0 = performance.now();
+  // language + theme before anything renders – but never wait more than 5 s for them (the rest arrives later)
+  const late = A().GetSettings();
+  let cfg0 = await step("settings", () => Promise.race([late, new Promise((r) => setTimeout(r, 5000))]));
+  if (!cfg0) { cfg0 = {}; late.then((s) => { uiLog("start: settings arrived late"); fillQuick(s); }).catch(() => {}); }
   setLang(cfg0.lang); setTheme(cfg0.theme); translateDOM(document.body);
   const f = parseFloat(localStorage.getItem("tenaxfer.split"));
   if (f) { $("#pL").style.flex = `0 0 ${f * 100}%`; $("#pR").style.flex = "1 1 0"; }
   const qh = parseFloat(localStorage.getItem("tenaxfer.qh"));
-  if (qh) $("#transfers").style.height = Math.min(qh, innerHeight - 220) + "px";
+  if (qh) $("#transfers").style.height = Math.max(140, Math.min(qh, innerHeight - 220)) + "px";
 
   window.runtime.EventsOn("queue", (q) => { st.queue = q || []; updateAvg(st.queue); if (!document.hidden) renderQueue(); freeTick(); });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) { renderQueue(); drawGraph(); } });
@@ -1823,30 +1841,39 @@ async function boot() {
   window.runtime.EventsOn("event", (ev) => { toast(ev.msg, ev.kind === "datalimit" || ev.kind === "nzb"); refreshStatus(); });
   setInterval(() => { if (!document.hidden) refreshStatus(); }, 4000);
   setInterval(sampleSpeed, 1000);
-
   fillQuick(cfg0);
-  const caps = await A().PowerCaps();
-  const hib = $('#afterDone option[value="hibernate"]');
-  if (!caps.hibernate) { hib.disabled = true; hib.textContent += " (" + t("disabled in Windows") + ")"; }
-  localPlaces = (await A().LocalPlaces()) || [];
   st.compare = localStorage.getItem("tenaxfer.compare") === "1";
   $("#cmpToggle").checked = st.compare;
   $("#cmpToggle").onchange = (e) => { st.compare = e.target.checked; localStorage.setItem("tenaxfer.compare", st.compare ? "1" : "0"); panes.L.render(); panes.R.render(); };
-  const saved = localStorage.getItem("tenaxfer.localDir");
-  if (saved) await panes.L.loadNearest(saved);
-  if (!panes.L.dir) await panes.L.load(await A().LocalStart());
   setFocus("R");
-  await loadServers();
-  panes.R.render();
-  st.queue = (await A().Queue()) || [];
-  st.edits = (await A().Edits()) || [];
-  renderQueue();
-  refreshStatus();
-  fixHeadWidths();
-  await unlockIfNeeded();
-  if (st.cur) connect();
-  const nzb = await A().PendingNZB(); // started by double-clicking an .nzb in Explorer
-  if (nzb?.length) openNzb(nzb);
+
+  // two independent branches: this PC (disks can be slow) | servers + queue (never wait for a disk)
+  const local = (async () => {
+    await step("power options", async () => {
+      const caps = await A().PowerCaps();
+      const hib = $('#afterDone option[value="hibernate"]');
+      if (!caps.hibernate) { hib.disabled = true; hib.textContent += " (" + t("disabled in Windows") + ")"; }
+    });
+    localPlaces = (await step("drives and folders", () => A().LocalPlaces())) || [];
+    const saved = localStorage.getItem("tenaxfer.localDir");
+    if (saved) await step("last local folder", () => panes.L.loadNearest(saved));
+    if (!panes.L.dir) await step("start folder", async () => panes.L.load(await A().LocalStart()));
+  })();
+  const remote = (async () => {
+    await step("servers", loadServers);
+    panes.R.render();
+    st.queue = (await step("queue", () => A().Queue())) || st.queue;
+    st.edits = (await step("edited files", () => A().Edits())) || st.edits;
+    renderQueue();
+    refreshStatus();
+    fixHeadWidths();
+    uiLog(`ready in ${Math.round(performance.now() - t0)} ms (servers ${st.servers.length}, queue ${st.queue.length})`);
+    await step("master password", unlockIfNeeded, 24 * 3600 * 1000); // waits for the user
+    if (st.cur) connect();
+    const nzb = await step("opened .nzb", () => A().PendingNZB()); // started by double-clicking an .nzb in Explorer
+    if (nzb?.length) openNzb(nzb);
+  })();
+  await Promise.all([local, remote]);
 }
 if (window.go && window.runtime) boot();
 else window.addEventListener("load", () => { const iv = setInterval(() => { if (window.go && window.runtime) { clearInterval(iv); boot(); } }, 30); });

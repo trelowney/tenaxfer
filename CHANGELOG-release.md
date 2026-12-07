@@ -1,5 +1,10 @@
 **Tenaxfer-Setup.exe** installs Tenaxfer for your Windows user (no admin rights needed) and keeps it up to date by itself. **Tenaxfer.exe** is the portable version: run it from any folder; its data is stored in the `Tenaxfer-data` folder next to it. Both update themselves from now on.
 
+**Fix in v0.7.1 – the window always loads**
+- Fixed: on some starts the window stayed empty – no servers, an empty queue and empty panels – while transfers kept running in the background. The window now loads the servers and the queue on their own, independently of this PC's disks and folders; a disk, folder or Windows call that does not answer can delay only the left panel, never the rest.
+- The queue is saved to disk outside the engine lock, so a slow disk can no longer hold up the window.
+- Errors in the window and slow steps of its start are written to `tenaxfer.log`, so a problem like this can never again go unnoticed.
+
 **New in v0.7.0 – Usenet (.nzb) downloads**
 - **Usenet news servers:** add one under ＋ → type *Usenet* (encrypted or not, with the number of connections your provider allows). Open an `.nzb` file with **Open .nzb…** at the top, drag it into the window, or double-click it in Explorer (the installer offers Tenaxfer for `.nzb` files without taking them over from another app). Its files download into the folder open on the left, in a subfolder named after the `.nzb`. Different files with the same name in one `.nzb` are kept side by side as `name (1).ext`.
 - **Resumes like everything else:** every article is fetched and checked (CRC32) on its own and counts as done only once it is on disk – after a dropped connection, a silent hotspot, closing the app or a crash the download continues from the articles already there. Speed limits, the data counter, the network interface choice and the schedule apply as for other servers.
