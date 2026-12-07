@@ -18,11 +18,11 @@ jobs:
       matrix:
         include:
           - shard: protocols
-            args: -run '^Test(FTP|DAV|S3|SMB)'
+            args: -run '^Test(FTP|DAV|S3|SMB|Azure)'
           - shard: chaos
             args: -run '^Test(SharedSlowLink|AppLimitSlow|DownloadSurvives|ServerDownThenBack|StopResumeCycles|UploadSurvives|SilenceDetected|PartialSegments)'
           - shard: rest
-            args: -skip '^Test(FTP|DAV|S3|SMB|SharedSlowLink|AppLimitSlow|DownloadSurvives|ServerDownThenBack|StopResumeCycles|UploadSurvives|SilenceDetected|PartialSegments)'
+            args: -skip '^Test(FTP|DAV|S3|SMB|Azure|SharedSlowLink|AppLimitSlow|DownloadSurvives|ServerDownThenBack|StopResumeCycles|UploadSurvives|SilenceDetected|PartialSegments)'
     name: test-linux (${{ matrix.shard }})
     steps:
       - run: git config --global init.defaultBranch main
@@ -54,6 +54,13 @@ jobs:
           sudo smbd -s /etc/samba/tenaxfer.conf -D
           for i in $(seq 20); do ss -ltn | grep -q ':4450 ' && break; sleep 0.5; done
           ss -ltn | grep ':4450 ' || { sudo sh -c 'cat /srv/smbstate/log.smbd'; exit 1; }
+      - name: Azurite (Microsoft's Azure Storage emulator) for the Azure Blob tests
+        if: matrix.shard == 'protocols'
+        run: |
+          docker run -d --name azurite -p 127.0.0.1:10000:10000 mcr.microsoft.com/azure-storage/azurite:3.38.0 azurite-blob --blobHost 0.0.0.0 --skipApiVersionCheck >/dev/null
+          for i in $(seq 40); do curl -s -o /dev/null http://127.0.0.1:10000/ && break; sleep 0.5; done
+          curl -s -o /dev/null http://127.0.0.1:10000/ || { docker logs azurite; exit 1; }
+          echo "TENAXFER_AZURITE=http://127.0.0.1:10000" >> "$GITHUB_ENV"
       - run: go test -race -count=2 -timeout 30m ${{ matrix.args }} ./internal/...
         env:
           TENAXFER_SMB: 127.0.0.1:4450

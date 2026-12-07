@@ -17,7 +17,8 @@ import (
 
 type protoEnv struct {
 	*env
-	root string // path on the server where ev.rdir lives
+	root   string // path on the server where ev.rdir lives
+	secret string // the password / key; "" = "secret"
 }
 
 func (pe *protoEnv) rp(name string) string { return strings.TrimRight(pe.root, "/") + "/" + name }
@@ -49,6 +50,9 @@ func (pe *protoEnv) engine(s Settings) *Engine {
 		pe.t.Fatal(err)
 	}
 	pw := "secret"
+	if pe.secret != "" {
+		pw = pe.secret
+	}
 	sv, err := e.SaveServer(pe.sv, &pw)
 	if err != nil {
 		pe.t.Fatal(err)

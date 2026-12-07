@@ -929,9 +929,9 @@ const ifaceVal = (sel) => [sel.value, sel.selectedOptions[0]?.dataset.desc || ""
 
 // server types: SFTP is the default and primary one
 const PROTOS = () => [["sftp", "SFTP (SSH)"], ["ftps", t("FTPS – FTP with encryption (AUTH TLS)")], ["ftpsi", t("FTPS implicit (port 990)")], ["ftp", t("FTP without encryption")],
-  ["davs", "WebDAV (HTTPS) – Nextcloud, NAS…"], ["dav", t("WebDAV without encryption (HTTP)")], ["s3", "S3 – AWS, Backblaze B2, Wasabi, R2, MinIO…"], ["smb", t("SMB – Windows / NAS shared folder")],
+  ["davs", "WebDAV (HTTPS) – Nextcloud, NAS…"], ["dav", t("WebDAV without encryption (HTTP)")], ["s3", "S3 – AWS, Backblaze B2, Wasabi, R2, MinIO…"], ["azure", "Azure Blob Storage"], ["smb", t("SMB – Windows / NAS shared folder")],
   ["nntps", t("Usenet – news server (encrypted)")], ["nntp", t("Usenet – news server without encryption")]];
-const PORT = { sftp: 22, ftp: 21, ftps: 21, ftpsi: 990, dav: 80, davs: 443, s3: 0, smb: 445, nntps: 563, nntp: 119 };
+const PORT = { sftp: 22, ftp: 21, ftps: 21, ftpsi: 990, dav: 80, davs: 443, s3: 0, azure: 0, smb: 445, nntps: 563, nntp: 119 };
 const isNews = (s) => s && (s.proto === "nntps" || s.proto === "nntp");
 
 // Settings: the news servers for .nzb in order – 1st = main, 2nd and 3rd = backups or "none".
@@ -969,6 +969,7 @@ const PROTO_HINT = {
   dav: "Warning: the password and data travel unencrypted. Files are verified by data samples. An interrupted upload starts over.",
   davs: "Files are verified by data samples (WebDAV provides no hash). An interrupted upload starts over.",
   s3: "Folders = buckets and prefixes. Verified by MD5 (ETag), large objects by data samples. An interrupted upload starts over.",
+  azure: "Folders = containers and prefixes. Sign in with the storage account name and an access key, or a SAS token. Verified by MD5. An interrupted upload starts over.",
   smb: "Files are verified by data samples. SMB is usually blocked on the internet – use it at home or over a VPN.",
   nntps: "Downloads the files of .nzb files (no unpacking or repair). Every article is checked by its CRC32; an interrupted download continues from the articles already on disk. What this server lacks is fetched from your other news servers.",
   nntp: "Warning: the password and data travel unencrypted. Downloads the files of .nzb files (no unpacking or repair); every article is checked by its CRC32.",
@@ -1147,12 +1148,12 @@ function bindServerForm(m, d, changed) {
       ? t("How many connections your Usenet provider allows (often 20–50). Fewer is gentler on a slow or mobile link.")
       : t("How many connections at once this server allows (some allow only a few). Empty = {0}.", defConns);
     $("#r-rdir", m).style.display = news ? "none" : "";
-    $("#l-user", m).textContent = p === "s3" ? "Access key" : t("User");
-    $("#l-secret", m).textContent = sftp && auth.value === "key" ? t("Key passphrase") : p === "s3" ? "Secret key" : t("Password");
+    $("#l-user", m).textContent = p === "s3" ? "Access key" : p === "azure" ? t("Storage account") : t("User");
+    $("#l-secret", m).textContent = sftp && auth.value === "key" ? t("Key passphrase") : p === "s3" ? "Secret key" : p === "azure" ? t("Access key or SAS") : t("Password");
     $("#h-proto", m).textContent = t(PROTO_HINT[p] || "");
-    $("#f-host", m).placeholder = p === "s3" ? "s3.eu-central-1.amazonaws.com (http://… = " + t("no TLS") + ")" : t("example.com or IP");
+    $("#f-host", m).placeholder = p === "s3" ? "s3.eu-central-1.amazonaws.com (http://… = " + t("no TLS") + ")" : p === "azure" ? t("empty = <account>.blob.core.windows.net") : t("example.com or IP");
     $("#f-user", m).placeholder = p === "smb" ? t("user or DOMAIN\\user") : "";
-    $("#f-rdir", m).placeholder = p === "s3" ? t("/bucket/folder") : p === "smb" ? t("/share") : t("home folder");
+    $("#f-rdir", m).placeholder = p === "s3" ? t("/bucket/folder") : p === "azure" ? t("/container/folder") : p === "smb" ? t("/share") : t("home folder");
     // port: default by type (keep a custom one)
     if (!port.value || +port.value === PORT[prev]) port.value = PORT[p] || "";
     prev = p;
@@ -1176,6 +1177,7 @@ function readServerForm(m, d) {
       keyPath: $("#f-key", m).value.trim(), remoteDir: $("#f-rdir", m).value.trim(), localDir: $("#f-ldir", m).value.trim(),
       interface: ifn, ifaceDesc: ifd, conns: news ? Math.max(1, Math.min(100, +$("#f-conns", m).value || 8)) : +$("#f-conns", m).value ? Math.max(1, Math.min(100, +$("#f-conns", m).value)) : 0 };
   }
+  if (!srv.host && srv.proto === "azure" && srv.user) srv = { ...srv, host: srv.user + ".blob.core.windows.net" };
   const news = isNews(srv);
   const error = !srv.host || (!srv.user && !news) ? t("Fill in the server and user") : "";
   return { srv, secret, setSecret: d.isNew || secret !== "", error };
