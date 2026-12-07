@@ -21,7 +21,7 @@ $env:TENAXFER_UPDATE_URL = if ($Live) { $null } else { 'http://127.0.0.1:8765/la
 # names of the buttons in both UI languages (the test switches the app to Czech)
 $UPDATE = 'Update and restart', 'Aktualizovat a restartovat'
 $SETTINGS = 'Settings', 'Nastavení'
-$APPTAB = 'App and passwords', 'Aplikace a hesla'
+$ABOUTTAB = 'About and updates', 'O aplikaci a aktualizace'
 $CHECKNOW = 'Check now', 'Zkontrolovat teď'
 
 function Sha([string] $f) { (Get-FileHash $f -Algorithm SHA256).Hash.ToLower() }
@@ -170,7 +170,7 @@ try {
     Launch $inst
     Start-Sleep 20
     if (Find $UPDATE) { throw "an update was offered although the check is off" }
-    Press $SETTINGS; Press $APPTAB; Press $CHECKNOW
+    Press $SETTINGS; Press $ABOUTTAB; Press $CHECKNOW
     WaitFor 'the offer after Check now' { Find $UPDATE } 60 | Out-Null
     "check off: nothing offered by itself, Check now works"
   }

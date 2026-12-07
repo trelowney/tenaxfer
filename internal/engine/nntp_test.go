@@ -295,8 +295,13 @@ func TestNZBDownload(t *testing.T) {
 	ev := newNewsEnv(t, 1)
 	files := []nzbTestFile{{"Release.part01.rar", rnd(3 << 20)}, {"Release.part02.rar", rnd(1<<20 + 12345)}, {"Release.par2", rnd(20000)}, {"tiny.nfo", rnd(10)}}
 	nzb := post(t, ev.in, files, 100<<10, ev.news, nil, nil)
-	e := ev.engine(settings(4, 2))
+	st := settings(4, 2)
+	e := ev.engine(st)
 	defer e.Close()
+	// paused while the duplicate check runs: a tiny file could otherwise finish in between (flaky on CI)
+	paused := st
+	paused.ScheduleOn, paused.Schedule = true, []SchedRule{{From: "00:00", To: "24:00", Mode: "pause"}}
+	e.SetSettings(paused)
 	r, err := e.EnqueueNZB("", nzb, ev.ldir, true)
 	if err != nil || r.Added != 4 {
 		t.Fatalf("enqueue: %+v %v", r, err)
@@ -304,6 +309,7 @@ func TestNZBDownload(t *testing.T) {
 	if r2, _ := e.EnqueueNZB("", nzb, ev.ldir, true); r2.Dupes != 4 || r2.Added != 0 {
 		t.Fatalf("the same .nzb twice: %+v", r2)
 	}
+	e.SetSettings(st)
 	waitDone(t, e, 60*time.Second)
 	for _, f := range files {
 		checkFile(t, ev.out(f.name), f.data)
