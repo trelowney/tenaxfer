@@ -1116,8 +1116,8 @@ async function serverForm(d) {
     <div class="row" id="r-key"><label>${t("Key file")}</label><div class="inline"><input type="text" id="f-key" value="${esc(s.keyPath)}" spellcheck="false"><button class="ghost" id="pickKey">${t("Browse…")}</button></div>
       <div class="hint">${t("OpenSSH format (id_ed25519, id_rsa). Convert a PuTTY .ppk in PuTTYgen (Conversions → Export OpenSSH key).")}</div></div>
     <div class="row"><label id="l-secret">${t("Password")}</label><input type="password" id="f-secret" value="${esc(d.secret)}" placeholder="${isNew ? "" : t("unchanged")}"></div>
-    <div class="row" id="r-conns"><label>${t("Connections")}</label><input type="number" id="f-conns" value="${s.conns || 8}" min="1" max="100">
-      <div class="hint">${t("How many connections your Usenet provider allows (often 20–50). Fewer is gentler on a slow or mobile link.")}</div></div>
+    <div class="row" id="r-conns"><label>${t("Connections")}</label><input type="number" id="f-conns" value="${s.conns || ""}" min="1" max="100">
+      <div class="hint" id="h-conns"></div></div>
     <div class="row"><label></label><div class="hint" style="margin:0">${t("Stored encrypted in Tenaxfer's data folder (not in Windows).")}</div></div>
     <div class="section">${t("Default folders and network")}</div>
     <div class="row" id="r-rdir"><label>${t("On the server")}</label><input type="text" id="f-rdir" value="${esc(s.remoteDir)}" placeholder="${t("home folder")}" spellcheck="false"></div>
@@ -1135,7 +1135,12 @@ function bindServerForm(m, d, changed) {
     $("#r-path", m).style.display = p === "dav" || p === "davs" ? "" : "none";
     $("#r-region", m).style.display = p === "s3" ? "" : "none";
     const news = p === "nntps" || p === "nntp";
-    $("#r-conns", m).style.display = news ? "" : "none";
+    // connections: every server has its own number; empty = news 8 / others the default from before
+    const defConns = st.settings?.maxConnsPerServer || 12;
+    $("#f-conns", m).placeholder = news ? "8" : t("default: {0}", defConns);
+    $("#h-conns", m).textContent = news
+      ? t("How many connections your Usenet provider allows (often 20–50). Fewer is gentler on a slow or mobile link.")
+      : t("How many connections at once this server allows (some allow only a few). Empty = {0}.", defConns);
     $("#r-rdir", m).style.display = news ? "none" : "";
     $("#l-user", m).textContent = p === "s3" ? "Access key" : t("User");
     $("#l-secret", m).textContent = sftp && auth.value === "key" ? t("Key passphrase") : p === "s3" ? "Secret key" : t("Password");
@@ -1164,7 +1169,7 @@ function readServerForm(m, d) {
       port: +$("#f-port", m).value || 0, user: $("#f-user", m).value.trim(), auth: proto === "sftp" ? $("#f-auth", m).value : "password",
       path: $("#f-path", m).value.trim(), region: $("#f-region", m).value.trim(),
       keyPath: $("#f-key", m).value.trim(), remoteDir: $("#f-rdir", m).value.trim(), localDir: $("#f-ldir", m).value.trim(),
-      interface: ifn, ifaceDesc: ifd, conns: news ? Math.max(1, Math.min(100, +$("#f-conns", m).value || 8)) : 0 };
+      interface: ifn, ifaceDesc: ifd, conns: news ? Math.max(1, Math.min(100, +$("#f-conns", m).value || 8)) : +$("#f-conns", m).value ? Math.max(1, Math.min(100, +$("#f-conns", m).value)) : 0 };
   }
   const news = isNews(srv);
   const error = !srv.host || (!srv.user && !news) ? t("Fill in the server and user") : "";
@@ -1808,13 +1813,15 @@ async function openSettings(tab = "transfer") {
     <div class="mtabs">
       <button data-t="transfer">${t("Transfers")}</button><button data-t="net">${t("Network and outages")}</button>
       <button data-t="data">${t("Data and schedule")}</button><button data-t="app">${t("App and passwords")}</button>
+      <button data-t="about">${t("About and updates")}</button>
     </div>
     <div class="mtab" data-t="transfer">
       ${num("s-files", s.maxFiles, 1, 32, t("Files at once"), t("How many files transfer at the same time."))}
       <div class="row"><label>${t("Several folders queued")}</label><label class="chk"><input type="checkbox" id="s-pfold" ${s.parallelFolders ? "" : "checked"}> ${t("one at a time – the next folder starts when the previous one is done")}</label></div>
       ${num("s-segs", s.segments, 1, 32, t("Segments per file"), t("A large file is transferred in parts over several connections at once; parts are written straight to their place in the file. Changes apply immediately, even to running transfers."))}
       ${num("s-minseg", s.minSegmentMB, 1, 4096, t("Do not split files under (MB)"), t("Smaller files use one connection."))}
-      ${num("s-conns", s.maxConnsPerServer, 1, 64, t("Max. connections per server"), t("Total cap; some servers allow no more."))}
+      <div class="row"><label>${t("Max. connections in total")}</label><input type="number" id="s-ctot" min="1" max="500" value="${s.maxConnsTotal || ""}" placeholder="${t("no limit")}">
+        <div class="hint">${t("All transfers together, on every server. Each server has its own number too (Servers… → Connections).")}</div></div>
       <div class="row"><label>${t("Download limit")}</label><div class="inline"><input type="number" id="s-ldown" min="0" step="0.1" value="${kbToMB(s.limitDownKB)}" placeholder="${t("unlimited")}"><span class="muted">MB/s</span></div></div>
       <div class="row"><label>${t("Upload limit")}</label><div class="inline"><input type="number" id="s-lup" min="0" step="0.1" value="${kbToMB(s.limitUpKB)}" placeholder="${t("unlimited")}"><span class="muted">MB/s</span></div></div>
       <div class="row"><label>${t("Verify when done")}</label><label class="chk"><input type="checkbox" id="s-verify" ${s.verify ? "checked" : ""}> ${t("verify the SHA-256 checksum (when the server supports it)")}</label></div>
@@ -1874,8 +1881,9 @@ async function openSettings(tab = "transfer") {
         ${sec.master ? t("They are protected by a <b>master password</b>; nobody can read them without it.") : t("Without a master password the encryption only protects against a glance into the file – anyone with the whole folder and the program can read the passwords. With a master password they cannot.")}</p>
       <div class="inline"><button class="ghost" id="s-master">${sec.master ? t("Change master password…") : t("Set master password…")}</button>
         ${sec.master ? `<button class="ghost" id="s-nomaster">${t("Remove master password…")}</button>` : ""}</div>
-      <div class="section">${t("About and updates")}</div>
-      <p class="muted">Tenaxfer ${esc(ver)} · ${t("free software under the GNU GPL v3")} · <a href="#" id="s-gh">github.com/trelowney/tenaxfer</a></p>
+    </div>
+    <div class="mtab" data-t="about" hidden>
+      <p class="muted" style="margin-top:0">Tenaxfer ${esc(ver)} · ${t("free software under the GNU GPL v3")} · <a href="#" id="s-gh">github.com/trelowney/tenaxfer</a></p>
       <div class="row"><label>${t("Updates")}</label><label class="chk"><input type="checkbox" id="s-upd" ${s.noUpdateCheck ? "" : "checked"}> ${t("check for a new version automatically (once a day) and offer it")}</label></div>
       <div class="inline"><button class="ghost" id="s-updnow">${t("Check now")}</button><span class="muted" id="s-updst"></span></div>
       <div class="section">${t("Diagnostics")}</div>
@@ -1918,7 +1926,7 @@ async function openSettings(tab = "transfer") {
         const dl = parseFloat(String($("#s-dlim", m).value).replace(",", "."));
         close({
           ...s, maxFiles: +$("#s-files", m).value, parallelFolders: !$("#s-pfold", m).checked, segments: +$("#s-segs", m).value, minSegmentMB: +$("#s-minseg", m).value,
-          maxConnsPerServer: +$("#s-conns", m).value, limitDownKB: mbToKB($("#s-ldown", m).value), limitUpKB: mbToKB($("#s-lup", m).value),
+          maxConnsTotal: Math.max(0, Math.min(500, +$("#s-ctot", m).value || 0)), limitDownKB: mbToKB($("#s-ldown", m).value), limitUpKB: mbToKB($("#s-lup", m).value),
           verify: $("#s-verify", m).checked, nzbKeepHopeless: !$("#s-hopeless", m).checked, nzbNoRepair: !$("#s-repair", m).checked, nzbServers: nzbOrderValue(m), conflict: $("#s-conf", m).value, mismatch: $("#s-mism", m).value,
           interface: ifn, interfaceDesc: ifd, fallbackIface: fbn, fallbackIfaceDesc: fbd, fallbackAfterSec: +$("#s-fbafter", m).value,
           stallTimeoutSec: +$("#s-stall", m).value, keepaliveSec: +$("#s-ka", m).value, keepaliveWaitSec: +$("#s-kaw", m).value,

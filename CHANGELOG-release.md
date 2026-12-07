@@ -1,5 +1,11 @@
 **Tenaxfer-Setup.exe** installs Tenaxfer for your Windows user (no admin rights needed) and keeps it up to date by itself. **Tenaxfer.exe** is the portable version: run it from any folder; its data is stored in the `Tenaxfer-data` folder next to it. Both update themselves from now on.
 
+**New in v0.7.6**
+- Connections: every server now has its own **Connections** number (Servers… → the server), not only news servers – some servers allow just a few. Empty = as before (12; a news server 8).
+- Settings → Transfers: **Max. connections in total** – all transfers together, on every server (empty = no limit, as before). Raising it applies at once, even to transfers already waiting.
+- Settings: **About and updates** (version, updates, log and data folder) is now its own tab.
+- Your current settings stay as they are: nothing changes until you set the new numbers.
+
 **New in v0.7.5**
 - **Info** on a folder (right-click) counts its total size and the number of files and folders – on the server and on this PC alike. You see the numbers grow while it counts ("still counting…"); closing the window stops the counting. On a server it uses one extra connection and lists one folder at a time, so the server is barely loaded.
 - A slow operation in a panel – loading a big folder, deleting, renaming, a new folder, permissions – now shows a line above the panel's footer ("Deleting Movies on the server… 12 s") until it is done, so a slow server or disk never looks like nothing is happening.

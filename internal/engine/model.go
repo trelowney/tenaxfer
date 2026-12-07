@@ -44,7 +44,7 @@ type Server struct {
 	Interface string   `json:"interface"`           // "" = as in settings, "-" = automatic, otherwise interface name
 	IfaceDesc string   `json:"ifaceDesc"`           // adapter description – fallback in case Windows renames the adapter
 	Bookmarks []string `json:"bookmarks,omitempty"` // favourite folders on the server
-	Conns     int      `json:"conns,omitempty"`     // news server: connections allowed by the provider (0 = default)
+	Conns     int      `json:"conns,omitempty"`     // connections allowed by the server / provider (0 = default)
 }
 
 // IsNews: a Usenet news server (downloads from .nzb files only).
@@ -58,6 +58,15 @@ func (s Server) newsConns() int {
 		return min(s.Conns, 100)
 	}
 	return defaultNewsConns
+}
+
+// connLimit: how many transfer connections this server gets – its own number (server dialog), otherwise
+// news: defaultNewsConns, other types: def (Settings.MaxConnsPerServer, the cap before servers had their own).
+func (s Server) connLimit(def int) int {
+	if s.IsNews() || s.Conns > 0 {
+		return s.newsConns()
+	}
+	return def
 }
 
 type Segment struct {
@@ -129,19 +138,20 @@ func (it *Item) TempLocal() string  { return it.Local + partExt }
 func (it *Item) TempRemote() string { return it.Remote + partExt }
 
 type Settings struct {
-	MaxFiles          int    `json:"maxFiles"`          // files at once
-	ParallelFolders   bool   `json:"parallelFolders"`   // false = folders download one after another
-	Segments          int    `json:"segments"`          // segments (connections) per file
-	MinSegmentMB      int    `json:"minSegmentMB"`      // smaller files are not split
-	MaxConnsPerServer int    `json:"maxConnsPerServer"` // connection cap per server
-	StallTimeoutSec   int    `json:"stallTimeoutSec"`   // no data for this long = the connection is dead
-	KeepaliveSec      int    `json:"keepaliveSec"`      // how often to ask the server "alive?"
-	KeepaliveWaitSec  int    `json:"keepaliveWaitSec"`  // no reply (and no data) for this long = dead
-	ConnectTimeoutSec int    `json:"connectTimeoutSec"` // connect + login
-	RetryMaxDelaySec  int    `json:"retryMaxDelaySec"`  // cap of the delay between attempts (1,2,4,8… s)
-	Verify            bool   `json:"verify"`            // sha256 when done
-	AutoResume        bool   `json:"autoResume"`        // continue unfinished transfers on start
-	Conflict          string `json:"conflict"`          // "resume" (resume/verify) | "rename" | "overwrite" | "skip"
+	MaxFiles          int    `json:"maxFiles"`                // files at once
+	ParallelFolders   bool   `json:"parallelFolders"`         // false = folders download one after another
+	Segments          int    `json:"segments"`                // segments (connections) per file
+	MinSegmentMB      int    `json:"minSegmentMB"`            // smaller files are not split
+	MaxConnsPerServer int    `json:"maxConnsPerServer"`       // default cap of a server with no own number (Server.Conns)
+	MaxConnsTotal     int    `json:"maxConnsTotal,omitempty"` // all transfer connections together, every server (0 = no cap)
+	StallTimeoutSec   int    `json:"stallTimeoutSec"`         // no data for this long = the connection is dead
+	KeepaliveSec      int    `json:"keepaliveSec"`            // how often to ask the server "alive?"
+	KeepaliveWaitSec  int    `json:"keepaliveWaitSec"`        // no reply (and no data) for this long = dead
+	ConnectTimeoutSec int    `json:"connectTimeoutSec"`       // connect + login
+	RetryMaxDelaySec  int    `json:"retryMaxDelaySec"`        // cap of the delay between attempts (1,2,4,8… s)
+	Verify            bool   `json:"verify"`                  // sha256 when done
+	AutoResume        bool   `json:"autoResume"`              // continue unfinished transfers on start
+	Conflict          string `json:"conflict"`                // "resume" (resume/verify) | "rename" | "overwrite" | "skip"
 	// Mismatch: the file on this PC cannot be resumed (differs from the server / is bigger):
 	// "overwrite" = download again and replace when done | "keep" = keep it and report an error |
 	// "rename" = keep it and save the new one next to it as "name (1)"
@@ -225,6 +235,9 @@ func (s *Settings) normalize() {
 	clamp(&s.Segments, 1, 32, d.Segments)
 	clamp(&s.MinSegmentMB, 1, 4096, d.MinSegmentMB)
 	clamp(&s.MaxConnsPerServer, 1, 64, d.MaxConnsPerServer)
+	if s.MaxConnsTotal < 0 || s.MaxConnsTotal > 500 {
+		s.MaxConnsTotal = 0
+	}
 	clamp(&s.StallTimeoutSec, 5, 600, d.StallTimeoutSec)
 	clamp(&s.KeepaliveSec, 1, 120, d.KeepaliveSec)
 	clamp(&s.KeepaliveWaitSec, 3, 600, d.KeepaliveWaitSec)

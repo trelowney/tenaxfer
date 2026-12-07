@@ -145,12 +145,8 @@ func New(dir string, sec Secrets) (*Engine, error) {
 	if e.usage.Days == nil {
 		e.usage.Days = map[string]map[string][2]int64{}
 	}
-	e.pool = newPool(func(s Server) int {
-		if s.IsNews() {
-			return s.newsConns() // the provider's limit, not the per-server setting
-		}
-		return e.Settings().MaxConnsPerServer
-	})
+	e.pool = newPool(func(s Server) int { return s.connLimit(e.Settings().MaxConnsPerServer) })
+	e.pool.totalLim = func() int { return e.Settings().MaxConnsTotal }
 	e.limDown, e.limUp = rate.NewLimiter(rate.Inf, chunk), rate.NewLimiter(rate.Inf, chunk)
 	setLimit(e.limDown, e.settings.LimitDownKB)
 	setLimit(e.limUp, e.settings.LimitUpKB)
@@ -258,6 +254,9 @@ func (e *Engine) SetSettings(s Settings) (Settings, error) {
 	if s.NzbNoRepair != old.NzbNoRepair {
 		e.kick()
 	}
+	if old.MaxConnsTotal != s.MaxConnsTotal {
+		e.pool.wakeTotal() // a higher cap lets waiting connections go at once
+	}
 	if old.MaxConnsPerServer != s.MaxConnsPerServer || old.Interface != s.Interface || old.InterfaceDesc != s.InterfaceDesc {
 		if old.Interface != s.Interface || old.InterfaceDesc != s.InterfaceDesc {
 			e.browseMu.Lock()
@@ -318,6 +317,7 @@ func normServer(s Server) (Server, error) {
 	if s.Conns < 0 {
 		s.Conns = 0
 	}
+	s.Conns = min(s.Conns, 100)
 	if s.Auth != "key" {
 		s.Auth = "password"
 	}

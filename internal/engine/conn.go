@@ -550,6 +550,72 @@ type pool struct {
 	slots   map[string]chan struct{}
 	dialing map[string]chan struct{}
 	limit   func(s Server) int
+
+	// the cap on all transfer connections together (Settings.MaxConnsTotal, 0 = none); changes apply live
+	totalLim func() int
+	totalMu  sync.Mutex
+	totalN   int
+	waiters  []chan struct{}
+}
+
+// takeTotal: wait for a place under the total cap (after the server's own slot, always in that order).
+func (p *pool) takeTotal(ctx context.Context) error {
+	p.totalMu.Lock()
+	if lim := p.lim(); lim <= 0 || p.totalN < lim {
+		p.totalN++
+		p.totalMu.Unlock()
+		return nil
+	}
+	w := make(chan struct{})
+	p.waiters = append(p.waiters, w)
+	p.totalMu.Unlock()
+	select {
+	case <-w: // the place was handed over (totalN already counts it)
+		return nil
+	case <-ctx.Done():
+		p.totalMu.Lock()
+		for i, x := range p.waiters {
+			if x == w {
+				p.waiters = append(p.waiters[:i], p.waiters[i+1:]...)
+				p.totalMu.Unlock()
+				return ctx.Err()
+			}
+		}
+		p.totalMu.Unlock()
+		p.giveTotal() // handed over meanwhile – give it back
+		return ctx.Err()
+	}
+}
+
+func (p *pool) giveTotal() {
+	p.totalMu.Lock()
+	p.totalN--
+	p.wakeLocked()
+	p.totalMu.Unlock()
+}
+
+func (p *pool) wakeTotal() {
+	p.totalMu.Lock()
+	p.wakeLocked()
+	p.totalMu.Unlock()
+}
+
+func (p *pool) wakeLocked() {
+	for len(p.waiters) > 0 {
+		if lim := p.lim(); lim > 0 && p.totalN >= lim {
+			return
+		}
+		p.totalN++
+		close(p.waiters[0])
+		p.waiters = p.waiters[1:]
+	}
+}
+
+func (p *pool) lim() int {
+	if p.totalLim == nil {
+		return 0
+	}
+	return p.totalLim()
 }
 
 func newPool(limit func(s Server) int) *pool {
@@ -586,6 +652,18 @@ func (p *pool) getX(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm
 	case <-ctx.Done():
 		return nil, nil, ctx.Err()
 	}
+	if !extra {
+		if err := p.takeTotal(ctx); err != nil {
+			<-slots
+			return nil, nil, err
+		}
+	}
+	free := func() { // the server's slot + the place under the total cap
+		<-slots
+		if !extra {
+			p.giveTotal()
+		}
+	}
 	release := func(c *Conn) func(bool) {
 		return func(ok bool) {
 			if ok && !c.Dead() {
@@ -596,7 +674,7 @@ func (p *pool) getX(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm
 			} else {
 				c.Close()
 			}
-			<-slots
+			free()
 		}
 	}
 	p.mu.Lock()
@@ -616,13 +694,13 @@ func (p *pool) getX(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm
 	select {
 	case dl <- struct{}{}:
 	case <-ctx.Done():
-		<-slots
+		free()
 		return nil, nil, ctx.Err()
 	}
 	c, err := dial(ctx, s, sec, hk, tm)
 	<-dl
 	if err != nil {
-		<-slots
+		free()
 		return nil, nil, err
 	}
 	return c, release(c), nil
