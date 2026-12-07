@@ -355,6 +355,7 @@ Object.assign(I18N.cs, {
  "When the chosen interface is down, new connections use the fallback; once the main one works again, they switch back.": "Když zvolené rozhraní nefunguje, nová spojení půjdou přes záložní; jakmile hlavní zase funguje, vrátí se.",
  "Without a master password the encryption only protects against a glance into the file – anyone with the whole folder and the program can read the passwords. With a master password they cannot.": "Bez hlavního hesla chrání šifrování jen proti pohledu do souboru – kdo má celou složku i program, hesla přečte. S hlavním heslem ne.",
  "Works – signed in and the folder can be read.": "Funguje – přihlášení proběhlo a složku jde přečíst.",
+ "Works – signed in to the news server.": "Funguje – přihlášení k news serveru proběhlo.",
  "You are connecting to <b>{0}</b> for the first time. Server key fingerprint:<br><br><code>{1}</code><br><br>Trust and remember it? (If the server key changes later, Tenaxfer will not connect and will warn you.)": "Připojuješ se k <b>{0}</b> poprvé. Otisk klíče serveru:<br><br><code>{1}</code><br><br>Důvěřovat a uložit? (Když se klíč serveru později změní, Tenaxfer se nepřipojí a upozorní tě.)",
  "You have the newest version ({0}).": "Máš nejnovější verzi ({0}).",
  "You have {0}. The update is downloaded and verified, then Tenaxfer restarts – transfers continue where they stopped and all settings stay.": "Máš {0}. Aktualizace se stáhne a ověří, pak se Tenaxfer restartuje – přenosy pokračují tam, kde přestaly, a všechna nastavení zůstanou.",

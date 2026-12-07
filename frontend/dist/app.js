@@ -1060,7 +1060,7 @@ async function editServer(start, addNew = false) {
             $("#sm-trust", m).onclick = async () => { await A().TrustTestedHost(hk.fingerprint); $("#sm-testbtn", m).click(); };
             return;
           }
-          if (cur === d) status("✓ " + t("Works – signed in and the folder can be read."), "ok");
+          if (cur === d) status("✓ " + (isNews(r.srv) ? t("Works – signed in to the news server.") : t("Works – signed in and the folder can be read.")), "ok");
         } catch (err) { if (cur === d) status("✗ " + esc(String(err?.message || err)), "bad"); }
       };
       const saveAll = async () => {

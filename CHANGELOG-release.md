@@ -4,6 +4,7 @@
 - Connections: every server now has its own **Connections** number (Servers… → the server), not only news servers – some servers allow just a few. Empty = as before (12; a news server 8).
 - Settings → Transfers: **Max. connections in total** – all transfers together, on every server (empty = no limit, as before). Raising it applies at once, even to transfers already waiting.
 - Settings: **About and updates** (version, updates, log and data folder) is now its own tab.
+- Servers → Test on a news server now says "signed in to the news server" (it has no folders to read).
 - Your current settings stay as they are: nothing changes until you set the new numbers.
 
 **New in v0.7.5**
