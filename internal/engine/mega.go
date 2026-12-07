@@ -376,7 +376,23 @@ func (f *megaFS) Remove(p string) error {
 }
 
 // RemoveAll: a folder is deleted with everything in it by one request.
-func (f *megaFS) RemoveAll(p string) error {
+func (f *megaFS) RemoveAll(p string) error { return f.RemoveAllCount(p, nil) }
+
+// megaFiles: the number of files in n's subtree (from the session's tree – no request).
+func (f *megaFS) megaFiles(n *megac.Node) int {
+	if !n.IsDir() {
+		return 1
+	}
+	kids, _ := f.m.FS.GetChildren(n)
+	c := 0
+	for _, k := range kids {
+		c += f.megaFiles(k)
+	}
+	return c
+}
+
+// RemoveAllCount: one request, so the files are counted all at once when it is done.
+func (f *megaFS) RemoveAllCount(p string, cnt func()) error {
 	n, err := f.node(p)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -387,9 +403,15 @@ func (f *megaFS) RemoveAll(p string) error {
 	if len(megaParts(p)) == 0 {
 		return Err("the root folder cannot be deleted")
 	}
+	files := f.megaFiles(n)
 	err = f.m.Delete(n, true)
 	if errors.Is(err, megac.ENOENT) {
 		return nil
+	}
+	if err == nil && cnt != nil {
+		for range files {
+			cnt()
+		}
 	}
 	return megaErr(T("delete"), p, err)
 }

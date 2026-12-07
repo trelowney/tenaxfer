@@ -8,6 +8,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -194,7 +195,35 @@ func (e *Engine) Chmod(id string, paths []string, perm uint32) error {
 }
 
 // Delete deletes files and folders (recursively).
-func (e *Engine) Delete(id string, paths []string) error {
+func (e *Engine) Delete(id string, paths []string) error { return e.DeleteCount(id, paths, nil) }
+
+// DeleteCount: Delete that reports the number of files deleted so far (at most 4× a second, and once at the
+// end); protocols that delete a folder in one request report nothing until it is done.
+func (e *Engine) DeleteCount(id string, paths []string, progress func(files int64)) error {
+	var cnt atomic.Int64
+	n := func() { cnt.Add(1) }
+	if progress != nil {
+		stop := make(chan struct{})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			t := time.NewTicker(250 * time.Millisecond)
+			defer t.Stop()
+			last := int64(-1)
+			for {
+				select {
+				case <-t.C:
+					if c := cnt.Load(); c != last {
+						last = c
+						progress(c)
+					}
+				case <-stop:
+					return
+				}
+			}
+		}()
+		defer func() { close(stop); <-done; progress(cnt.Load()) }()
+	}
 	return e.browseDo(id, 10*time.Minute, func(c *Conn) error {
 		for _, p := range paths {
 			if p == "/" || p == "" || p == "." {
@@ -205,11 +234,19 @@ func (e *Engine) Delete(id string, paths []string) error {
 				return err
 			}
 			if fi.IsDir() {
-				if err := c.FS.RemoveAll(p); err != nil {
+				var err error
+				if cr, ok := c.FS.(countingRemover); ok {
+					err = cr.RemoveAllCount(p, n)
+				} else {
+					err = c.FS.RemoveAll(p)
+				}
+				if err != nil {
 					return fmt.Errorf("%s: %w", path.Base(p), err)
 				}
 			} else if err := c.FS.Remove(p); err != nil {
 				return fmt.Errorf("%s: %w", path.Base(p), err)
+			} else {
+				n()
 			}
 		}
 		return nil

@@ -379,6 +379,7 @@ Object.assign(I18N.cs, {
  "day": "den",
  "default": "výchozí",
  "default: {0}": "výchozí: {0}",
+ "deleted files: {0}": "smazáno souborů: {0}",
  "different size {0}": "jiná velikost {0}",
  "disabled in Windows": "vypnutá ve Windows",
  "done": "hotovo",

@@ -46,6 +46,12 @@ type WFile interface {
 	Close() error
 }
 
+// countingRemover: RemoveAll that reports every deleted file (n once per file) – the UI shows the count
+// while a big folder is being deleted. Protocols that delete a whole folder in one request (WebDAV) lack it.
+type countingRemover interface {
+	RemoveAllCount(p string, n func()) error
+}
+
 // sizedCreator: a protocol that must know the file size before the first byte (MEGA).
 type sizedCreator interface {
 	CreateSized(p string, size int64) (WFile, error)
@@ -108,6 +114,11 @@ func (f sftpFS) FreeSpace(p string) (int64, error) {
 }
 
 func (f sftpFS) Caps() Caps { return protoCaps("sftp") }
+
+// RemoveAllCount: file by file (symlinks are deleted, never followed), counting.
+func (f sftpFS) RemoveAllCount(p string, n func()) error {
+	return removeAllN(f, p, f.Client.RemoveDirectory, n)
+}
 
 // protoCaps: capabilities by server type (known up front, without connecting).
 func protoCaps(proto string) Caps {

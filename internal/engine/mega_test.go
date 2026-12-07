@@ -56,6 +56,11 @@ func TestMEGALive(t *testing.T) {
 		t.Fatal(err)
 	}
 	l, err := e.ListDir(pe.sv.ID, run+"/moved")
+	var names []string
+	for _, x := range l {
+		names = append(names, x.Name)
+	}
+	t.Logf("after rename: %q", names)
 	if err != nil || len(l) != 4 {
 		t.Fatalf("list after rename: %d entries %v", len(l), err)
 	}
@@ -71,8 +76,12 @@ func TestMEGALive(t *testing.T) {
 			t.Fatalf("download %s verified=%q %s", v.Name, v.Verified, v.Error)
 		}
 	}
-	if err := e.Delete(pe.sv.ID, []string{run}); err != nil {
+	var last int64
+	if err := e.DeleteCount(pe.sv.ID, []string{run}, func(n int64) { last = n }); err != nil {
 		t.Fatal(err)
+	}
+	if last != 3 { // big, small (replaced, not doubled) and the empty file
+		t.Fatalf("deleted files reported: %d, want 3", last)
 	}
 	if _, err := e.ListDir(pe.sv.ID, run); err == nil {
 		t.Fatal("the run folder is still there")

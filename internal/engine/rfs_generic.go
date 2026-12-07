@@ -131,6 +131,11 @@ func mkdirAll(f RemoteFS, p string) error {
 // The type of entries inside comes from the folder listing, not another query: some servers (MLST)
 // follow links and report them as folders – the delete would then walk into the link target.
 func removeAll(f RemoteFS, p string, rmdir func(string) error) error {
+	return removeAllN(f, p, rmdir, nil)
+}
+
+// removeAllN: removeAll that calls n once for every deleted file (n may be nil).
+func removeAllN(f RemoteFS, p string, rmdir func(string) error, n func()) error {
 	fi, err := f.Lstat(p)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -138,19 +143,25 @@ func removeAll(f RemoteFS, p string, rmdir func(string) error) error {
 		}
 		return err
 	}
-	return removeTree(f, p, fi, rmdir)
+	return removeTree(f, p, fi, rmdir, n)
 }
 
-func removeTree(f RemoteFS, p string, fi os.FileInfo, rmdir func(string) error) error {
+func removeTree(f RemoteFS, p string, fi os.FileInfo, rmdir func(string) error, n func()) error {
 	if !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
-		return f.Remove(p)
+		if err := f.Remove(p); err != nil {
+			return err
+		}
+		if n != nil {
+			n()
+		}
+		return nil
 	}
 	list, err := f.ReadDir(p)
 	if err != nil {
 		return err
 	}
 	for _, e := range list {
-		if err := removeTree(f, path.Join(p, e.Name()), e, rmdir); err != nil {
+		if err := removeTree(f, path.Join(p, e.Name()), e, rmdir, n); err != nil {
 			return err
 		}
 	}

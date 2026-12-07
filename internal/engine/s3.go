@@ -325,7 +325,12 @@ func (f *s3FS) Remove(p string) error {
 	return s3Err(T("delete"), p, f.cl.RemoveObject(f.ctx, b, key, minio.RemoveObjectOptions{}))
 }
 
-func (f *s3FS) RemoveAll(p string) error {
+func (f *s3FS) RemoveAll(p string) error { return f.RemoveAllCount(p, nil) }
+
+func (f *s3FS) RemoveAllCount(p string, n func()) error {
+	if n == nil {
+		n = func() {}
+	}
 	b, key := s3split(p)
 	if key != "" {
 		if fi, err := f.Stat(p); err != nil {
@@ -334,7 +339,11 @@ func (f *s3FS) RemoveAll(p string) error {
 			}
 			return err
 		} else if !fi.IsDir() {
-			return f.Remove(p)
+			if err := f.Remove(p); err != nil {
+				return err
+			}
+			n()
+			return nil
 		}
 	}
 	prefix := ""
@@ -347,6 +356,9 @@ func (f *s3FS) RemoveAll(p string) error {
 		}
 		if err := f.cl.RemoveObject(f.ctx, b, o.Key, minio.RemoveObjectOptions{}); err != nil {
 			return s3Err(T("delete"), p, err)
+		}
+		if !strings.HasSuffix(o.Key, "/") { // a folder marker is not a file
+			n()
 		}
 	}
 	if key == "" {

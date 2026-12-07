@@ -262,6 +262,16 @@ func (f *smbFS) Remove(p string) error {
 	return smbErr(T("delete"), p, sh.Remove(rel))
 }
 
+// RemoveAllCount: file by file, counting (RemoveAll stays the library's for everything else).
+func (f *smbFS) RemoveAllCount(p string, n func()) error {
+	if _, rel, err := f.at(T("delete"), p); err != nil {
+		return err
+	} else if rel == "" {
+		return Errf("a whole share cannot be deleted: %w", ErrUnsupported)
+	}
+	return removeAllN(f, p, f.Remove, n)
+}
+
 func (f *smbFS) RemoveAll(p string) error {
 	sh, rel, err := f.at(T("delete"), p)
 	if err != nil {

@@ -678,10 +678,15 @@ func (f *azFS) Remove(p string) error {
 	return err
 }
 
-func (f *azFS) RemoveAll(p string) error {
+func (f *azFS) RemoveAll(p string) error { return f.RemoveAllCount(p, nil) }
+
+func (f *azFS) RemoveAllCount(p string, n func()) error {
+	if n == nil {
+		n = func() {}
+	}
 	c, key := s3split(p)
 	if key == "" {
-		return f.Remove(p) // deleting a container deletes its blobs
+		return f.Remove(p) // deleting a container deletes its blobs (one request – nothing to count)
 	}
 	fi, err := f.Stat(p)
 	if err != nil {
@@ -691,7 +696,11 @@ func (f *azFS) RemoveAll(p string) error {
 		return err
 	}
 	if !fi.IsDir() {
-		return f.Remove(p)
+		if err := f.Remove(p); err != nil {
+			return err
+		}
+		n()
+		return nil
 	}
 	var keys []string
 	if err := f.listBlobs(c, key+"/", true, 0, func(l *azList) bool {
@@ -702,10 +711,14 @@ func (f *azFS) RemoveAll(p string) error {
 	}); err != nil {
 		return err
 	}
+	files := len(keys)
 	keys = append(keys, key)
-	for _, k := range keys {
+	for i, k := range keys {
 		if err := f.del("/"+c+"/"+k, c, k); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
+		}
+		if i < files {
+			n()
 		}
 	}
 	return nil

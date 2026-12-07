@@ -339,12 +339,14 @@ func (f *ftpFS) Remove(p string) error {
 	return ftpErr(T("delete"), p, f.c.Delete(p))
 }
 
-func (f *ftpFS) RemoveAll(p string) error {
-	return removeAll(f, p, func(d string) error {
+func (f *ftpFS) RemoveAll(p string) error { return f.RemoveAllCount(p, nil) }
+
+func (f *ftpFS) RemoveAllCount(p string, n func()) error {
+	return removeAllN(f, p, func(d string) error {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		return ftpErr(T("delete"), d, f.c.RemoveDir(d))
-	})
+	}, n)
 }
 
 func (f *ftpFS) Truncate(string, int64) error { return ErrUnsupported }

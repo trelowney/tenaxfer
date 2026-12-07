@@ -217,9 +217,10 @@ class Pane {
   // load: returns true when the folder loaded. quiet = no message (checking whether it exists).
   // busy: a line above the panel's footer while a slow operation runs ("Deleting … 12 s"), so a slow server
   // or disk never looks like nothing is happening. Shown after 400 ms (quick ones do not flicker).
-  async busy(label, fn) {
+  // info: an object whose .text (set from outside while fn runs) is shown after the label – e.g. a count
+  async busy(label, fn, info) {
     const ops = (this.ops = this.ops || []);
-    const op = { label, t0: Date.now() };
+    const op = { label, t0: Date.now(), info };
     ops.push(op);
     const show = () => {
       let b = $(".pane-busy", this.el);
@@ -228,7 +229,7 @@ class Pane {
       if (Date.now() - cur.t0 < 400 && !b) return;
       if (!b) { b = document.createElement("div"); b.className = "pane-busy"; b.innerHTML = `<span class="spin"></span><span class="txt"></span>`; $(".pane-foot", this.el).before(b); }
       const sec = Math.floor((Date.now() - cur.t0) / 1000);
-      $(".txt", b).textContent = cur.label + (sec >= 1 ? " " + t("{0} s", sec) : "");
+      $(".txt", b).textContent = cur.label + (cur.info?.text ? " · " + cur.info.text : "") + (sec >= 1 ? " · " + t("{0} s", sec) : "");
     };
     const tick = setInterval(show, 250);
     try { return await fn(); }
@@ -573,12 +574,16 @@ class Pane {
         : await confirmBox(t("Delete permanently"), t("The Recycle Bin is off for this drive (in Windows, or it is a network / USB drive) – {0} will be deleted permanently.", what) + (dirs ? " " + t("Folders are deleted with their contents.") : "") + " <b>" + t("This cannot be undone.") + "</b>", t("Delete permanently"), true)
       : await confirmBox(t("Delete from server"), t("Really delete {0} on the server?", what) + (dirs ? " " + t("Folders are deleted with their contents.") : "") + " <b>" + t("This cannot be undone.") + "</b>", t("Delete"), true);
     if (!ok) return;
+    // how many files are gone so far (the Recycle Bin is one Windows operation – no count there)
+    const job = "del" + Date.now() + Math.random().toString(36).slice(2), info = {}, paths = sel.map((x) => x.path);
+    const off = window.runtime.EventsOn("delprog", (p) => { if (p.job === job && p.files > 0) info.text = t("deleted files: {0}", p.files.toLocaleString(LOCALE())); });
     try {
       const name = sel.length === 1 ? sel[0].name : t("{0} items", sel.length);
       await this.busy(!this.local ? t("Deleting {0} on the server…", name) : trash ? t("Moving {0} to the Recycle Bin…", name) : t("Deleting {0}…", name),
-        () => (this.local ? A().LocalDelete(sel.map((x) => x.path)) : A().Delete(st.cur, sel.map((x) => x.path))));
+        () => (!this.local ? A().Delete(st.cur, paths, job) : trash ? A().LocalDelete(paths) : A().LocalDeleteForever(paths, job)), info);
       await this.load(this.dir, true);
     } catch (e) { fail(e); }
+    finally { off(); }
   }
 
   rowMenu(e) {

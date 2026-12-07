@@ -520,7 +520,14 @@ func (a *App) Rename(id, from, newName string) error {
 	return wrap(a.e().Rename(id, from, path.Join(path.Dir(from), newName)))
 }
 
-func (a *App) Delete(id string, paths []string) error { return wrap(a.e().Delete(id, paths)) }
+// Delete on a server; job != "" → "delprog" events {job, files} with the number of files deleted so far.
+func (a *App) Delete(id string, paths []string, job string) error {
+	var progress func(int64)
+	if job != "" {
+		progress = func(n int64) { runtime.EventsEmit(a.ctx, "delprog", map[string]any{"job": job, "files": n}) }
+	}
+	return wrap(a.e().DeleteCount(id, paths, progress))
+}
 
 func (a *App) Chmod(id string, paths []string, perm uint32) error {
 	return wrap(a.e().Chmod(id, paths, perm))
@@ -661,6 +668,35 @@ func (a *App) LocalRename(p, newName string) error {
 
 // LocalDelete: to the Recycle Bin (can be undone).
 func (a *App) LocalDelete(paths []string) error { return wrap(toRecycleBin(paths)) }
+
+// LocalDeleteForever: deletes permanently (the Recycle Bin is off for the drive – the user confirmed that),
+// file by file so the window can show how many are gone ("delprog" events like Delete).
+func (a *App) LocalDeleteForever(paths []string, job string) error {
+	var n atomic.Int64
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	emit := func() { runtime.EventsEmit(a.ctx, "delprog", map[string]any{"job": job, "files": n.Load()}) }
+	go func() {
+		defer close(done)
+		t := time.NewTicker(250 * time.Millisecond)
+		defer t.Stop()
+		for {
+			select {
+			case <-t.C:
+				emit()
+			case <-stop:
+				return
+			}
+		}
+	}()
+	defer func() { close(stop); <-done; emit() }()
+	for _, p := range paths {
+		if err := deleteTree(p, func() { n.Add(1) }); err != nil {
+			return wrap(err)
+		}
+	}
+	return nil
+}
 
 // LocalTrash: true = deleting these goes to the Recycle Bin; false = Windows deletes them permanently
 // (bin switched off, network or removable drive) and the UI asks about a permanent delete.

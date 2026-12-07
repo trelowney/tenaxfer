@@ -3,6 +3,7 @@
 **New in v0.8.0 – two more server types**
 - **Azure Blob Storage**: sign in with the storage account name and an access key, or a SAS token. Folders are containers and their prefixes; uploads go in 8 MB blocks and are verified by MD5.
 - **MEGA** (mega.nz): sign in with the e-mail and password of your account. Data is encrypted and decrypted on your PC, as in MEGA's own apps. A dropped download resumes where it stopped; every file is verified by MEGA's own checksum of the whole file. Uploading a file that already exists replaces it. Accounts with two-factor sign-in are not supported yet.
+- Deleting a big folder now shows how many files are gone so far, next to the time ("Deleting Movies on the server… · deleted files: 1 234 · 12 s") – on the server (except WebDAV, which deletes a folder in one step) and on this PC when the Recycle Bin is off. Moving to the Recycle Bin is one Windows operation, so it shows only the time.
 - Fix: an S3 server saved with an empty port no longer gets port 22 (SSH's) – such saved servers work again without changes.
 
 **New in v0.7.6**
