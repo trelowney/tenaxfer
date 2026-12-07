@@ -267,7 +267,7 @@ Object.assign(I18N.cs, {
  "Show in Explorer": "Ukázat v Průzkumníku",
  "Show in folder": "Ukázat ve složce",
  "Shut down the PC": "Vypnout počítač",
- "Sign in with the e-mail and password of your MEGA account (two-factor sign-in is not supported yet). Data is encrypted on this PC; files are verified by MEGA's own checksum. An interrupted download resumes, an interrupted upload starts over.": "Přihlášení e-mailem a heslem účtu MEGA (dvoufázové přihlášení zatím není podporované). Data se šifrují na tomto PC, soubory se ověřují vlastním kontrolním součtem MEGA. Přerušené stahování naváže, přerušené nahrávání začne znovu.",
+ "Sign in with the e-mail and password of your MEGA account; with two-factor sign-in Tenaxfer asks for the code when connecting. Data is encrypted on this PC; files are verified by MEGA's own checksum. An interrupted download resumes, an interrupted upload starts over.": "Přihlášení e-mailem a heslem účtu MEGA; s dvoufázovým přihlášením se Tenaxfer při připojení zeptá na kód. Data se šifrují na tomto PC, soubory se ověřují vlastním kontrolním součtem MEGA. Přerušené stahování naváže, přerušené nahrávání začne znovu.",
  "Sign-in": "Přihlášení",
  "Size": "Velikost",
  "Sleep the PC": "Uspat počítač",
@@ -518,5 +518,10 @@ Object.assign(I18N.cs, {
  "signed in": "přihlášeno",
  "done · SHA-1 matches": "hotovo · SHA-1 sedí",
  "You sign in in your browser – Tenaxfer never sees your password. Works through rclone (a free tool, downloaded on first use, about 32 MB). Verified by the service's own checksum. An interrupted download resumes, an interrupted upload starts over.": "Přihlašujete se v prohlížeči – Tenaxfer vaše heslo nikdy nevidí. Funguje přes rclone (volně šiřitelný nástroj, stáhne se při prvním použití, asi 32 MB). Ověřuje se vlastním kontrolním součtem služby. Přerušené stahování naváže, přerušené nahrávání začne znovu.",
- "empty = the whole drive": "prázdné = celé úložiště"
+ "empty = the whole drive": "prázdné = celé úložiště",
+ "Two-factor sign-in": "Dvoufázové přihlášení",
+ "MEGA asks for the code from your authenticator app for <b>{0}</b>. Tenaxfer then keeps the session, so you enter it again only when MEGA ends it.": "MEGA chce kód z ověřovací aplikace pro <b>{0}</b>. Tenaxfer si pak relaci pamatuje, takže ho zadáte znovu, až když ji MEGA ukončí.",
+ "Code": "Kód",
+ "Enter the 6 digits from the app.": "Zadejte 6 číslic z aplikace.",
+ "MEGA asks for the code from your authenticator app.": "MEGA chce kód z ověřovací aplikace."
 });

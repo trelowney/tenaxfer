@@ -376,6 +376,7 @@ func (e *Engine) SaveServer(s Server, secret *string) (Server, error) {
 		return s, err
 	}
 	if secret != nil {
+		e.secrets.Delete(megaSessionID(s.ID)) // a new password: sign in with it (MEGA)
 		if err := e.secrets.Set(s.ID, *secret); err != nil {
 			return s, Errf("the password could not be saved: %w", err)
 		}
@@ -403,6 +404,7 @@ func (e *Engine) DeleteServer(id string) error {
 	err := writeJSON(e.p.servers(), e.servers)
 	e.mu.Unlock()
 	e.secrets.Delete(id)
+	e.secrets.Delete(megaSessionID(id))
 	e.dropBrowse(id)
 	e.pool.dropServer(id)
 	return err

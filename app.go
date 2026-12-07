@@ -399,17 +399,42 @@ func (a *App) RcloneCancelSignIn() { a.e().RcloneCancelSignIn() }
 // RcloneSignedIn: the cloud entry has a sign-in.
 func (a *App) RcloneSignedIn(id string) bool { return a.e().RcloneSignedIn(id) }
 
-// TestServer: try the settings from the server dialog before saving them.
-func (a *App) TestServer(s engine.Server, secret string, setSecret bool) (*engine.HostKeyPrompt, error) {
+// TestResult: a host key / certificate to trust, or MEGA asking for the two-factor code (codeError = the
+// code given was wrong).
+type TestResult struct {
+	*engine.HostKeyPrompt
+	MegaCode  bool   `json:"megaCode,omitempty"`
+	CodeError string `json:"codeError,omitempty"`
+}
+
+// TestServer: try the settings from the server dialog before saving them (code: MEGA's two-factor code).
+func (a *App) TestServer(s engine.Server, secret string, setSecret bool, code string) (*TestResult, error) {
 	var sec *string
 	if setSecret {
 		sec = &secret
 	}
-	hk, err := a.e().TestServer(s, sec)
+	hk, err := a.e().TestServerCode(s, sec, code)
+	if errors.Is(err, engine.ErrMegaCodeWrong) {
+		return &TestResult{MegaCode: true, CodeError: humanize(err)}, nil
+	}
+	if errors.Is(err, engine.ErrMegaCode) {
+		return &TestResult{MegaCode: true}, nil
+	}
 	if err != nil {
 		return nil, errors.New(humanize(err))
 	}
-	return hk, nil
+	if hk == nil {
+		return nil, nil
+	}
+	return &TestResult{HostKeyPrompt: hk}, nil
+}
+
+// MegaSignIn: signs a saved MEGA server in with the two-factor code (asked for when connecting).
+func (a *App) MegaSignIn(id, code string) error {
+	if err := a.e().MegaSignIn(id, code); err != nil {
+		return errors.New(humanize(err))
+	}
+	return nil
 }
 
 // TrustTestedHost: trust the key / certificate shown by TestServer.
@@ -418,9 +443,10 @@ func (a *App) TrustTestedHost(fingerprint string) error {
 }
 
 type ConnectResult struct {
-	Home    string                `json:"home"`
-	HostKey *engine.HostKeyPrompt `json:"hostKey,omitempty"`
-	Caps    engine.Caps           `json:"caps"`
+	Home     string                `json:"home"`
+	HostKey  *engine.HostKeyPrompt `json:"hostKey,omitempty"`
+	Caps     engine.Caps           `json:"caps"`
+	MegaCode bool                  `json:"megaCode,omitempty"` // MEGA wants the two-factor code (then MegaSignIn)
 }
 
 func (a *App) Connect(id string) (ConnectResult, error) {
@@ -429,6 +455,9 @@ func (a *App) Connect(id string) (ConnectResult, error) {
 		var uh *engine.UnknownHostError
 		if errors.As(err, &uh) {
 			return ConnectResult{HostKey: a.e().PendingHostKey(id)}, nil
+		}
+		if errors.Is(err, engine.ErrMegaCode) {
+			return ConnectResult{MegaCode: true}, nil
 		}
 		return ConnectResult{}, errors.New(humanize(err))
 	}

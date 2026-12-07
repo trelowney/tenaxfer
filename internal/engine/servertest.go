@@ -12,6 +12,11 @@ import (
 const TestHostID = "\x00test"
 
 func (e *Engine) TestServer(s Server, secret *string) (*HostKeyPrompt, error) {
+	return e.TestServerCode(s, secret, "")
+}
+
+// TestServerCode: TestServer with a MEGA two-factor code.
+func (e *Engine) TestServerCode(s Server, secret *string, code string) (*HostKeyPrompt, error) {
 	s, err := normServer(s)
 	if err != nil {
 		return nil, err
@@ -23,6 +28,9 @@ func (e *Engine) TestServer(s Server, secret *string) (*HostKeyPrompt, error) {
 	tm := e.dialOpts(s)
 	tm.result = nil // a test never changes the state of the real connections (interface fallback)
 	ctx, cancel := context.WithTimeout(e.ctx, tm.dial+5*time.Second)
+	if code != "" {
+		ctx = withMegaCode(ctx, code)
+	}
 	defer cancel()
 	c, err := dial(ctx, s, sec, e.hk, tm)
 	if err != nil {
@@ -59,7 +67,13 @@ type testSecret struct {
 	secret *string
 }
 
-func (t testSecret) Get(string) (string, error) {
+func (t testSecret) Get(k string) (string, error) {
+	if k != t.id && k != TestHostID { // another value of the server (the saved MEGA session)
+		if t.secret != nil || t.id == "" {
+			return "", nil // testing a password not saved yet: sign in with it, not with the saved session
+		}
+		return t.Secrets.Get(k)
+	}
 	if t.secret != nil {
 		return *t.secret, nil
 	}
@@ -67,4 +81,19 @@ func (t testSecret) Get(string) (string, error) {
 		return "", nil
 	}
 	return t.Secrets.Get(t.id)
+}
+
+// Set / Delete: a test with a password typed in the form keeps nothing (it is not saved yet).
+func (t testSecret) Set(k, v string) error {
+	if t.secret != nil || t.id == "" {
+		return nil
+	}
+	return t.Secrets.Set(k, v)
+}
+
+func (t testSecret) Delete(k string) error {
+	if t.secret != nil || t.id == "" {
+		return nil
+	}
+	return t.Secrets.Delete(k)
 }

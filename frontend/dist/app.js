@@ -120,6 +120,36 @@ function promptBox(title, label, value = "") {
     });
 }
 
+// MEGA two-factor sign-in: the code from the authenticator app; signIn(code) throws on a wrong code (the
+// window stays open with the error), true = signed in, null = cancelled.
+function megaCodeBox(user, signIn) {
+  return modal(`<h2>${t("Two-factor sign-in")}</h2>
+    <p>${t("MEGA asks for the code from your authenticator app for <b>{0}</b>. Tenaxfer then keeps the session, so you enter it again only when MEGA ends it.", esc(user))}</p>
+    <div class="row"><label>${t("Code")}</label><input type="text" id="mfa" inputmode="numeric" autocomplete="one-time-code" maxlength="8" spellcheck="false" autofocus></div>
+    <p class="hint bad" id="mfa-err" hidden></p>
+    <div class="foot"><button class="ghost" data-x="0">${t("Cancel")}</button><button id="mfa-ok">${t("Sign in")}</button></div>`,
+    (m, close) => {
+      const i = $("#mfa", m), b = $("#mfa-ok", m), err = $("#mfa-err", m);
+      const ok = async () => {
+        const code = i.value.replace(/\s/g, "");
+        if (!/^\d{6,8}$/.test(code)) { err.hidden = false; err.textContent = t("Enter the 6 digits from the app."); i.focus(); return; }
+        b.disabled = i.disabled = true; err.hidden = true;
+        try {
+          const e = await signIn(code);
+          if (e) throw e;
+          close(true);
+        } catch (e) {
+          b.disabled = i.disabled = false;
+          err.hidden = false; err.textContent = String(e?.message || e);
+          i.select(); i.focus();
+        }
+      };
+      i.onkeydown = (e) => { if (e.key === "Enter") ok(); };
+      b.onclick = ok;
+      $('[data-x="0"]', m).onclick = () => close(null);
+    });
+}
+
 function showMenu(x, y, items) {
   const m = $("#menu");
   m.innerHTML = "";
@@ -899,6 +929,11 @@ async function connect() {
       await A().AcceptHost(id, r.hostKey.fingerprint);
       r = await A().Connect(id);
     }
+    if (r.megaCode) { // MEGA two-factor sign-in (asked only when MEGA has ended the kept session)
+      const s = st.servers.find((x) => x.id === id);
+      if (!(await megaCodeBox(s?.user || "", (code) => A().MegaSignIn(id, code)))) { updateConn(); return; }
+      r = await A().Connect(id);
+    }
     if (st.cur !== id) return;
     st.caps = r.caps || {};
     st.connected = true;
@@ -975,7 +1010,7 @@ const PROTO_HINT = {
   davs: "Files are verified by data samples (WebDAV provides no hash). An interrupted upload starts over.",
   s3: "Folders = buckets and prefixes. Verified by MD5 (ETag), large objects by data samples. An interrupted upload starts over. Google Cloud Storage: server storage.googleapis.com and an HMAC key (Cloud Storage → Settings → Interoperability).",
   rclone: "You sign in in your browser – Tenaxfer never sees your password. Works through rclone (a free tool, downloaded on first use, about 32 MB). Verified by the service's own checksum. An interrupted download resumes, an interrupted upload starts over.",
-  mega: "Sign in with the e-mail and password of your MEGA account (two-factor sign-in is not supported yet). Data is encrypted on this PC; files are verified by MEGA's own checksum. An interrupted download resumes, an interrupted upload starts over.",
+  mega: "Sign in with the e-mail and password of your MEGA account; with two-factor sign-in Tenaxfer asks for the code when connecting. Data is encrypted on this PC; files are verified by MEGA's own checksum. An interrupted download resumes, an interrupted upload starts over.",
   azure: "Folders = containers and prefixes. Sign in with the storage account name and an access key, or a SAS token. Verified by MD5. An interrupted upload starts over.",
   smb: "Files are verified by data samples. SMB is usually blocked on the internet – use it at home or over a VPN.",
   nntps: "Downloads the files of .nzb files (no unpacking or repair). Every article is checked by its CRC32; an interrupted download continues from the articles already on disk. What this server lacks is fetched from your other news servers.",
@@ -1061,21 +1096,30 @@ async function editServer(start, addNew = false) {
           show(drafts[0] || null);
         } catch (err) { status(esc(String(err?.message || err)), "bad"); delete b.dataset.armed; b.textContent = t("Delete"); }
       };
-      $("#sm-testbtn", m).onclick = async () => {
+      const runTest = async (code) => {
         readInto(cur);
         const d = cur, r = readServerForm(form, d);
         if (r.error) return status(esc(r.error), "bad");
         status(t("Testing the connection…"), "busy");
         try {
-          let hk = await A().TestServer({ ...r.srv, id: d.isNew ? "" : d.key }, r.secret, r.setSecret);
+          let hk = await A().TestServer({ ...r.srv, id: d.isNew ? "" : d.key }, r.secret, r.setSecret, code || "");
+          if (hk?.megaCode) { // MEGA two-factor sign-in: the code right here
+            status(`${hk.codeError ? `<span class="bad">✗ ${esc(hk.codeError)}</span><br>` : ""}${t("MEGA asks for the code from your authenticator app.")}
+              <div class="inline"><input type="text" id="sm-mfa" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="${t("Code")}"><button id="sm-mfa-ok">${t("Sign in")}</button></div>`, "warn");
+            const i = $("#sm-mfa", m), go = () => i.value.trim() && runTest(i.value.trim());
+            i.focus(); i.onkeydown = (e) => { if (e.key === "Enter") go(); };
+            $("#sm-mfa-ok", m).onclick = go;
+            return;
+          }
           if (hk) {
             status(`${hk.cert ? t("The certificate of <b>{0}</b> is not signed by a trusted authority.", esc(hk.host)) : t("Server <b>{0}</b> is new to this PC.", esc(hk.host))} ${t("Fingerprint:")}<br><code>${esc(hk.fingerprint)}</code><br><button id="sm-trust">${t("Trust and test again")}</button>`, "warn");
-            $("#sm-trust", m).onclick = async () => { await A().TrustTestedHost(hk.fingerprint); $("#sm-testbtn", m).click(); };
+            $("#sm-trust", m).onclick = async () => { await A().TrustTestedHost(hk.fingerprint); runTest(); };
             return;
           }
           if (cur === d) status("✓ " + (isNews(r.srv) ? t("Works – signed in to the news server.") : t("Works – signed in and the folder can be read.")), "ok");
         } catch (err) { if (cur === d) status("✗ " + esc(String(err?.message || err)), "bad"); }
       };
+      $("#sm-testbtn", m).onclick = () => runTest();
       const saveAll = async () => {
         readInto(cur);
         for (const d of drafts.filter(dirty)) {

@@ -9,6 +9,8 @@ package engine
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +21,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"tenaxfer/internal/megac"
@@ -45,8 +48,136 @@ func megaKey(s Server, secret string) string {
 	return fmt.Sprintf("%x", h[:])
 }
 
+// Two-factor sign-in: the code from the authenticator app is valid ~30 s, but Tenaxfer signs in again and
+// again (every connection after a pause). So after any sign-in the MEGA session (its id + the account key)
+// is kept with the server's secrets, encrypted like the password; the next sign-ins resume it – no code,
+// no password check, one request less. The code is asked for only when MEGA ends the session.
+
+// ErrMegaCode: MEGA wants the two-factor code (the UI asks for it). ErrMegaCodeWrong: the code given was
+// wrong or expired.
+var (
+	ErrMegaCode      error = tErr("this MEGA account uses two-factor authentication – enter the code from your authenticator app")
+	ErrMegaCodeWrong error = tErr("the two-factor code is wrong or expired – enter the current one")
+)
+
+type megaCodeKey struct{}
+
+// withMegaCode: a sign-in with this two-factor code (from the UI).
+func withMegaCode(ctx context.Context, code string) context.Context {
+	return context.WithValue(ctx, megaCodeKey{}, strings.ReplaceAll(strings.TrimSpace(code), " ", ""))
+}
+
+type megaStored struct {
+	User string `json:"user"`
+	Sid  string `json:"sid"`
+	Key  string `json:"key"`
+}
+
+func megaSessionID(id string) string { return id + "#mega-session" }
+
+func megaLoadSession(sec Secrets, s Server) *megaStored {
+	v, err := sec.Get(megaSessionID(s.ID))
+	if err != nil || v == "" {
+		return nil
+	}
+	var st megaStored
+	if json.Unmarshal([]byte(v), &st) != nil || !strings.EqualFold(st.User, s.User) || st.Sid == "" {
+		return nil
+	}
+	return &st
+}
+
+func megaSaveSession(sec Secrets, s Server, m *megac.Mega) {
+	if s.ID == TestHostID {
+		return // a test of unsaved settings
+	}
+	b, _ := json.Marshal(megaStored{User: s.User, Sid: m.GetSessionID(), Key: base64.StdEncoding.EncodeToString(m.GetMasterKey())})
+	sec.Set(megaSessionID(s.ID), string(b))
+}
+
+// megaPasswordSignIns: tests – sign-ins with the password (not a resumed session).
+var megaPasswordSignIns atomic.Int64
+
+// megaWantsCode: servers whose last sign-in stopped at the two-factor code.
+var megaWantsCode sync.Map
+
+// MegaNeedsCode: the last sign-in to this server (""= the server being tested) needs the two-factor code.
+func MegaNeedsCode(id string) bool {
+	if id == "" {
+		id = TestHostID
+	}
+	_, ok := megaWantsCode.Load(id)
+	return ok
+}
+
+func newMegaClient(tm timeouts) *megac.Mega {
+	m := megac.New().SetLogger(nil).SetHTTPS(true).SetRetries(2)
+	m.SetClient(&http.Client{Transport: &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		DialContext:         (&net.Dialer{Timeout: tm.dial, KeepAlive: 10 * time.Second}).DialContext,
+		TLSHandshakeTimeout: tm.dial,
+		IdleConnTimeout:     30 * time.Second,
+	}, Timeout: 2 * time.Minute})
+	if megaAPIURL != "" {
+		m.SetAPIUrl(megaAPIURL)
+	}
+	return m
+}
+
+// megaSignIn: resumes the saved session, or signs in with the password (+ the code, when given).
+func megaSignIn(ctx context.Context, s Server, secret string, sec Secrets, tm timeouts) (*megac.Mega, error) {
+	code, _ := ctx.Value(megaCodeKey{}).(string)
+	if st := megaLoadSession(sec, s); st != nil && code == "" {
+		if k, err := base64.StdEncoding.DecodeString(st.Key); err == nil {
+			m := newMegaClient(tm)
+			stop := context.AfterFunc(ctx, m.Close)
+			err = m.LoginWithKeys(st.Sid, k)
+			stop()
+			if err == nil {
+				return m, nil
+			}
+			m.Close()
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if !errors.Is(err, megac.ESID) && !errors.Is(err, megac.ENOENT) && !errors.Is(err, megac.EACCESS) {
+				return nil, megaLoginErr(err) // network etc. – the session may still be good
+			}
+			logf("MEGA %s: the saved session has ended – signing in again", s.User)
+			sec.Delete(megaSessionID(s.ID))
+		}
+	}
+	m := newMegaClient(tm)
+	stop := context.AfterFunc(ctx, m.Close)
+	var err error
+	megaPasswordSignIns.Add(1)
+	if code != "" {
+		err = m.MultiFactorLogin(s.User, secret, code)
+	} else {
+		err = m.Login(s.User, secret)
+	}
+	stopped := stop()
+	if err != nil {
+		m.Close()
+		if !stopped || ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if errors.Is(err, megac.EMFAREQUIRED) || (code != "" && (errors.Is(err, megac.EFAILED) || errors.Is(err, megac.EEXPIRED))) { // a wrong / old code: -5 / -8 (as MEGA's web app reads it)
+			megaWantsCode.Store(s.ID, true)
+			if code != "" {
+				return nil, fatal(ErrMegaCodeWrong)
+			}
+			return nil, fatal(ErrMegaCode)
+		}
+		return nil, megaLoginErr(err)
+	}
+	megaWantsCode.Delete(s.ID)
+	megaSaveSession(sec, s, m)
+	return m, nil
+}
+
 // megaAcquire: the shared session for the server, signing in when there is none.
-func megaAcquire(ctx context.Context, s Server, secret string, tm timeouts) (*megaSession, error) {
+func megaAcquire(ctx context.Context, s Server, secret string, sec Secrets, tm timeouts) (*megaSession, error) {
 	key := megaKey(s, secret)
 	megaLogin.Lock()
 	defer megaLogin.Unlock()
@@ -61,25 +192,9 @@ func megaAcquire(ctx context.Context, s Server, secret string, tm timeouts) (*me
 		return ss, nil
 	}
 	megaMu.Unlock()
-	m := megac.New().SetLogger(nil).SetHTTPS(true).SetRetries(2)
-	m.SetClient(&http.Client{Transport: &http.Transport{
-		Proxy:               http.ProxyFromEnvironment,
-		DialContext:         (&net.Dialer{Timeout: tm.dial, KeepAlive: 10 * time.Second}).DialContext,
-		TLSHandshakeTimeout: tm.dial,
-		IdleConnTimeout:     30 * time.Second,
-	}, Timeout: 2 * time.Minute})
-	if megaAPIURL != "" {
-		m.SetAPIUrl(megaAPIURL)
-	}
-	stop := context.AfterFunc(ctx, m.Close)
-	err := m.Login(s.User, secret)
-	stopped := stop()
+	m, err := megaSignIn(ctx, s, secret, sec, tm)
 	if err != nil {
-		m.Close()
-		if !stopped || ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, megaLoginErr(err)
+		return nil, err
 	}
 	ss := &megaSession{key: key, m: m, refs: 1}
 	megaMu.Lock()
@@ -107,8 +222,6 @@ func (ss *megaSession) release() {
 
 func megaLoginErr(err error) error {
 	switch {
-	case errors.Is(err, megac.EMFAREQUIRED):
-		return fatal(Err("this MEGA account uses two-factor authentication, which Tenaxfer does not support yet"))
 	case errors.Is(err, megac.ENOENT), errors.Is(err, megac.EARGS), errors.Is(err, megac.EKEY):
 		return fatal(Err("sign-in failed – check the e-mail and password"))
 	case errors.Is(err, megac.EBLOCKED):
@@ -131,7 +244,7 @@ func dialMEGA(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm timeo
 	if s.User == "" || secret == "" {
 		return nil, fatal(Err("enter the e-mail and password of the MEGA account"))
 	}
-	ss, err := megaAcquire(ctx, s, secret, tm)
+	ss, err := megaAcquire(ctx, s, secret, sec, tm)
 	if err != nil {
 		if ctx.Err() == nil {
 			logf("MEGA %s: %v", s.User, err)
@@ -609,4 +722,24 @@ func (c ctxReader) Read(b []byte) (int, error) {
 		return 0, err
 	}
 	return c.r.Read(b)
+}
+
+// MegaSignIn: signs a saved MEGA server in with the two-factor code; the next connections resume that session.
+func (e *Engine) MegaSignIn(id, code string) error {
+	s, ok := e.server(id)
+	if !ok || s.Proto != "mega" {
+		return Err("unknown server")
+	}
+	secret, err := e.secrets.Get(id)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(withMegaCode(e.ctx, code), 2*time.Minute)
+	defer cancel()
+	ss, err := megaAcquire(ctx, s, secret, e.secrets, e.dialOpts(s))
+	if err != nil {
+		return err
+	}
+	ss.release()
+	return nil
 }
