@@ -332,7 +332,7 @@ class Pane {
 
   /* --- comparison with the other panel: only here / different size / same --- */
   cmpClass(e) {
-    if (!st.compare || !this.ready || !other(this).ready) return "";
+    if (!st.compare || !this.ready || !other(this).ready || newsOpen()) return ""; // a news server has nothing to compare with
     const o = other(this).byName();
     const m = o.get(this.local ? e.name.toLowerCase() : e.name.toLowerCase());
     if (!m) return "cmp-only";
@@ -394,6 +394,7 @@ class Pane {
   // free space: fetched outside the listing (a slow server does not delay it); -1 = unknown
   async loadFree() {
     const dir = this.dir, id = st.cur;
+    if (!this.local && newsOpen()) { this.free = -1; this.foot(); return; }
     if (!dir) { this.free = -1; this.foot(); return; }
     const n = await (this.local ? A().LocalFree(dir) : A().FreeSpace(id, dir)).catch(() => -1);
     if (dir !== this.dir || (!this.local && id !== st.cur)) return;
@@ -401,7 +402,7 @@ class Pane {
   }
   foot() {
     const f = $(".pane-foot", this.el);
-    if (!this.ready) { f.textContent = ""; return; }
+    if (!this.ready || (!this.local && newsOpen())) { f.textContent = ""; return; } // news server: no files, no free space
     this.footMain(f);
     if (this.free >= 0 && this.dir) f.insertAdjacentHTML("beforeend", `<span class="free" title="${this.local ? t("Free space on the disk") : t("Free space on the server")}">${t("{0} free", bytes(this.free))}</span>`);
   }
@@ -412,7 +413,7 @@ class Pane {
     f.textContent = sel.length
       ? t("{0} selected", sel.length) + (sb ? " · " + bytes(sb) : "")
       : t("{0} folders, {1} files", this.entries.length - files.length, files.length) + " · " + bytes(files.reduce((a, e) => a + e.size, 0));
-    if (st.compare && other(this).ready) {
+    if (st.compare && other(this).ready && !newsOpen()) {
       const c = { only: 0, diff: 0 };
       for (const e of this.entries) { const k = this.cmpClass(e); if (k === "cmp-only") c.only++; else if (k === "cmp-diff") c.diff++; }
       f.innerHTML = `<span class="cmp-legend"><span><i style="background:var(--accent)"></i>${t("only here {0}", c.only)}</span><span><i style="background:var(--warn)"></i>${t("different size {0}", c.diff)}</span><span>${t("grey = same")}</span></span>`;
@@ -629,6 +630,7 @@ class Pane {
 }
 
 let localPlaces = [];
+const newsOpen = () => st.connected && !!st.caps?.news;
 const panes = { L: new Pane($("#pL"), "L"), R: new Pane($("#pR"), "R") };
 const other = (p) => (p.side === "L" ? panes.R : panes.L);
 
