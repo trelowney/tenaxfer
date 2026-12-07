@@ -333,3 +333,9 @@ button.mini.x { font-size: 11px; }
 .modal .mclose { position: absolute; top: 10px; right: 12px; width: 28px; height: 28px; padding: 0; font-size: 20px; line-height: 1; border-color: transparent; color: var(--muted); }
 .modal .mclose:hover { color: inherit; background: var(--sel-dim); }
 .modal h2 { padding-right: 36px; }
+/* cloud through rclone: sign-in state and the user's own Google app */
+#signin-st { flex: 1; }
+#signin-st.ok { color: var(--ok, #2e7d32); }
+#signin-st.bad { color: var(--err); }
+.gapp { display: flex; gap: 6px; }
+.gapp input { flex: 1; min-width: 0; }

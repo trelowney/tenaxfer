@@ -58,15 +58,17 @@ var rcloneDownloadBase = "https://github.com/rclone/rclone/releases/download/v" 
 var RcloneServices = []struct {
 	Backend string `json:"backend"`
 	Name    string `json:"name"`
+	OwnApp  bool   `json:"ownApp,omitempty"` // needs the user's own registered app (client ID + secret)
 }{
-	{"onedrive", "OneDrive"},
-	{"dropbox", "Dropbox"},
-	{"box", "Box"},
-	{"pcloud", "pCloud"},
+	{"onedrive", "OneDrive", false},
+	{"dropbox", "Dropbox", false},
+	{"drive", "Google Drive", true},
+	{"box", "Box", false},
+	{"pcloud", "pCloud", false},
 }
 
-// Not offered: Google Drive and Google Cloud Storage – rclone's shared Google sign-in is being retired
-// (2026); they would need the user's own registered Google app.
+// Google Drive: rclone's shared Google sign-in is retired (2026) → the user's own Google app (README).
+// Google Cloud Storage: not here – the S3 server type with an HMAC key (storage.googleapis.com) does it.
 
 func rcloneServiceName(backend string) string {
 	for _, s := range RcloneServices {
@@ -270,6 +272,11 @@ func rcloneAcquire(ctx context.Context, s Server, sec Secrets, dataDir string) (
 	if params["type"] != s.Backend { // the service was changed in the entry after signing in
 		return nil, fatal(Err("not signed in – open Servers…, pick the server and click Sign in"))
 	}
+	// before the lock: the first use downloads rclone (other clouds' connections must not wait for that)
+	bin, err := rcloneBin(ctx, dataDir)
+	if err != nil {
+		return nil, err
+	}
 	key := s.ID + "\x00" + sha256hex([]byte(secret))
 	rcloneMu.Lock()
 	defer rcloneMu.Unlock()
@@ -286,16 +293,13 @@ func rcloneAcquire(ctx context.Context, s Server, sec Secrets, dataDir string) (
 			return rs, nil
 		}
 	}
-	bin, err := rcloneBin(ctx, dataDir)
-	if err != nil {
-		return nil, err
-	}
 	dir := filepath.Join(dataDir, "rclone")
 	keyFile, pub, err := rcloneHostKey(dir)
 	if err != nil {
 		return nil, err
 	}
-	conf := filepath.Join(dir, SafeName(s.ID)+".conf")
+	// one file per sign-in: after signing in again the old rclone (ending) must not touch the new one's file
+	conf := filepath.Join(dir, SafeName(s.ID)+"-"+sha256hex([]byte(secret))[:12]+".conf")
 	txt, err := rcloneConfText(params)
 	if err != nil {
 		return nil, err
@@ -409,22 +413,20 @@ func (rs *rcloneServe) watchConf() {
 func (rs *rcloneServe) saveBack() {
 	rcloneMu.Lock()
 	defer rcloneMu.Unlock()
-	p, err := rcloneReadConf(rs.conf)
-	if err != nil {
-		return
-	}
-	b, err := json.Marshal(p)
-	if err != nil || string(b) == rs.saved {
-		return
-	}
-	if rs.sec.Set(rs.id, string(b)) == nil {
-		rs.saved = string(b)
-		logf("rclone %s: renewed sign-in saved", rcloneServiceName(p["type"]))
-	}
+	ended := false
 	select {
 	case <-rs.exited:
-		os.Remove(rs.conf) // the token lives in the encrypted secrets, not in a plain file
+		ended = true
 	default:
+	}
+	if p, err := rcloneReadConf(rs.conf); err == nil {
+		if b, err := json.Marshal(p); err == nil && string(b) != rs.saved && rs.sec.Set(rs.id, string(b)) == nil {
+			rs.saved = string(b)
+			logf("rclone %s: renewed sign-in saved", rcloneServiceName(p["type"]))
+		}
+	}
+	if ended {
+		os.Remove(rs.conf) // the token lives in the encrypted secrets, not in a plain file
 	}
 }
 
@@ -503,6 +505,12 @@ func dialRclone(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm tim
 		}
 	}()
 	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(rs.port))
+	// a connection inside this PC: no network interface choice (rclone itself goes out the normal way), and
+	// the cloud's failures must not switch the interface fallback; the data counts for the interface rclone uses
+	tm.iface, tm.ifaceDesc, tm.result = "", "", nil
+	if u := tm.usage; u != nil {
+		tm.usage = func(string) *ifCounter { return u(defaultIface()) }
+	}
 	k := &sockets{tm: tm, tr: &traffic{}}
 	label := rcloneServiceName(s.Backend)
 	raw, err := k.dial(ctx, label, address, true)
@@ -526,9 +534,6 @@ func dialRclone(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm tim
 	if err != nil {
 		cl.Close()
 		return nil, err
-	}
-	if tm.primary && tm.result != nil {
-		tm.result(nil)
 	}
 	logf("connected %s (rclone %s)", label, rcloneVersion)
 	c := newConn(s, label, tm, k)
@@ -608,7 +613,7 @@ func RcloneSignIn(ctx context.Context, dataDir, backend string, extra map[string
 	for _, s := range RcloneServices {
 		ok = ok || s.Backend == backend
 	}
-	if !ok && os.Getenv("TENAXFER_RCLONE_ANY") == "" {
+	if !ok {
 		return "", Errf("unknown service %q", backend)
 	}
 	bin, err := rcloneBin(ctx, dataDir)
@@ -678,11 +683,35 @@ func lastLine(s string) string {
 	return strings.TrimSpace(l[len(l)-1])
 }
 
-// RcloneSignIn: signs a saved cloud entry in (again) and stores the sign-in as its secret.
-func (e *Engine) RcloneSignIn(id string) error {
+// RcloneSignIn: signs a saved cloud entry in (again) and stores the sign-in as its secret. clientID/secret:
+// the user's own app (Google Drive); empty = the one from the previous sign-in.
+func (e *Engine) RcloneSignIn(id, clientID, clientSecret string) error {
 	s, ok := e.server(id)
 	if !ok || s.Proto != "rclone" {
 		return Err("unknown server")
+	}
+	extra := map[string]string{}
+	clientID, clientSecret = strings.TrimSpace(clientID), strings.TrimSpace(clientSecret)
+	if clientID == "" {
+		if old, err := e.secrets.Get(id); err == nil {
+			if p, err := rcloneParams(old); err == nil && p["type"] == s.Backend {
+				clientID, clientSecret = p["client_id"], p["client_secret"]
+			}
+		}
+	}
+	for _, r := range RcloneServices {
+		if r.Backend == s.Backend && r.OwnApp && (clientID == "" || clientSecret == "") {
+			return fatal(Err("Google Drive needs your own Google app – fill in its client ID and client secret (see the guide)"))
+		}
+	}
+	if clientID != "" {
+		extra["client_id"], extra["client_secret"] = clientID, clientSecret
+	}
+	if s.Backend == "drive" {
+		extra["scope"] = "drive"
+	}
+	for k, v := range rcloneSignInExtra {
+		extra[k] = v
 	}
 	ctx, cancel := context.WithCancel(e.ctx)
 	e.mu.Lock()
@@ -692,16 +721,34 @@ func (e *Engine) RcloneSignIn(id string) error {
 	e.signInCancel = cancel
 	e.mu.Unlock()
 	defer cancel()
-	secret, err := RcloneSignIn(ctx, e.p.dir, s.Backend, nil)
+	secret, err := RcloneSignIn(ctx, e.p.dir, s.Backend, extra)
 	if err != nil {
 		return err
 	}
 	if err := e.secrets.Set(id, secret); err != nil {
 		return err
 	}
-	e.pool.dropServer(id) // old connections still use the previous sign-in
+	e.pool.dropServer(id) // old connections still use the previous sign-in (often the expired one)
+	e.dropBrowse(id)
 	logf("%s: signed in", s.Name)
 	return nil
+}
+
+// rcloneSignInExtra: tests – the fake sign-in pages of the service.
+var rcloneSignInExtra map[string]string
+
+// RcloneSignedIn: the entry has a sign-in for its service.
+func (e *Engine) RcloneSignedIn(id string) bool {
+	s, ok := e.server(id)
+	if !ok || s.Proto != "rclone" {
+		return false
+	}
+	sec, err := e.secrets.Get(id)
+	if err != nil {
+		return false
+	}
+	p, err := rcloneParams(sec)
+	return err == nil && p["type"] == s.Backend && p["token"] != ""
 }
 
 // RcloneCancelSignIn: the user closed the dialog before allowing access in the browser.
@@ -715,3 +762,13 @@ func (e *Engine) RcloneCancelSignIn() {
 }
 
 func sha256hex(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
+
+// defaultIface: the interface of the default route (where rclone's traffic goes); no packet is sent.
+func defaultIface() string {
+	c, err := net.Dial("udp", "1.1.1.1:53")
+	if err != nil {
+		return ""
+	}
+	defer c.Close()
+	return ifaceOfLocal(c.LocalAddr())
+}

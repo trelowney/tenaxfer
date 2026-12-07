@@ -85,7 +85,7 @@ func TestRcloneSignIn(t *testing.T) {
 	fakeBrowser(t)
 	// pCloud: same sign-in, but it swaps the code for the token at the real api.pcloud.com (not mockable);
 	// OneDrive: after the sign-in rclone asks Microsoft for the account's drive (needs a real account)
-	for _, backend := range []string{"dropbox", "box"} {
+	for _, backend := range []string{"dropbox", "box", "drive"} {
 		t.Run(backend, func(t *testing.T) {
 			before := tokens.Load()
 			extra := map[string]string{"client_id": "cid", "client_secret": "cs", "auth_url": oa.URL + "/auth", "token_url": oa.URL + "/token"}
@@ -130,3 +130,48 @@ func TestRcloneSignInCancel(t *testing.T) {
 type netListen struct{}
 
 func (netListen) tcp(a string) (interface{ Close() error }, error) { return net.Listen("tcp", a) }
+
+// The engine side: Google Drive needs the user's own app; the next sign-in reuses it; the entry shows signed in.
+func TestRcloneEngineSignIn(t *testing.T) {
+	needRclone(t)
+	oa, _ := fakeOAuth(t)
+	fakeBrowser(t)
+	rcloneSignInExtra = map[string]string{"auth_url": oa.URL + "/auth", "token_url": oa.URL + "/token"}
+	defer func() { rcloneSignInExtra = nil }()
+	ev := newEnv(t)
+	e := ev.engine(settings(2, 1))
+	defer e.Close()
+	sv, err := e.SaveServer(Server{Proto: "rclone", Backend: "drive"}, nil)
+	if err != nil || sv.Name != "Google Drive" {
+		t.Fatalf("%v %+v", err, sv)
+	}
+	if e.RcloneSignedIn(sv.ID) {
+		t.Fatal("signed in before signing in")
+	}
+	if err := e.RcloneSignIn(sv.ID, "", ""); err == nil || !strings.Contains(err.Error(), "own Google app") {
+		t.Fatalf("no own app: %v", err)
+	}
+	if err := e.RcloneSignIn(sv.ID, " cid ", "cs"); err != nil {
+		t.Fatal(err)
+	}
+	if !e.RcloneSignedIn(sv.ID) {
+		t.Fatal("not signed in")
+	}
+	if err := e.RcloneSignIn(sv.ID, "", ""); err != nil { // again: the app from the previous sign-in
+		t.Fatal(err)
+	}
+	sec, _ := ev.sec.Get(sv.ID)
+	var p map[string]string
+	json.Unmarshal([]byte(sec), &p)
+	if p["client_id"] != "cid" || p["client_secret"] != "cs" || p["scope"] != "drive" || !strings.Contains(p["token"], "AT-1") {
+		t.Fatalf("secret %v", p)
+	}
+	// another service in the entry → the old sign-in does not count
+	sv.Backend = "dropbox"
+	if sv, err = e.SaveServer(sv, nil); err != nil || e.RcloneSignedIn(sv.ID) {
+		t.Fatalf("after switching service: %v", err)
+	}
+	if err := e.RcloneSignIn(sv.ID, "cid", "cs"); err != nil || !e.RcloneSignedIn(sv.ID) {
+		t.Fatalf("dropbox: %v", err)
+	}
+}

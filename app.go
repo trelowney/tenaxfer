@@ -378,6 +378,27 @@ func (a *App) SaveServer(s engine.Server, secret string, setSecret bool) (engine
 
 func (a *App) DeleteServer(id string) error { return a.e().DeleteServer(id) }
 
+// RcloneServices: the cloud services offered through rclone.
+func (a *App) RcloneServices() any { return engine.RcloneServices }
+
+// RcloneSignIn: signs a saved cloud entry in – rclone opens the service's page in the browser and this waits
+// until the user allows access (or cancels). clientID/secret: the user's own app (Google Drive).
+func (a *App) RcloneSignIn(id, clientID, clientSecret string) error {
+	if err := a.e().RcloneSignIn(id, clientID, clientSecret); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return errors.New("cancelled")
+		}
+		return errors.New(humanize(err))
+	}
+	return nil
+}
+
+// RcloneCancelSignIn: the user gave up waiting for the browser.
+func (a *App) RcloneCancelSignIn() { a.e().RcloneCancelSignIn() }
+
+// RcloneSignedIn: the cloud entry has a sign-in.
+func (a *App) RcloneSignedIn(id string) bool { return a.e().RcloneSignedIn(id) }
+
 // TestServer: try the settings from the server dialog before saving them.
 func (a *App) TestServer(s engine.Server, secret string, setSecret bool) (*engine.HostKeyPrompt, error) {
 	var sec *string

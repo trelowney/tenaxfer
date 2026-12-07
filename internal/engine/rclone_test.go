@@ -110,7 +110,11 @@ func TestRcloneSavesRenewedToken(t *testing.T) {
 	if _, err := e.ListDir(sv.ID, "/"); err != nil {
 		t.Fatal(err)
 	}
-	conf := filepath.Join(ev.state, "rclone", sv.ID+".conf")
+	confs, _ := filepath.Glob(filepath.Join(ev.state, "rclone", sv.ID+"-*.conf"))
+	if len(confs) != 1 {
+		t.Fatalf("conf files %v", confs)
+	}
+	conf := confs[0]
 	b, err := os.ReadFile(conf)
 	if err != nil || !strings.Contains(string(b), "token = old") {
 		t.Fatalf("conf: %v %q", err, b)
@@ -242,3 +246,77 @@ func TestRcloneDownload(t *testing.T) {
 		t.Fatalf("a wrong file accepted: %v", err)
 	}
 }
+
+// A network interface chosen for the server (or in Settings) does not apply: the connection to rclone stays
+// inside this PC – bound to e.g. Ethernet it would fail.
+func TestRcloneIgnoresInterface(t *testing.T) {
+	ev, e, sv := rcloneEnv(t)
+	ev.sec.Set(sv.ID, `{"type":"memory"}`)
+	var name string
+	for _, n := range listIfaces() {
+		if n.Name != "lo" && !strings.HasPrefix(n.Name, "Loopback") && len(n.Addrs) > 0 {
+			name = n.Name
+			break
+		}
+	}
+	if name == "" {
+		t.Skip("no network interface besides loopback")
+	}
+	sv.Interface = name
+	if _, err := e.SaveServer(sv, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ListDir(sv.ID, "/"); err != nil {
+		t.Fatalf("with interface %s: %v", name, err)
+	}
+}
+
+// No plain copy of the sign-in stays on disk after rclone ends – also when the token was not renewed; signing
+// in again while the old rclone still runs: the old one ending leaves the new one's file alone.
+func TestRcloneConfLifecycle(t *testing.T) {
+	old := rcloneIdle
+	rcloneIdle = 200 * time.Millisecond
+	defer func() { rcloneIdle = old }()
+	ev, e, sv := rcloneEnv(t)
+	ev.sec.Set(sv.ID, `{"type":"memory","token":"one"}`)
+	if _, err := e.ListDir(sv.ID, "/"); err != nil {
+		t.Fatal(err)
+	}
+	confs := func() []string { l, _ := filepath.Glob(filepath.Join(ev.state, "rclone", "*.conf")); return l }
+	if len(confs()) != 1 {
+		t.Fatalf("running: %v", confs())
+	}
+	// a new sign-in while the first rclone runs
+	ev.sec.Set(sv.ID, `{"type":"memory","token":"two"}`)
+	e.pool.dropServer(sv.ID)
+	e.Disconnect(sv.ID) // as RcloneSignIn does; the old rclone waits rcloneIdle before it ends
+	if _, err := e.ListDir(sv.ID, "/"); err != nil {
+		t.Fatal(err)
+	}
+	// both run (the old one until its connections end), each with its own file
+	l := confs()
+	if len(l) != 2 {
+		t.Fatalf("two sign-ins: %v", l)
+	}
+	n := 0
+	for _, f := range l {
+		if strings.Contains(string(must(os.ReadFile(f))), "token = two") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("the new sign-in's file: %d", n)
+	}
+	waitFor(t, 10*time.Second, "the old rclone ends, its file goes", func() bool {
+		l := confs()
+		return len(l) == 1 && strings.Contains(string(must(os.ReadFile(l[0]))), "token = two")
+	})
+	// Tenaxfer quits → both end: nothing left, the stored sign-in unchanged
+	e.Close()
+	waitFor(t, 10*time.Second, "no conf left", func() bool { return len(confs()) == 0 })
+	if s, _ := ev.sec.Get(sv.ID); !strings.Contains(s, `"two"`) {
+		t.Fatalf("stored %s", s)
+	}
+}
+
+func must(b []byte, _ error) []byte { return b }

@@ -934,9 +934,9 @@ const ifaceVal = (sel) => [sel.value, sel.selectedOptions[0]?.dataset.desc || ""
 
 // server types: SFTP is the default and primary one
 const PROTOS = () => [["sftp", "SFTP (SSH)"], ["ftps", t("FTPS – FTP with encryption (AUTH TLS)")], ["ftpsi", t("FTPS implicit (port 990)")], ["ftp", t("FTP without encryption")],
-  ["davs", "WebDAV (HTTPS) – Nextcloud, NAS…"], ["dav", t("WebDAV without encryption (HTTP)")], ["s3", "S3 – AWS, Backblaze B2, Wasabi, R2, MinIO…"], ["azure", "Azure Blob Storage"], ["mega", "MEGA (mega.nz)"], ["smb", t("SMB – Windows / NAS shared folder")],
+  ["davs", "WebDAV (HTTPS) – Nextcloud, NAS…"], ["dav", t("WebDAV without encryption (HTTP)")], ["s3", "S3 – AWS, Backblaze B2, Wasabi, R2, MinIO…"], ["azure", "Azure Blob Storage"], ["mega", "MEGA (mega.nz)"], ["rclone", t("Cloud – OneDrive, Dropbox, Google Drive, Box, pCloud")], ["smb", t("SMB – Windows / NAS shared folder")],
   ["nntps", t("Usenet – news server (encrypted)")], ["nntp", t("Usenet – news server without encryption")]];
-const PORT = { sftp: 22, ftp: 21, ftps: 21, ftpsi: 990, dav: 80, davs: 443, s3: 0, azure: 0, mega: 0, smb: 445, nntps: 563, nntp: 119 };
+const PORT = { sftp: 22, ftp: 21, ftps: 21, ftpsi: 990, dav: 80, davs: 443, s3: 0, azure: 0, mega: 0, rclone: 0, smb: 445, nntps: 563, nntp: 119 };
 const isNews = (s) => s && (s.proto === "nntps" || s.proto === "nntp");
 
 // Settings: the news servers for .nzb in order – 1st = main, 2nd and 3rd = backups or "none".
@@ -973,7 +973,8 @@ const PROTO_HINT = {
   ftpsi: "Files are verified by hash when the server supports it, otherwise by data samples. Uploads use one stream and resume.",
   dav: "Warning: the password and data travel unencrypted. Files are verified by data samples. An interrupted upload starts over.",
   davs: "Files are verified by data samples (WebDAV provides no hash). An interrupted upload starts over.",
-  s3: "Folders = buckets and prefixes. Verified by MD5 (ETag), large objects by data samples. An interrupted upload starts over.",
+  s3: "Folders = buckets and prefixes. Verified by MD5 (ETag), large objects by data samples. An interrupted upload starts over. Google Cloud Storage: server storage.googleapis.com and an HMAC key (Cloud Storage → Settings → Interoperability).",
+  rclone: "You sign in in your browser – Tenaxfer never sees your password. Works through rclone (a free tool, downloaded on first use, about 32 MB). Verified by the service's own checksum. An interrupted download resumes, an interrupted upload starts over.",
   mega: "Sign in with the e-mail and password of your MEGA account (two-factor sign-in is not supported yet). Data is encrypted on this PC; files are verified by MEGA's own checksum. An interrupted download resumes, an interrupted upload starts over.",
   azure: "Folders = containers and prefixes. Sign in with the storage account name and an access key, or a SAS token. Verified by MD5. An interrupted upload starts over.",
   smb: "Files are verified by data samples. SMB is usually blocked on the internet – use it at home or over a VPN.",
@@ -984,8 +985,8 @@ const PROTO_HINT = {
 // Servers: every saved server in a list (left), the selected one's settings (right) – like FileZilla's
 // Site Manager. Type is chosen for a new server; any server can be tested before saving. Changes to several
 // servers are kept until Save / Connect (Cancel drops them all).
-const srvLabel = (s) => s.proto === "mega" ? `mega://${s.user}` : `${s.proto ? s.proto : "sftp"}://${s.user ? s.user + "@" : ""}${s.host}`;
-const blankServer = () => ({ proto: "", name: "", host: "", port: 22, user: "", auth: "password", keyPath: "", remoteDir: "", localDir: "", interface: "", ifaceDesc: "", path: "", region: "" });
+const srvLabel = (s) => s.proto === "rclone" ? s.host : s.proto === "mega" ? `mega://${s.user}` : `${s.proto ? s.proto : "sftp"}://${s.user ? s.user + "@" : ""}${s.host}`;
+const blankServer = () => ({ proto: "", name: "", host: "", port: 22, user: "", auth: "password", keyPath: "", remoteDir: "", localDir: "", interface: "", ifaceDesc: "", path: "", region: "", backend: "" });
 
 async function editServer(start, addNew = false) {
   // drafts: one per server shown (saved ones + new ones); .srv = values in the form, .secret = typed password
@@ -1093,6 +1094,7 @@ async function editServer(start, addNew = false) {
       $('[data-x="0"]', m).onclick = () => close(null);
       show(cur);
     }, true);
+  A().RcloneCancelSignIn(); // closed while waiting for the browser
   await loadServers(); panes.R.render();
   if (res?.connect) {
     if (st.connected) disconnect();
@@ -1105,7 +1107,14 @@ async function editServer(start, addNew = false) {
 
 // the fields that matter for "changed?" (the form fills in a few defaults)
 const normSrv = (s) => s && { proto: s.proto || "", name: s.name || "", host: s.host || "", port: +s.port || 0, user: s.user || "", auth: s.auth || "password", keyPath: s.keyPath || "",
-  remoteDir: s.remoteDir || "", localDir: s.localDir || "", interface: s.interface || "", ifaceDesc: s.interface ? s.ifaceDesc || "" : "", path: s.path || "", region: s.region || "", conns: +s.conns || 0 };
+  remoteDir: s.remoteDir || "", localDir: s.localDir || "", interface: s.interface || "", ifaceDesc: s.interface ? s.ifaceDesc || "" : "", path: s.path || "", region: s.region || "", conns: +s.conns || 0, backend: s.backend || "" };
+
+let rcloneSvc = null;
+async function rcloneOpts(cur) {
+  rcloneSvc ||= await A().RcloneServices();
+  return `<option value="" ${cur ? "" : "selected"} disabled>${t("choose…")}</option>` + rcloneSvc.map((r) => `<option value="${esc(r.backend)}" ${r.backend === cur ? "selected" : ""}>${esc(r.name)}</option>`).join("");
+}
+const GAPP_GUIDE = "https://github.com/trelowney/tenaxfer#google-drive";
 
 async function serverForm(d) {
   const s = d.srv, isNew = d.isNew;
@@ -1115,6 +1124,10 @@ async function serverForm(d) {
   return `
     <div class="row"><label>${t("Type")}</label><select id="f-proto">${protoOpts}</select>
       <div class="hint" id="h-proto"></div></div>
+    <div class="row" id="r-backend"><label>${t("Service")}</label><select id="f-backend">${await rcloneOpts(s.backend)}</select></div>
+    <div class="row" id="r-gapp"><label>${t("Your Google app")}</label><div class="gapp"><input type="text" id="f-gid" placeholder="${t("Client ID")}" spellcheck="false" autocomplete="off"><input type="password" id="f-gsecret" placeholder="${t("Client secret")}" autocomplete="off"></div>
+      <div class="hint">${t("Google no longer lets rclone sign in with a shared app – create your own free one (about 10 minutes, no fee): {0}. Filled in once; empty = the one from the last sign-in.", `<a href="#" id="gapp-guide">${t("guide")}</a>`)}</div></div>
+    <div class="row" id="r-signin"><label>${t("Account")}</label><div class="inline"><span id="signin-st" class="muted"></span><button id="f-signin">${t("Sign in")}</button></div></div>
     <div class="row"><label>${t("Name")}</label><input type="text" id="f-name" value="${esc(s.name)}" placeholder="${t("e.g. Seedbox (optional)")}"></div>
     <div class="row"><label>${t(t("Server"))}</label><input type="text" id="f-host" value="${esc(s.host)}" placeholder="${t("example.com or IP")}" spellcheck="false"></div>
     <div class="row"><label>${t(t("Port"))}</label><input type="number" id="f-port" value="${s.port || ""}" min="1" max="65535" placeholder="${t("default")}"></div>
@@ -1154,18 +1167,63 @@ function bindServerForm(m, d, changed) {
       ? t("How many connections your Usenet provider allows (often 20–50). Fewer is gentler on a slow or mobile link.")
       : t("How many connections at once this server allows (some allow only a few). Empty = {0}.", defConns);
     $("#r-rdir", m).style.display = news ? "none" : "";
-    const mega = p === "mega"; // one service: no address or port to fill in
-    $("#f-host", m).closest(".row").style.display = mega ? "none" : "";
-    $("#f-port", m).closest(".row").style.display = mega ? "none" : "";
+    const mega = p === "mega", cloud = p === "rclone"; // one service / sign-in in the browser: no address or port
+    $("#f-host", m).closest(".row").style.display = mega || cloud ? "none" : "";
+    $("#f-port", m).closest(".row").style.display = mega || cloud ? "none" : "";
+    $("#f-user", m).closest(".row").style.display = cloud ? "none" : "";
+    $("#f-secret", m).closest(".row").style.display = cloud ? "none" : "";
+    $("#r-backend", m).style.display = $("#r-signin", m).style.display = cloud ? "" : "none";
+    $("#r-gapp", m).style.display = cloud && rcloneSvc?.find((r) => r.backend === $("#f-backend", m).value)?.ownApp ? "" : "none";
+    $("#f-if", m).closest(".row").style.display = cloud ? "none" : ""; // a connection inside this PC
+    if (cloud) signinState();
     $("#l-user", m).textContent = p === "s3" ? "Access key" : p === "azure" ? t("Storage account") : p === "mega" ? t("E-mail") : t("User");
     $("#l-secret", m).textContent = sftp && auth.value === "key" ? t("Key passphrase") : p === "s3" ? "Secret key" : p === "azure" ? t("Access key or SAS") : t("Password");
     $("#h-proto", m).textContent = t(PROTO_HINT[p] || "");
     $("#f-host", m).placeholder = p === "s3" ? "s3.eu-central-1.amazonaws.com (http://… = " + t("no TLS") + ")" : p === "azure" ? t("empty = <account>.blob.core.windows.net") : t("example.com or IP");
     $("#f-user", m).placeholder = p === "smb" ? t("user or DOMAIN\\user") : "";
-    $("#f-rdir", m).placeholder = p === "s3" ? t("/bucket/folder") : p === "azure" ? t("/container/folder") : p === "mega" ? t("empty = Cloud Drive") : p === "smb" ? t("/share") : t("home folder");
+    $("#f-rdir", m).placeholder = p === "s3" ? t("/bucket/folder") : p === "azure" ? t("/container/folder") : p === "mega" ? t("empty = Cloud Drive") : p === "rclone" ? t("empty = the whole drive") : p === "smb" ? t("/share") : t("home folder");
     // port: default by type (keep a custom one)
     if (!port.value || +port.value === PORT[prev]) port.value = PORT[p] || "";
     prev = p;
+  };
+  // cloud through rclone: the sign-in happens in the browser; the entry is saved first (it needs an id)
+  const signinState = async () => {
+    const el = $("#signin-st", m), b = $("#f-signin", m);
+    if (b.dataset.busy) return;
+    const ok = !d.isNew && d.orig?.backend === $("#f-backend", m).value && await A().RcloneSignedIn(d.key);
+    el.textContent = ok ? "✓ " + t("signed in") : t("not signed in");
+    el.className = ok ? "ok" : "muted";
+    b.textContent = ok ? t("Sign in again") : t("Sign in");
+  };
+  $("#f-backend", m).onchange = () => { upd(); changed(); };
+  $("#gapp-guide", m).onclick = (e) => { e.preventDefault(); window.runtime.BrowserOpenURL(GAPP_GUIDE); };
+  $("#f-signin", m).onclick = async () => {
+    const b = $("#f-signin", m), el = $("#signin-st", m);
+    if (b.dataset.busy) { A().RcloneCancelSignIn(); return; }
+    const r = readServerForm(m, d);
+    if (r.error) { el.textContent = r.error; el.className = "bad"; return; }
+    b.dataset.busy = "1"; b.textContent = t("Cancel");
+    el.textContent = t("Waiting for the browser – allow access there…"); el.className = "busy";
+    try {
+      // saved first (the sign-in belongs to an entry) – a failed sign-in then leaves one saved entry, not one per try
+      const saved = await A().SaveServer({ ...r.srv, id: d.isNew ? "" : d.key }, "", false);
+      if (st.connected && st.cur === saved.id) disconnect();
+      Object.assign(d, { key: saved.id, orig: saved, srv: { ...saved }, secret: "", isNew: false });
+      $("#f-name", m).value = saved.name; // the name filled in on saving (the service)
+      changed();
+      await A().RcloneSignIn(saved.id, $("#f-gid", m).value, $("#f-gsecret", m).value);
+      $("#f-gid", m).value = $("#f-gsecret", m).value = "";
+      delete b.dataset.busy;
+      await signinState();
+      changed();
+      await loadServers();
+    } catch (err) {
+      delete b.dataset.busy;
+      await signinState();
+      const msg = String(err?.message || err);
+      el.textContent = msg === "cancelled" ? t("Sign-in cancelled") : "✗ " + msg;
+      el.className = msg === "cancelled" ? "muted" : "bad";
+    }
   };
   auth.onchange = upd; proto.onchange = upd; upd();
   m.oninput = changed; m.onchange = changed;
@@ -1187,6 +1245,12 @@ function readServerForm(m, d) {
       interface: ifn, ifaceDesc: ifd, conns: news ? Math.max(1, Math.min(100, +$("#f-conns", m).value || 8)) : +$("#f-conns", m).value ? Math.max(1, Math.min(100, +$("#f-conns", m).value)) : 0 };
   }
   if (srv.proto === "mega") srv = { ...srv, host: "mega.nz", port: 0 };
+  if (srv.proto === "rclone") { // the service is the address; the sign-in (not a password) is the secret
+    const backend = m ? $("#f-backend", m).value : srv.backend;
+    const svc = rcloneSvc?.find((r) => r.backend === backend);
+    srv = { ...srv, backend, host: svc ? svc.name : "", port: 0, user: "", auth: "password", keyPath: "" };
+    return { srv, secret: "", setSecret: false, error: svc ? "" : t("Choose the cloud service") };
+  }
   if (!srv.host && srv.proto === "azure" && srv.user) srv = { ...srv, host: srv.user + ".blob.core.windows.net" };
   const news = isNews(srv);
   const error = !srv.host || (!srv.user && !news) ? t("Fill in the server and user") : "";
@@ -1347,7 +1411,7 @@ function fillRow(el, row, now) {
   setA(b, "className", "badge " + status);
   let lbl = statusLabel[status] ?? status;
   if (!g && status === "retrying" && row.nextTry > now) lbl += " " + t("in {0} s", Math.ceil((row.nextTry - now) / 1000));
-  if (!g && status === "done") lbl = { ok: t("done · SHA-256 matches"), md5: t("done · MD5 matches"), mac: t("done · MEGA checksum matches"), sample: t("done · size and samples match"), skipped: t("done · not verified"), crc: t("done · every article checked (CRC32)"), par2: t("done · checked with .par2") }[row.verified] || t("done");
+  if (!g && status === "done") lbl = { ok: t("done · SHA-256 matches"), md5: t("done · MD5 matches"), mac: t("done · MEGA checksum matches"), sha1: t("done · SHA-1 matches"), sample: t("done · size and samples match"), skipped: t("done · not verified"), crc: t("done · every article checked (CRC32)"), par2: t("done · checked with .par2") }[row.verified] || t("done");
   if (g && status === "retrying") lbl = t("resuming ({0})", g.nRetry);
   if (!g && status === "verifying" && row.hashWait) lbl = t("waiting for verification");
   if (!g && status === "repairing" && row.note) lbl = row.note; // "checking 42 %" / "repairing 17 %"

@@ -2,7 +2,7 @@
 
 **A file transfer client for Windows that never gets stuck.** Every transfer resumes exactly where it stopped – after a dropped connection, a silent link that just stops sending data, a sleeping laptop, a crash or a restart. Made for mobile hotspots, flaky Wi-Fi and huge files.
 
-Supports **SFTP**, **FTP / FTPS**, **WebDAV**, **S3**, **Azure Blob Storage**, **MEGA**, **SMB** and **Usenet** (`.nzb` downloads). Free and open source (GPL-3.0).
+Supports **SFTP**, **FTP / FTPS**, **WebDAV**, **S3**, **Azure Blob Storage**, **MEGA**, **OneDrive**, **Dropbox**, **Google Drive**, **Box**, **pCloud**, **SMB** and **Usenet** (`.nzb` downloads). Free and open source (GPL-3.0).
 
 ![Tenaxfer – downloading a folder from a NAS, light theme](docs/screenshots/main-light.png)
 
@@ -28,7 +28,7 @@ Most clients notice a dead connection only when the operating system gives up �
 - **Retries forever** by default, with a growing delay (1, 2, 4… s up to a cap you choose).
 - **Survives closing the app, a crash or a reboot.** The queue and the exact progress of every part of every file are saved; on the next start it simply continues.
 - **Partial files are never mistaken for complete ones**: data goes to a `.tenaxfer-part` file that gets its real name only when complete and verified.
-- **Verification after the transfer**: SHA-256 computed on the server (or the hash the server offers, MD5 for S3 and Azure, MEGA's own file checksum), otherwise data samples. A mismatching file is transferred again.
+- **Verification after the transfer**: SHA-256 computed on the server (or the hash the server offers, MD5 for S3 and Azure, MEGA's own file checksum, the cloud's MD5 / SHA-1), otherwise data samples. A mismatching file is transferred again.
 - Every file shows how many outages it survived and how long they took.
 
 ## Features
@@ -56,7 +56,7 @@ Most clients notice a dead connection only when the operating system gives up �
 - **Schedule**: pause transfers or limit their speed at chosen times and days of the week
 
 ### Servers and files
-- **SFTP** (password or OpenSSH key), **FTP / FTPS** (explicit and implicit TLS), **WebDAV** (Nextcloud, ownCloud, NAS), **S3** (AWS, Backblaze B2, Wasabi, Cloudflare R2, MinIO…), **Azure Blob Storage** (account key or SAS), **MEGA** (e-mail and password; data encrypted on your PC) and **SMB** (Windows / NAS shared folders)
+- **SFTP** (password or OpenSSH key), **FTP / FTPS** (explicit and implicit TLS), **WebDAV** (Nextcloud, ownCloud, NAS), **S3** (AWS, Backblaze B2, Wasabi, Cloudflare R2, MinIO…), **Azure Blob Storage** (account key or SAS), **MEGA** (e-mail and password; data encrypted on your PC), **OneDrive, Dropbox, Google Drive, Box, pCloud** (sign-in in your browser, through [rclone](https://rclone.org) – downloaded on first use, checked by its checksum) and **SMB** (Windows / NAS shared folders). **Google Cloud Storage** works as S3: server `storage.googleapis.com` and an HMAC key (Cloud Storage → Settings → Interoperability).
 - **Usenet**: open an `.nzb` file (button, drag & drop, or double-click in Explorer) and its files download from your news server – article by article, each checked by CRC32, resuming after every outage. Articles your main server lacks come from your backup servers (order set in Settings). The release is checked and repaired with its `.par2` files (built-in par2cmdline-turbo): recovery files are downloaded only when needed, a repaired file keeps its name, obfuscated files get their real names back; a release that cannot be repaired is given up instead of downloaded for nothing. No unpacking
 - Two panels – this PC and the server – with **panel comparison** (only here / different size / same), filter, hidden files, favourite and recent folders, free space on both sides
 - Rename, delete, new folder, permissions (chmod), copy paths, properties
@@ -69,6 +69,16 @@ Most clients notice a dead connection only when the operating system gives up �
 - Optional tray icon – closing the window keeps transfers running in the background
 - The window remembers its size, position and monitor
 - Light on the CPU: an idle or hidden window does nothing
+
+## Google Drive
+
+Google no longer lets rclone sign in through its shared app, so Google Drive needs **your own Google app** – free, about 10 minutes, once:
+
+1. Open [console.cloud.google.com](https://console.cloud.google.com) and create a project (any name).
+2. **APIs & Services → Library** → *Google Drive API* → **Enable**.
+3. **APIs & Services → OAuth consent screen** (Google Auth Platform): user type **External**, fill in the app name and your e-mail. Under **Audience**, click **Publish app** (in *Testing* mode Google ends the sign-in after 7 days). No review is needed for your own use – Google only shows "Google hasn't verified this app" at sign-in: click *Advanced → Go to … (unsafe)*.
+4. **APIs & Services → Credentials → Create credentials → OAuth client ID**, application type **Desktop app**.
+5. Copy the **Client ID** and **Client secret** into Tenaxfer (Servers… → Cloud → Google Drive) and click **Sign in**.
 
 ## Screenshots
 
@@ -84,7 +94,7 @@ Most clients notice a dead connection only when the operating system gives up �
 ## Building and tests
 
 - Go + [Wails v2](https://wails.io) (WebView2), plain JavaScript UI in `frontend/dist`
-- `go test ./...` – the resume logic is tested against in-process SFTP / FTP / WebDAV / S3 / Azure / NNTP (Usenet) servers over a deliberately broken network (dropped connections, silent links, throttling, app crashes and restarts); SMB, OpenSSH and Azurite (Azure's emulator) against real servers; MEGA against a real account (`MEGA_EMAIL` / `MEGA_PASS`)
+- `go test ./...` – the resume logic is tested against in-process SFTP / FTP / WebDAV / S3 / Azure / NNTP (Usenet) servers over a deliberately broken network (dropped connections, silent links, throttling, app crashes and restarts); SMB, OpenSSH and Azurite (Azure's emulator) against real servers; MEGA against a real account (`MEGA_EMAIL` / `MEGA_PASS`); the clouds against a real rclone (its in-memory and folder storage, killed mid-transfer) and its browser sign-in against a stand-in sign-in page
 - Windows builds and Windows tests run in CI (`wails build`, installer via Inno Setup); every release is built and published by CI
 - The in-app update is tested end to end in CI on every build – installed and portable, clicked in the real window – and after every release the previous release must update itself from GitHub to the new one, otherwise the release is withdrawn
 
