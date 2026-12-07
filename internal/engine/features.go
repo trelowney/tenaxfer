@@ -37,6 +37,27 @@ func (e *Engine) Move(ids []string, where string) {
 		e.items = append(picked, rest...)
 	case "bottom":
 		e.items = append(rest, picked...)
+	default: // "before:<id>" / "after:<id>" – dragged with the mouse onto the row <id>
+		kind, target, ok := strings.Cut(where, ":")
+		if !ok || (kind != "before" && kind != "after") || sel[target] {
+			break
+		}
+		at := -1
+		for i, it := range rest {
+			if it.ID == target {
+				at = i
+			}
+		}
+		if at < 0 {
+			break
+		}
+		if kind == "after" {
+			at++
+		}
+		out := make([]*Item, 0, len(e.items))
+		out = append(out, rest[:at]...)
+		out = append(out, picked...)
+		e.items = append(out, rest[at:]...)
 	case "up", "down":
 		l := e.items
 		if where == "up" {

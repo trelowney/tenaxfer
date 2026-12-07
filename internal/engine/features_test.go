@@ -217,6 +217,21 @@ func TestMoveQueue(t *testing.T) {
 	if got := order(); got != "q0,q2,q1,q3" {
 		t.Fatalf("order: %s", got)
 	}
+	// dragged with the mouse: onto a row (before / after it), several at once, onto itself = nothing
+	e.Move([]string{id(3)}, "before:"+id(0)) // q3 to the top
+	if got := order(); got != "q3,q0,q2,q1" {
+		t.Fatalf("before: %s", got)
+	}
+	e.Move([]string{id(0), id(1)}, "after:"+id(3)) // q3,q0 below q1
+	if got := order(); got != "q2,q1,q3,q0" {
+		t.Fatalf("after, two rows: %s", got)
+	}
+	e.Move([]string{id(1)}, "before:"+id(1))
+	e.Move([]string{id(1)}, "after:nonexistent")
+	e.Move([]string{id(1)}, "bogus")
+	if got := order(); got != "q2,q1,q3,q0" {
+		t.Fatalf("a drop onto itself / unknown row changed the order: %s", got)
+	}
 }
 
 func TestRotLogCap(t *testing.T) {

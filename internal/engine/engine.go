@@ -302,7 +302,8 @@ func (e *Engine) server(id string) (Server, bool) {
 }
 
 // SaveServer saves a server entry; secret=nil → password unchanged.
-func (e *Engine) SaveServer(s Server, secret *string) (Server, error) {
+// normServer: the checks and defaults of a server's settings (shared by SaveServer and TestServer).
+func normServer(s Server) (Server, error) {
 	s.Host = strings.TrimSpace(s.Host)
 	s.User = strings.TrimSpace(s.User)
 	if s.Host == "" || (s.User == "" && !s.IsNews()) { // some news servers need no login
@@ -326,6 +327,14 @@ func (e *Engine) SaveServer(s Server, secret *string) (Server, error) {
 			s.Name = s.Host
 		}
 	}
+	return s, nil
+}
+
+func (e *Engine) SaveServer(s Server, secret *string) (Server, error) {
+	s, err := normServer(s)
+	if err != nil {
+		return s, err
+	}
 	e.mu.Lock()
 	if s.ID == "" {
 		s.ID = newID()
@@ -342,7 +351,7 @@ func (e *Engine) SaveServer(s Server, secret *string) (Server, error) {
 			e.servers = append(e.servers, s)
 		}
 	}
-	err := writeJSON(e.p.servers(), e.servers)
+	err = writeJSON(e.p.servers(), e.servers)
 	e.mu.Unlock()
 	if err != nil {
 		return s, err

@@ -193,7 +193,7 @@ jobs:
           $data = "build/bin/Tenaxfer-data"
           for ($i = 0; $i -lt 40 -and (Test-Path $data); $i++) { Remove-Item -Recurse -Force $data -ErrorAction SilentlyContinue; if (Test-Path $data) { Start-Sleep -Milliseconds 500 } }
           New-Item -ItemType Directory $data -Force | Out-Null
-          '[{"id":"s1","name":"BigQueueServer","host":"127.0.0.1","port":1,"user":"u","auth":"password"}]' | Set-Content "$data/servers.json" -NoNewline
+          '[{"id":"s1","name":"BigQueueServer","host":"127.0.0.1","port":1,"user":"u","auth":"password"},{"id":"s2","name":"SecondServer","host":"127.0.0.2","port":1,"user":"v","auth":"password"}]' | Set-Content "$data/servers.json" -NoNewline
           '{"lang":"en","autoResume":true,"noUpdateCheck":true}' | Set-Content "$data/settings.json" -NoNewline
           $sb = [System.Text.StringBuilder]::new(); [void]$sb.Append('[')
           for ($i = 0; $i -lt 1500; $i++) {
@@ -218,6 +218,21 @@ jobs:
               if ($srv -gt 0 -and $grp -gt 0) { $ok = $true; break }
             }
             $sec = ((Get-Date) - $t0).TotalSeconds
+            if ($ok -and $delay -eq '') {
+              # Servers…: every saved server in the list; Test reports a result without saving
+              $win = $AE::FromHandle($p.MainWindowHandle)
+              $find = { param($n) $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.PropertyCondition]::new($AE::NameProperty, $n)) }
+              $click = { param($n) $b = & $find $n; if (-not $b) { throw "no '$n' button" }; $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
+              & $click 'Servers…'; Start-Sleep 2
+              $names = @($win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name })
+              if (-not ($names -contains 'SecondServer') -or -not ($names -contains 'BigQueueServer')) { throw "Servers dialog does not list both servers: $($names -join ' | ')" }
+              & $click 'Test'
+              $t1 = Get-Date; $res = $null
+              while (-not $res -and ((Get-Date) - $t1).TotalSeconds -lt 20) { Start-Sleep 1; $res = @($win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } | Where-Object { $_ -like '✗*' -or $_ -like '✓*' }) | Select-Object -First 1 }
+              if (-not $res) { throw "Test showed no result" }
+              "Servers dialog: both servers listed; Test → $res"
+              if ((Get-Content "$data/servers.json" -Raw) -notlike '*SecondServer*') { throw "servers.json changed" }
+            }
             Start-Sleep 3; Stop-Process $p; $p.WaitForExit(); Start-Sleep 3
             $ui = @(Get-Content "$data/tenaxfer.log" | Select-Object -Skip $before | Where-Object { $_ -like '*UI: *' }); $ui
             if (-not $ok) { throw "start delay '$delay': the window did not show the server and the queue within 30 s" }

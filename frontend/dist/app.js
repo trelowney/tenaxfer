@@ -358,7 +358,11 @@ class Pane {
     const empty = $(".empty", this.el);
     if (!this.ready) {
       this.tb.innerHTML = "";
-      empty.textContent = st.servers.length ? t("Pick a server at the top and click Connect.") : t("Add a server with the ＋ button at the top.");
+      if (st.servers.length) empty.textContent = t("Pick a server at the top and click Connect.");
+      else {
+        empty.innerHTML = `<p>${t("No server yet.")}</p><p><button id="addFirst">${t("Add a server…")}</button></p>`;
+        $("#addFirst", empty).onclick = () => editServer(null, true);
+      }
       empty.classList.add("show");
       $(".path", this.el).value = "";
       this.foot();
@@ -687,7 +691,7 @@ function download(paths, localDir) {
 }
 // .nzb → its files into the folder open on the left (subfolder named after the .nzb), from the selected news server
 async function openNzb(paths) {
-  if (!st.servers.some(isNews)) return toast(t("Add a news server first: ＋ at the top → type Usenet."), true);
+  if (!st.servers.some(isNews)) return toast(t("Add a news server first: Servers… at the top → New server → type Usenet."), true);
   const dir = panes.L.dir;
   if (!dir) return toast(t("First open the download folder in the left panel"), true);
   const id = isNews(st.servers.find((s) => s.id === st.cur)) ? st.cur : "";
@@ -799,7 +803,6 @@ function updateConn(state) {
   $(".txt", c).textContent = state === "busy" ? t("connecting…") : st.connected ? t("connected") : t("not connected");
   $("#srvConnect").textContent = st.connected ? t("Disconnect") : t("Connect");
   $("#srvConnect").disabled = !st.cur || state === "busy";
-  $("#srvEdit").disabled = !st.cur;
   $("#pR .pane-title").textContent = st.connected ? st.servers.find((s) => s.id === st.cur)?.name || t("Server") : t("Server");
   panes.L.updateActions(); panes.R.updateActions();
 }
@@ -817,8 +820,7 @@ $("#srvSel").onchange = (e) => {
   connect();
 };
 $("#srvConnect").onclick = () => (st.connected ? disconnect() : connect());
-$("#srvAdd").onclick = () => editServer(null);
-$("#srvEdit").onclick = () => editServer(st.servers.find((s) => s.id === st.cur));
+$("#srvEdit").onclick = () => editServer(st.servers.find((s) => s.id === st.cur), !st.servers.length);
 
 async function connect() {
   if (!st.cur) return;
@@ -914,18 +916,142 @@ const PROTO_HINT = {
   nntp: "Warning: the password and data travel unencrypted. Downloads the files of .nzb files (no unpacking or repair); every article is checked by its CRC32.",
 };
 
-async function editServer(s) {
-  const isNew = !s;
-  s = s || { proto: "", name: "", host: "", port: 22, user: "", auth: "password", keyPath: "", remoteDir: "", localDir: "", interface: "", ifaceDesc: "", path: "", region: "" };
+// Servers: every saved server in a list (left), the selected one's settings (right) – like FileZilla's
+// Site Manager. Type is chosen for a new server; any server can be tested before saving. Changes to several
+// servers are kept until Save / Connect (Cancel drops them all).
+const srvLabel = (s) => `${s.proto ? s.proto : "sftp"}://${s.user ? s.user + "@" : ""}${s.host}`;
+const blankServer = () => ({ proto: "", name: "", host: "", port: 22, user: "", auth: "password", keyPath: "", remoteDir: "", localDir: "", interface: "", ifaceDesc: "", path: "", region: "" });
+
+async function editServer(start, addNew = false) {
+  // drafts: one per server shown (saved ones + new ones); .srv = values in the form, .secret = typed password
+  const drafts = st.servers.map((s) => ({ key: s.id, orig: s, srv: { ...s }, secret: "", isNew: false }));
+  let nNew = 0;
+  const addDraft = (base) => {
+    const d = { key: "new" + ++nNew, orig: null, srv: { ...(base || blankServer()), id: "" }, secret: base ? "" : "", isNew: true };
+    if (base) d.srv.name = base.name ? base.name + " (" + t("copy") + ")" : "";
+    drafts.push(d);
+    return d;
+  };
+  let cur = addNew || !drafts.length ? addDraft() : drafts.find((d) => d.key === start?.id) || drafts[0];
+  const dirty = (d) => d.isNew || d.secret !== "" || JSON.stringify(normSrv(d.srv)) !== JSON.stringify(normSrv(d.orig));
+
+  const res = await modal(`
+    <h2>${t("Servers")}</h2>
+    <div class="srvman">
+      <div class="srvlist"><ul id="sm-list" tabindex="0"></ul>
+        <div class="srvlist-btns"><button class="ghost" id="sm-new">${t("New server")}</button><button class="ghost" id="sm-dup">${t("Duplicate")}</button><button class="ghost" id="sm-del" style="color:var(--err)">${t("Delete")}</button></div></div>
+      <div class="srvform" id="sm-form"></div>
+    </div>
+    <div class="srvtest" id="sm-test" hidden></div>
+    <div class="foot"><button class="ghost left" id="sm-testbtn">${t("Test")}</button>
+      <button class="ghost" data-x="0">${t("Cancel")}</button><button class="ghost" id="sm-save">${t("Save")}</button><button id="sm-conn">${t("Save and connect")}</button></div>`,
+    (m, close) => {
+      const list = $("#sm-list", m), form = $("#sm-form", m), out = $("#sm-test", m);
+      const status = (html, kind) => { out.hidden = !html; out.className = "srvtest " + (kind || ""); out.innerHTML = html || ""; };
+      // updated in place: re-creating the rows while the mouse is pressed on one would lose that click
+      // (leaving a field fires "change" → renderList between mousedown and click)
+      const renderList = () => {
+        const lis = [...list.children];
+        if (lis.length !== drafts.length || lis.some((li, i) => li.dataset.k !== drafts[i].key))
+          list.innerHTML = drafts.map((d) => `<li data-k="${d.key}"><b></b><span></span></li>`).join("");
+        drafts.forEach((d, i) => {
+          const li = list.children[i];
+          li.classList.toggle("sel", d === cur);
+          setT($("b", li), (d.srv.name || d.srv.host || t("New server")) + (dirty(d) ? " •" : ""));
+          setT($("span", li), d.srv.host ? srvLabel(d.srv) : t("not filled in yet"));
+        });
+        $("#sm-dup", m).disabled = !cur; $("#sm-del", m).disabled = !cur;
+        $("#sm-testbtn", m).disabled = $("#sm-save", m).disabled = $("#sm-conn", m).disabled = !cur;
+      };
+      const show = async (d) => {
+        if (cur && form.firstChild) readInto(cur);
+        cur = d; status("");
+        delete $("#sm-del", m).dataset.armed; $("#sm-del", m).textContent = t("Delete");
+        renderList();
+        form.innerHTML = d ? await serverForm(d) : `<p class="muted">${t("No server yet – add one with “New server”.")}</p>`;
+        if (d) bindServerForm(form, d, () => { readInto(d); renderList(); });
+        $("#f-host", form)?.focus();
+      };
+      const readInto = (d) => { if (!$("#f-host", form)) return; const r = readServerForm(form, d); d.srv = r.srv; d.secret = r.secret; };
+      list.onclick = (e) => { const li = e.target.closest("li"); if (li) show(drafts.find((d) => d.key === li.dataset.k)); };
+      list.onkeydown = (e) => {
+        if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+        e.preventDefault();
+        const i = drafts.indexOf(cur) + (e.key === "ArrowDown" ? 1 : -1);
+        if (drafts[i]) show(drafts[i]).then(() => list.focus());
+      };
+      $("#sm-new", m).onclick = () => show(addDraft());
+      $("#sm-dup", m).onclick = () => { readInto(cur); show(addDraft(cur.srv)); };
+      $("#sm-del", m).onclick = async (e) => {
+        const b = e.currentTarget;
+        if (cur.isNew) { drafts.splice(drafts.indexOf(cur), 1); return show(drafts[0] || null); }
+        if (!b.dataset.armed) { b.dataset.armed = "1"; b.textContent = t("Really delete “{0}”?", cur.orig.name); return; }
+        try {
+          if (st.cur === cur.key) disconnect();
+          await A().DeleteServer(cur.key);
+          if (st.cur === cur.key) st.cur = "";
+          drafts.splice(drafts.indexOf(cur), 1);
+          await loadServers(); panes.R.render();
+          show(drafts[0] || null);
+        } catch (err) { status(esc(String(err?.message || err)), "bad"); delete b.dataset.armed; b.textContent = t("Delete"); }
+      };
+      $("#sm-testbtn", m).onclick = async () => {
+        readInto(cur);
+        const d = cur, r = readServerForm(form, d);
+        if (r.error) return status(esc(r.error), "bad");
+        status(t("Testing the connection…"), "busy");
+        try {
+          let hk = await A().TestServer({ ...r.srv, id: d.isNew ? "" : d.key }, r.secret, r.setSecret);
+          if (hk) {
+            status(`${hk.cert ? t("The certificate of <b>{0}</b> is not signed by a trusted authority.", esc(hk.host)) : t("Server <b>{0}</b> is new to this PC.", esc(hk.host))} ${t("Fingerprint:")}<br><code>${esc(hk.fingerprint)}</code><br><button id="sm-trust">${t("Trust and test again")}</button>`, "warn");
+            $("#sm-trust", m).onclick = async () => { await A().TrustTestedHost(hk.fingerprint); $("#sm-testbtn", m).click(); };
+            return;
+          }
+          if (cur === d) status("✓ " + t("Works – signed in and the folder can be read."), "ok");
+        } catch (err) { if (cur === d) status("✗ " + esc(String(err?.message || err)), "bad"); }
+      };
+      const saveAll = async () => {
+        readInto(cur);
+        for (const d of drafts.filter(dirty)) {
+          const r = readServerForm(null, d);
+          if (r.error) { await show(d); status(esc(r.error), "bad"); return false; }
+          try {
+            const saved = await A().SaveServer({ ...r.srv, id: d.isNew ? "" : d.key }, r.secret, r.setSecret);
+            if (st.connected && st.cur === saved.id) disconnect();
+            d.key = saved.id; d.orig = saved; d.srv = { ...saved }; d.secret = ""; d.isNew = false;
+          } catch (err) { await show(d); status(esc(String(err?.message || err)), "bad"); return false; }
+        }
+        return true;
+      };
+      $("#sm-save", m).onclick = async () => { if (await saveAll()) close({ saved: true }); };
+      $("#sm-conn", m).onclick = async () => { const d = cur; if (await saveAll()) close({ saved: true, connect: d.key }); };
+      $('[data-x="0"]', m).onclick = () => close(null);
+      show(cur);
+    }, true);
+  await loadServers(); panes.R.render();
+  if (res?.connect) {
+    if (st.connected) disconnect();
+    st.cur = res.connect;
+    localStorage.setItem("tenaxfer.server", st.cur);
+    await loadServers();
+    connect();
+  } else if (res?.saved && st.cur && !st.connected) connect();
+}
+
+// the fields that matter for "changed?" (the form fills in a few defaults)
+const normSrv = (s) => s && { proto: s.proto || "", name: s.name || "", host: s.host || "", port: +s.port || 0, user: s.user || "", auth: s.auth || "password", keyPath: s.keyPath || "",
+  remoteDir: s.remoteDir || "", localDir: s.localDir || "", interface: s.interface || "", ifaceDesc: s.interface ? s.ifaceDesc || "" : "", path: s.path || "", region: s.region || "", conns: +s.conns || 0 };
+
+async function serverForm(d) {
+  const s = d.srv, isNew = d.isNew;
   const pr0 = s.proto || "sftp";
   const protoOpts = PROTOS().map(([v, l]) => `<option value="${v}" ${v === pr0 ? "selected" : ""}>${l}</option>`).join("");
   const ifOpts = await ifaceOptions(s.interface || "", s.ifaceDesc, [["", t("As in Settings")], ["-", t("Automatic (as Windows decides)")]]);
-  const res = await modal(`
-    <h2>${isNew ? t("New server") : t("Edit server")}</h2>
+  return `
     <div class="row"><label>${t("Type")}</label><select id="f-proto">${protoOpts}</select>
       <div class="hint" id="h-proto"></div></div>
     <div class="row"><label>${t("Name")}</label><input type="text" id="f-name" value="${esc(s.name)}" placeholder="${t("e.g. Seedbox (optional)")}"></div>
-    <div class="row"><label>${t(t("Server"))}</label><input type="text" id="f-host" value="${esc(s.host)}" placeholder="${t("example.com or IP")}" spellcheck="false" autofocus></div>
+    <div class="row"><label>${t(t("Server"))}</label><input type="text" id="f-host" value="${esc(s.host)}" placeholder="${t("example.com or IP")}" spellcheck="false"></div>
     <div class="row"><label>${t(t("Port"))}</label><input type="number" id="f-port" value="${s.port || ""}" min="1" max="65535" placeholder="${t("default")}"></div>
     <div class="row" id="r-path"><label>${t("Path (root)")}</label><input type="text" id="f-path" value="${esc(s.path || "")}" placeholder="${t("e.g. /remote.php/dav/files/name")}" spellcheck="false">
       <div class="hint">${t("The part of the address after the server where WebDAV starts (Nextcloud: /remote.php/dav/files/&lt;name&gt;). Empty = root.")}</div></div>
@@ -936,79 +1062,60 @@ async function editServer(s) {
       <option value="key" ${s.auth === "key" ? "selected" : ""}>${t("SSH key")}</option></select></div>
     <div class="row" id="r-key"><label>${t("Key file")}</label><div class="inline"><input type="text" id="f-key" value="${esc(s.keyPath)}" spellcheck="false"><button class="ghost" id="pickKey">${t("Browse…")}</button></div>
       <div class="hint">${t("OpenSSH format (id_ed25519, id_rsa). Convert a PuTTY .ppk in PuTTYgen (Conversions → Export OpenSSH key).")}</div></div>
-    <div class="row"><label id="l-secret">${t("Password")}</label><input type="password" id="f-secret" placeholder="${isNew ? "" : t("unchanged")}"></div>
+    <div class="row"><label id="l-secret">${t("Password")}</label><input type="password" id="f-secret" value="${esc(d.secret)}" placeholder="${isNew ? "" : t("unchanged")}"></div>
     <div class="row" id="r-conns"><label>${t("Connections")}</label><input type="number" id="f-conns" value="${s.conns || 8}" min="1" max="100">
       <div class="hint">${t("How many connections your Usenet provider allows (often 20–50). Fewer is gentler on a slow or mobile link.")}</div></div>
     <div class="row"><label></label><div class="hint" style="margin:0">${t("Stored encrypted in Tenaxfer's data folder (not in Windows).")}</div></div>
     <div class="section">${t("Default folders and network")}</div>
     <div class="row" id="r-rdir"><label>${t("On the server")}</label><input type="text" id="f-rdir" value="${esc(s.remoteDir)}" placeholder="${t("home folder")}" spellcheck="false"></div>
     <div class="row"><label>${t("On this PC")}</label><div class="inline"><input type="text" id="f-ldir" value="${esc(s.localDir)}" placeholder="${t("unchanged")}" spellcheck="false"><button class="ghost" id="pickL">${t("Browse…")}</button></div></div>
-    <div class="row"><label>${t("Network interface")}</label><select id="f-if">${ifOpts}</select></div>
-    <div class="foot">${isNew ? "" : `<button class="ghost left" data-x="del" style="color:var(--err)">${t("Delete server")}</button>`}
-      <button class="ghost" data-x="0">${t("Cancel")}</button><button data-x="1">${isNew ? t("Add and connect") : t("Save")}</button></div>`,
-    (m, close) => {
-      const auth = $("#f-auth", m), proto = $("#f-proto", m), port = $("#f-port", m);
-      let prev = proto.value;
-      const upd = () => {
-        const p = proto.value, sftp = p === "sftp";
-        $("#r-auth", m).style.display = sftp ? "" : "none";
-        $("#r-key", m).style.display = sftp && auth.value === "key" ? "" : "none";
-        $("#r-path", m).style.display = p === "dav" || p === "davs" ? "" : "none";
-        $("#r-region", m).style.display = p === "s3" ? "" : "none";
-        const news = p === "nntps" || p === "nntp";
-        $("#r-conns", m).style.display = news ? "" : "none";
-        $("#r-rdir", m).style.display = news ? "none" : "";
-        $("#l-user", m).textContent = p === "s3" ? "Access key" : t("User");
-        $("#l-secret", m).textContent = sftp && auth.value === "key" ? t("Key passphrase") : p === "s3" ? "Secret key" : t("Password");
-        $("#h-proto", m).textContent = t(PROTO_HINT[p] || "");
-        $("#f-host", m).placeholder = p === "s3" ? "s3.eu-central-1.amazonaws.com (http://… = " + t("no TLS") + ")" : t("example.com or IP");
-        $("#f-user", m).placeholder = p === "smb" ? t("user or DOMAIN\\user") : "";
-        $("#f-rdir", m).placeholder = p === "s3" ? t("/bucket/folder") : p === "smb" ? t("/share") : t("home folder");
-        // port: default by type (keep a custom one)
-        if (!port.value || +port.value === PORT[prev]) port.value = PORT[p] || "";
-        prev = p;
-      };
-      auth.onchange = upd; proto.onchange = upd; upd();
-      $("#pickKey", m).onclick = async () => { const f = await A().PickKeyFile(); if (f) $("#f-key", m).value = f; };
-      $("#pickL", m).onclick = async () => { const d = await A().PickFolder(t("Default folder on this PC")); if (d) $("#f-ldir", m).value = d; };
-      $('[data-x="0"]', m).onclick = () => close(null);
-      const del = $('[data-x="del"]', m);
-      if (del) del.onclick = () => close({ del: true });
-      $('[data-x="1"]', m).onclick = () => {
-        const host = $("#f-host", m).value.trim(), user = $("#f-user", m).value.trim();
-        const news = proto.value === "nntps" || proto.value === "nntp";
-        if (!host || (!user && !news)) return toast(t("Fill in the server and user"), true);
-        const secret = $("#f-secret", m).value;
-        const [ifn, ifd] = ifaceVal($("#f-if", m));
-        close({
-          srv: { ...s, proto: proto.value === "sftp" ? "" : proto.value, name: $("#f-name", m).value.trim(), host,
-            port: +$("#f-port", m).value || 0, user, auth: proto.value === "sftp" ? auth.value : "password",
-            path: $("#f-path", m).value.trim(), region: $("#f-region", m).value.trim(),
-            keyPath: $("#f-key", m).value.trim(), remoteDir: $("#f-rdir", m).value.trim(), localDir: $("#f-ldir", m).value.trim(),
-            interface: ifn, ifaceDesc: ifd, conns: news ? Math.max(1, Math.min(100, +$("#f-conns", m).value || 8)) : 0 },
-          secret, setSecret: isNew || secret !== "",
-        });
-      };
-    });
-  if (!res) return;
-  if (res.del) {
-    if (!(await confirmBox(t("Delete server"), t("Delete server <b>{0}</b> and its saved password? Queued transfers stay.", esc(s.name)), t("Delete"), true))) return;
-    try {
-      if (st.cur === s.id) disconnect();
-      await A().DeleteServer(s.id);
-      st.cur = "";
-      await loadServers(); panes.R.render();
-    } catch (e) { fail(e); }
-    return;
+    <div class="row"><label>${t("Network interface")}</label><select id="f-if">${ifOpts}</select></div>`;
+}
+
+function bindServerForm(m, d, changed) {
+  const auth = $("#f-auth", m), proto = $("#f-proto", m), port = $("#f-port", m);
+  let prev = proto.value;
+  const upd = () => {
+    const p = proto.value, sftp = p === "sftp";
+    $("#r-auth", m).style.display = sftp ? "" : "none";
+    $("#r-key", m).style.display = sftp && auth.value === "key" ? "" : "none";
+    $("#r-path", m).style.display = p === "dav" || p === "davs" ? "" : "none";
+    $("#r-region", m).style.display = p === "s3" ? "" : "none";
+    const news = p === "nntps" || p === "nntp";
+    $("#r-conns", m).style.display = news ? "" : "none";
+    $("#r-rdir", m).style.display = news ? "none" : "";
+    $("#l-user", m).textContent = p === "s3" ? "Access key" : t("User");
+    $("#l-secret", m).textContent = sftp && auth.value === "key" ? t("Key passphrase") : p === "s3" ? "Secret key" : t("Password");
+    $("#h-proto", m).textContent = t(PROTO_HINT[p] || "");
+    $("#f-host", m).placeholder = p === "s3" ? "s3.eu-central-1.amazonaws.com (http://… = " + t("no TLS") + ")" : t("example.com or IP");
+    $("#f-user", m).placeholder = p === "smb" ? t("user or DOMAIN\\user") : "";
+    $("#f-rdir", m).placeholder = p === "s3" ? t("/bucket/folder") : p === "smb" ? t("/share") : t("home folder");
+    // port: default by type (keep a custom one)
+    if (!port.value || +port.value === PORT[prev]) port.value = PORT[p] || "";
+    prev = p;
+  };
+  auth.onchange = upd; proto.onchange = upd; upd();
+  m.oninput = changed; m.onchange = changed;
+  $("#pickKey", m).onclick = async () => { const f = await A().PickKeyFile(); if (f) { $("#f-key", m).value = f; changed(); } };
+  $("#pickL", m).onclick = async () => { const p = await A().PickFolder(t("Default folder on this PC")); if (p) { $("#f-ldir", m).value = p; changed(); } };
+}
+
+// the form → a server (m == null: from the draft as it was last read)
+function readServerForm(m, d) {
+  let srv = d.srv, secret = d.secret;
+  if (m) {
+    const proto = $("#f-proto", m).value, news = proto === "nntps" || proto === "nntp";
+    const [ifn, ifd] = ifaceVal($("#f-if", m));
+    secret = $("#f-secret", m).value;
+    srv = { ...d.srv, proto: proto === "sftp" ? "" : proto, name: $("#f-name", m).value.trim(), host: $("#f-host", m).value.trim(),
+      port: +$("#f-port", m).value || 0, user: $("#f-user", m).value.trim(), auth: proto === "sftp" ? $("#f-auth", m).value : "password",
+      path: $("#f-path", m).value.trim(), region: $("#f-region", m).value.trim(),
+      keyPath: $("#f-key", m).value.trim(), remoteDir: $("#f-rdir", m).value.trim(), localDir: $("#f-ldir", m).value.trim(),
+      interface: ifn, ifaceDesc: ifd, conns: news ? Math.max(1, Math.min(100, +$("#f-conns", m).value || 8)) : 0 };
   }
-  try {
-    const saved = await A().SaveServer(res.srv, res.secret, res.setSecret);
-    if (st.connected) disconnect();
-    st.cur = saved.id;
-    localStorage.setItem("tenaxfer.server", st.cur);
-    await loadServers();
-    connect();
-  } catch (e) { fail(e); }
+  const news = isNews(srv);
+  const error = !srv.host || (!srv.user && !news) ? t("Fill in the server and user") : "";
+  return { srv, secret, setSecret: d.isNew || secret !== "", error };
 }
 
 /* =========================================================
@@ -1265,6 +1372,64 @@ $("#trList").addEventListener("click", (e) => {
   }
   renderQueue();
 });
+// Drag rows with the mouse to change the order (Queue tab): the selected rows move before / after the row
+// under the pointer – a line shows where. A drag that does not move far enough is an ordinary click.
+(() => {
+  const box = $("#trList");
+  let drag = null, eatClick = false;
+  const line = document.createElement("div");
+  line.className = "qdrop";
+  const target = (ev) => {
+    const el = document.elementFromPoint(ev.clientX, ev.clientY)?.closest("#trList .tr");
+    if (!el?._row || el._row.more) return null;
+    const r = el.getBoundingClientRect(), after = ev.clientY > r.top + r.height / 2;
+    const ids = qIds(el._row);
+    if (ids.some((id) => drag.ids.has(id))) return { el, none: true };
+    return { el, after, id: after ? ids[ids.length - 1] : ids[0] };
+  };
+  const scroll = (ev) => {
+    const r = box.getBoundingClientRect();
+    if (ev.clientY < r.top + 24) box.scrollTop -= 12; else if (ev.clientY > r.bottom - 24) box.scrollTop += 12;
+  };
+  box.addEventListener("mousedown", (e) => {
+    eatClick = false;
+    if (e.button !== 0 || st.tab !== "queue" || e.shiftKey || e.ctrlKey || e.target.closest("button, .tw, input")) return;
+    const el = e.target.closest(".tr");
+    if (!el?._row || el._row.more) return;
+    drag = { x: e.clientX, y: e.clientY, row: el._row, on: false };
+    const mv = (ev) => {
+      if (!drag.on) {
+        if (Math.abs(ev.clientY - drag.y) + Math.abs(ev.clientX - drag.x) < 6) return;
+        const ids = qIds(drag.row);
+        if (!ids.every((id) => st.qsel.has(id))) { st.qsel = new Set(ids); st.qanchor = drag.row.id; renderQueue(); }
+        drag.ids = new Set(st.qsel);
+        drag.on = true;
+        box.classList.add("dragging");
+        box.appendChild(line);
+      }
+      ev.preventDefault();
+      scroll(ev);
+      const tg = (drag.tg = target(ev));
+      line.hidden = !tg || tg.none;
+      if (tg && !tg.none) {
+        const r = tg.el.getBoundingClientRect(), b = box.getBoundingClientRect();
+        line.style.top = (tg.after ? r.bottom : r.top) - b.top + box.scrollTop - 1 + "px";
+      }
+    };
+    const up = () => {
+      removeEventListener("mousemove", mv); removeEventListener("mouseup", up);
+      if (drag?.on) {
+        eatClick = true; // the click that follows this mouseup is not a selection click
+        box.classList.remove("dragging"); line.remove();
+        const tg = drag.tg;
+        if (tg && !tg.none) A().Move([...drag.ids], (tg.after ? "after:" : "before:") + tg.id);
+      }
+      drag = null;
+    };
+    addEventListener("mousemove", mv); addEventListener("mouseup", up);
+  });
+  box.addEventListener("click", (e) => { if (eatClick) { e.stopImmediatePropagation(); eatClick = false; } }, true);
+})();
 $("#trList").addEventListener("dblclick", (e) => {
   const el = e.target.closest(".tr");
   if (!el || !el._row || e.target.closest("button")) return;

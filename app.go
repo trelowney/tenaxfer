@@ -378,6 +378,24 @@ func (a *App) SaveServer(s engine.Server, secret string, setSecret bool) (engine
 
 func (a *App) DeleteServer(id string) error { return a.e().DeleteServer(id) }
 
+// TestServer: try the settings from the server dialog before saving them.
+func (a *App) TestServer(s engine.Server, secret string, setSecret bool) (*engine.HostKeyPrompt, error) {
+	var sec *string
+	if setSecret {
+		sec = &secret
+	}
+	hk, err := a.e().TestServer(s, sec)
+	if err != nil {
+		return nil, errors.New(humanize(err))
+	}
+	return hk, nil
+}
+
+// TrustTestedHost: trust the key / certificate shown by TestServer.
+func (a *App) TrustTestedHost(fingerprint string) error {
+	return a.e().AcceptHost(engine.TestHostID, fingerprint)
+}
+
 type ConnectResult struct {
 	Home    string                `json:"home"`
 	HostKey *engine.HostKeyPrompt `json:"hostKey,omitempty"`

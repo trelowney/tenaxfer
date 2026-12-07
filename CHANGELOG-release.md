@@ -1,5 +1,10 @@
 **Tenaxfer-Setup.exe** installs Tenaxfer for your Windows user (no admin rights needed) and keeps it up to date by itself. **Tenaxfer.exe** is the portable version: run it from any folder; its data is stored in the `Tenaxfer-data` folder next to it. Both update themselves from now on.
 
+**New in v0.7.4**
+- **Servers…** (top bar) is now a server manager like FileZilla's Site Manager: all your saved servers in a list on the left, the selected one's settings on the right. Pick any server to edit it – several SFTP or Usenet servers alike. New server, Duplicate and Delete are there too (the ＋ button on the top bar is gone). Changes to several servers are kept until **Save** / **Save and connect**; **Cancel** drops them.
+- **Test** in the server manager tries the settings before you save them: signs in and reads the default folder (a news server: signs in), and says what is wrong if it fails. A new server's key or certificate is shown to trust first. Nothing is saved by a test.
+- Queue: drag rows with the mouse to change the order – a line shows where they go. Works with several selected rows and whole folders.
+
 **Fixes in v0.7.3**
 - Dragging a file from Explorer into the window works again everywhere in it: an `.nzb` dropped anywhere starts its download (before, it opened as text in a new window); other files dropped on the right panel upload into the folder open there.
 - **Open .nzb…** in the right panel of a news server opens the file picker again (the click was lost).
