@@ -52,6 +52,10 @@ var rcloneBuilds = map[string]rcloneBuild{
 		"rclone-v1.76.0-linux-amd64/rclone", "62e4d3e5432f2c685f1834b8bb342058ff0611c99d048aeb44bb8d8fd611527e"},
 }
 
+// rcloneRemote: the name of the account in rclone's config – never a single letter: on Windows rclone takes
+// "r:" for drive R:.
+const rcloneRemote = "tenaxfer"
+
 var rcloneDownloadBase = "https://github.com/rclone/rclone/releases/download/v" + rcloneVersion + "/"
 
 // RcloneServices: the services offered in the UI (rclone backend name → shown name).
@@ -175,14 +179,14 @@ func rcloneConfText(p map[string]string) (string, error) {
 	}
 	sort.Strings(keys)
 	var b strings.Builder
-	b.WriteString("[r]\n")
+	b.WriteString("[" + rcloneRemote + "]\n")
 	for _, k := range keys {
 		b.WriteString(k + " = " + p[k] + "\n")
 	}
 	return b.String(), nil
 }
 
-// rcloneReadConf: section [r] of an rclone config file.
+// rcloneReadConf: our section of an rclone config file.
 func rcloneReadConf(path string) (map[string]string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -193,7 +197,7 @@ func rcloneReadConf(path string) (map[string]string, error) {
 	for _, l := range strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n") {
 		l = strings.TrimSpace(l)
 		if strings.HasPrefix(l, "[") {
-			in = l == "[r]"
+			in = l == "["+rcloneRemote+"]"
 			continue
 		}
 		if k, v, ok := strings.Cut(l, "="); in && ok {
@@ -320,7 +324,7 @@ func rcloneAcquire(ctx context.Context, s Server, sec Secrets, dataDir string) (
 	pw := make([]byte, 24)
 	rand.Read(pw)
 	rs := &rcloneServe{key: key, id: s.ID, conf: conf, pass: hex.EncodeToString(pw), hostKey: pub, exited: make(chan struct{}), refs: 1, sec: sec, saved: secret}
-	cmd := exec.Command(bin, "serve", "sftp", "r:", "--config", conf, "--addr", "127.0.0.1:0", "--key", keyFile,
+	cmd := exec.Command(bin, "serve", "sftp", rcloneRemote+":", "--config", conf, "--addr", "127.0.0.1:0", "--key", keyFile,
 		"--user", "tenaxfer", "--vfs-cache-mode", "off", "--dir-cache-time", "10s", "--log-level", "NOTICE", "--ask-password=false")
 	cmd.Env = append(os.Environ(), "RCLONE_PASS="+rs.pass) // never on the command line (other programs can read that)
 	hideProc(cmd)
@@ -626,7 +630,7 @@ func RcloneSignIn(ctx context.Context, dataDir, backend string, extra map[string
 	}
 	defer os.RemoveAll(dir) // holds the new token until it is in the secrets
 	conf := filepath.Join(dir, "rclone.conf")
-	args := []string{"config", "create", "r", backend, "--config", conf, "--ask-password=false"} // questions: rclone takes the defaults
+	args := []string{"config", "create", rcloneRemote, backend, "--config", conf, "--ask-password=false"} // questions: rclone takes the defaults
 	keys := make([]string, 0, len(extra))
 	for k := range extra {
 		keys = append(keys, k)
