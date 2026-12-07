@@ -26,7 +26,7 @@ type newsServer struct {
 	arts       map[string]string // message-ID (without <>) → article body (yEnc, not dot-stuffed)
 	served     atomic.Int64      // articles sent (222)
 	open       atomic.Int32
-	maxConns   int32 // >0: further connections get "502 too many connections"
+	maxConns   atomic.Int32 // >0: further connections get "502 too many connections"
 	tooMany    atomic.Int64
 	delay      atomic.Int64 // ns before every reply (a far-away server / a hotspot's round trip)
 	quits      atomic.Int64
@@ -59,7 +59,7 @@ func (s *newsServer) handle(c net.Conn) {
 	defer c.Close()
 	n := s.open.Add(1)
 	defer s.open.Add(-1)
-	if s.maxConns > 0 && n > s.maxConns {
+	if m := s.maxConns.Load(); m > 0 && n > m {
 		s.tooMany.Add(1)
 		fmt.Fprintf(c, "502 too many connections\r\n")
 		return
@@ -473,7 +473,7 @@ func TestNZBLoginRejected(t *testing.T) {
 func TestNZBTooManyConnections(t *testing.T) {
 	ev := newNewsEnv(t, 1)
 	ev.conns = 8
-	ev.news[0].maxConns = 2
+	ev.news[0].maxConns.Store(2)
 	data := rnd(2 << 20)
 	nzb := post(t, ev.in, []nzbTestFile{{"c.rar", data}}, 100<<10, ev.news, nil, nil)
 	e := ev.engine(settings(4, 1))

@@ -422,6 +422,10 @@ func (e *Engine) attemptNZB(ctx context.Context, it *Item, rs *runState, srv Ser
 	if all {
 		return fatal(Err("none of the file's articles is on the news servers (removed, or not on this provider)"))
 	}
+	// closed before the rename – Windows cannot rename an open file
+	if err := f.Close(); err != nil {
+		return fatal(Errf("writing to disk: %w", err))
+	}
 	return e.finishNZB(it)
 }
 
@@ -642,7 +646,15 @@ func (e *Engine) finishNZB(it *Item) error {
 	if _, err := os.Stat(it.Local); err == nil {
 		os.Remove(it.Local)
 	}
-	if err := os.Rename(it.TempLocal(), it.Local); err != nil {
+	// Windows (antivirus, indexing) keeps a freshly written file open for a while → retry
+	var err error
+	for i := 0; i < 50; i++ {
+		if err = os.Rename(it.TempLocal(), it.Local); err == nil || os.IsNotExist(err) {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err != nil {
 		return fatal(err)
 	}
 	if it.Mtime > 0 {
