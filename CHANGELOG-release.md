@@ -5,6 +5,7 @@
 - Settings → Transfers: **Max. connections in total** – all transfers together, on every server (empty = no limit, as before). Raising it applies at once, even to transfers already waiting.
 - Settings: **About and updates** (version, updates, log and data folder) is now its own tab.
 - Servers → Test on a news server now says "signed in to the news server" (it has no folders to read).
+- Every dialog (Settings, Servers, Info, …) has a **×** in its corner – the same as Cancel.
 - Your current settings stay as they are: nothing changes until you set the new numbers.
 
 **New in v0.7.5**

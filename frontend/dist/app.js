@@ -80,9 +80,14 @@ function modal(html, onReady, wide = false) {
     m.className = "modal" + (wide ? " wide" : "");
     delete m.dataset.sticky;
     m.innerHTML = html;
+    // × in the corner = Cancel (like Escape or a click outside; not while the window must stay, e.g. updating)
+    if ($("h2", m)) {
+      m.insertAdjacentHTML("afterbegin", `<button class="mclose ghost" title="${t("Close")}" aria-label="${t("Close")}">×</button>`);
+      $(".mclose", m).onclick = () => { if (!m.dataset.sticky) closeModal(null); };
+    }
     $("#modalBack").hidden = false;
     onReady && onReady(m, closeModal);
-    const first = $("[autofocus]", m) || $("input, select, button", m);
+    const first = $("[autofocus]", m) || $("input, select, button:not(.mclose)", m);
     first && first.focus();
   });
 }
