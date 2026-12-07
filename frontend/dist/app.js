@@ -560,13 +560,17 @@ class Pane {
     if (!sel.length || this.root) return;
     const dirs = sel.filter((x) => x.isDir).length;
     const what = sel.length === 1 ? `<b>${esc(sel[0].name)}</b>` : t("{0} items", sel.length);
+    // the Recycle Bin can be off (Windows settings, network or USB drive) – then Windows deletes permanently
+    const trash = this.local && (await A().LocalTrash(sel.map((x) => x.path)).catch(() => false));
     const ok = this.local
-      ? await confirmBox(t("Delete"), t("Move {0} to the Recycle Bin?", what), t("Move to Recycle Bin"), true)
+      ? trash
+        ? await confirmBox(t("Delete"), t("Move {0} to the Recycle Bin?", what), t("Move to Recycle Bin"), true)
+        : await confirmBox(t("Delete permanently"), t("The Recycle Bin is off for this drive (in Windows, or it is a network / USB drive) – {0} will be deleted permanently.", what) + (dirs ? " " + t("Folders are deleted with their contents.") : "") + " <b>" + t("This cannot be undone.") + "</b>", t("Delete permanently"), true)
       : await confirmBox(t("Delete from server"), t("Really delete {0} on the server?", what) + (dirs ? " " + t("Folders are deleted with their contents.") : "") + " <b>" + t("This cannot be undone.") + "</b>", t("Delete"), true);
     if (!ok) return;
     try {
       const name = sel.length === 1 ? sel[0].name : t("{0} items", sel.length);
-      await this.busy(this.local ? t("Moving {0} to the Recycle Bin…", name) : t("Deleting {0} on the server…", name),
+      await this.busy(!this.local ? t("Deleting {0} on the server…", name) : trash ? t("Moving {0} to the Recycle Bin…", name) : t("Deleting {0}…", name),
         () => (this.local ? A().LocalDelete(sel.map((x) => x.path)) : A().Delete(st.cur, sel.map((x) => x.path))));
       await this.load(this.dir, true);
     } catch (e) { fail(e); }
@@ -590,7 +594,7 @@ class Pane {
       { label: sel.length > 1 ? t("Copy paths") : t("Copy path"), key: "Ctrl+C", run: copy },
       one && { label: t("Info"), run: () => info(one, this) },
       "-",
-      { label: t("Delete (to Recycle Bin)…"), key: "Delete", danger: true, run: () => this.del(sel) },
+      { label: t("Delete…"), key: "Delete", danger: true, run: () => this.del(sel) },
     ] : [
       one && { label: t("Open"), key: "Enter", run: () => this.activate(one) },
       one && !one.isDir && { label: t("Edit in editor"), run: () => editRemote(one) },

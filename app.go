@@ -662,6 +662,20 @@ func (a *App) LocalRename(p, newName string) error {
 // LocalDelete: to the Recycle Bin (can be undone).
 func (a *App) LocalDelete(paths []string) error { return wrap(toRecycleBin(paths)) }
 
+// LocalTrash: true = deleting these goes to the Recycle Bin; false = Windows deletes them permanently
+// (bin switched off, network or removable drive) and the UI asks about a permanent delete.
+func (a *App) LocalTrash(paths []string) bool {
+	ok, err := within(5*time.Second, "Recycle Bin", func() (bool, error) {
+		for _, p := range paths {
+			if !recycleBinOn(p) {
+				return false, nil
+			}
+		}
+		return len(paths) > 0, nil
+	})
+	return ok && err == nil
+}
+
 func (a *App) OpenLocal(p string)    { openFile(p) }
 func (a *App) ShowInFolder(p string) { showInFolder(p) }
 

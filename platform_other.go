@@ -20,6 +20,8 @@ func drives() []string      { return []string{"/"} }
 func hiddenLocal(p string, fi os.FileInfo) bool {
 	return strings.HasPrefix(fi.Name(), ".")
 }
+func recycleBinOn(string) bool { return false } // deleted permanently
+
 func toRecycleBin(paths []string) error {
 	for _, p := range paths {
 		if err := os.RemoveAll(p); err != nil {

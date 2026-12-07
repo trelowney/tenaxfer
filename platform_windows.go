@@ -20,6 +20,7 @@ import (
 	"github.com/energye/systray"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 
 	"tenaxfer/internal/engine"
 )
@@ -123,6 +124,57 @@ type shFileOpStruct struct {
 	fAnyOperationsAborted int32
 	hNameMappings         uintptr
 	lpszProgressTitle     *uint16
+}
+
+// recycleBinOn: does deleting p in Explorer move it to the Recycle Bin? Not on network or removable drives,
+// not when the bin is switched off for the drive ("Don't move files to the Recycle Bin") or by policy –
+// then Windows deletes permanently and the UI must say so.
+func recycleBinOn(p string) bool {
+	if strings.HasPrefix(p, `\\`) {
+		return false // network path
+	}
+	vol := make([]uint16, windows.MAX_PATH+1)
+	pp, err := windows.UTF16PtrFromString(filepath.Clean(p))
+	if err != nil || windows.GetVolumePathName(pp, &vol[0], uint32(len(vol))) != nil {
+		return false
+	}
+	switch windows.GetDriveType(&vol[0]) {
+	case windows.DRIVE_FIXED:
+	default:
+		return false // network, removable, CD…: no Recycle Bin
+	}
+	for _, root := range []registry.Key{registry.CURRENT_USER, registry.LOCAL_MACHINE} {
+		if dword(root, `Software\Microsoft\Windows\CurrentVersion\Policies\Explorer`, "NoRecycleFiles") == 1 {
+			return false
+		}
+	}
+	const bb = `Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket`
+	if dword(registry.CURRENT_USER, bb, "UseGlobalSettings") == 1 && dword(registry.CURRENT_USER, bb, "NukeOnDelete") == 1 {
+		return false
+	}
+	name := make([]uint16, 64)
+	if windows.GetVolumeNameForVolumeMountPoint(&vol[0], &name[0], uint32(len(name))) == nil {
+		v := windows.UTF16ToString(name) // \\?\Volume{GUID}\
+		if i, j := strings.Index(v, "{"), strings.Index(v, "}"); i >= 0 && j > i {
+			if dword(registry.CURRENT_USER, bb+`\Volume\`+v[i:j+1], "NukeOnDelete") == 1 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func dword(root registry.Key, path, name string) uint64 {
+	k, err := registry.OpenKey(root, path, registry.QUERY_VALUE)
+	if err != nil {
+		return 0
+	}
+	defer k.Close()
+	v, _, err := k.GetIntegerValue(name)
+	if err != nil {
+		return 0
+	}
+	return v
 }
 
 func toRecycleBin(paths []string) error {

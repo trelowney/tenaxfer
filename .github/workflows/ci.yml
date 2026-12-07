@@ -68,6 +68,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: App tests (Windows – Recycle Bin, start-up gate, folder size)
+        run: go test -count=1 -timeout 10m -v .
       - name: Transfer tests (Windows)
         run: go test -count=1 -timeout 30m -v ./internal/...
         env:

@@ -4,6 +4,8 @@
 - **Info** on a folder (right-click) counts its total size and the number of files and folders – on the server and on this PC alike. You see the numbers grow while it counts ("still counting…"); closing the window stops the counting. On a server it uses one extra connection and lists one folder at a time, so the server is barely loaded.
 - A slow operation in a panel – loading a big folder, deleting, renaming, a new folder, permissions – now shows a line above the panel's footer ("Deleting Movies on the server… 12 s") until it is done, so a slow server or disk never looks like nothing is happening.
 - Servers: **Test** is now next to Cancel / Save / Save and connect on the right.
+- **Info** is now also in the left panel's menu (this PC).
+- Deleting on this PC: when the Recycle Bin is off for the drive (switched off in Windows, or a network / USB drive), Tenaxfer now says the files will be deleted permanently and asks for that – before, it offered "Move to Recycle Bin" while Windows deleted them for good.
 
 **New in v0.7.4**
 - **Servers…** (top bar) is now a server manager like FileZilla's Site Manager: all your saved servers in a list on the left, the selected one's settings on the right. Pick any server to edit it – several SFTP or Usenet servers alike. New server, Duplicate and Delete are there too (the ＋ button on the top bar is gone). Changes to several servers are kept until **Save** / **Save and connect**; **Cancel** drops them.
