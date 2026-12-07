@@ -206,8 +206,10 @@ class Pane {
   // load: returns true when the folder loaded. quiet = no message (checking whether it exists).
   async load(dir, keepSel = false, quiet = false) {
     if (!this.ready) { this.render(); return false; }
+    const seq = (this.loadSeq = (this.loadSeq || 0) + 1);
     try {
       const list = this.local ? await A().ListLocal(dir) : await A().ListDir(st.cur, dir);
+      if (seq !== this.loadSeq) return undefined; // a newer folder was asked for meanwhile – an older listing never overwrites it
       const same = dir === this.dir;
       if (!same) this.free = -1;
       this.dir = dir;
@@ -225,16 +227,20 @@ class Pane {
       this.loadFree();
       return true;
     } catch (e) {
+      if (seq !== this.loadSeq) return undefined;
       if (!quiet) fail(e);
       $(".path", this.el).value = this.dir;
       return false;
+    } finally {
+      if (seq === this.loadSeq) this.upTo = null;
     }
   }
   // loadNearest: the last opened folder may no longer exist → tries parents until
   // one opens; finally a fallback (home / start). Returns true when something opened.
   async loadNearest(dir, fallback) {
     for (let d = dir, i = 0; d && i < 64; i++) {
-      if (await this.load(d, false, true)) return true;
+      const r = await this.load(d, false, true);
+      if (r || r === undefined) return true; // opened – or the user already went elsewhere
       const p = this.local ? await A().LocalParent(d).catch(() => "") : rparent(d);
       if (!p || p === d) break;
       d = p;
@@ -243,10 +249,25 @@ class Pane {
   }
   get root() { return this.local && this.dir === ""; } // "This PC": drives and known folders
   get hasParent() { return this.local ? !!this.dir : !!this.dir && this.dir !== "/"; }
+  // up: from the folder already on its way (fast repeated "..") – not from the one still shown
   async up() {
     if (!this.ready) return;
-    if (this.local) { if (this.root) return; const p = await A().LocalParent(this.dir); this.load(p); }
-    else this.load(rparent(this.dir));
+    if (this.local) {
+      // parents one after another (the 2nd ".." must start from the 1st one's result, which is asynchronous)
+      this.upChain = (this.upChain || Promise.resolve()).then(async () => {
+        const from = this.upTo ?? this.dir;
+        if (!from) return; // "This PC"
+        this.upTo = await A().LocalParent(from);
+        this.load(this.upTo);
+      }).catch(() => {});
+      return this.upChain;
+    }
+    {
+      const from = this.upTo ?? this.dir;
+      if (!from || from === "/") return;
+      this.upTo = rparent(from);
+      this.load(this.upTo);
+    }
   }
 
   visible() {
@@ -428,12 +449,13 @@ class Pane {
     if (!tr) return;
     if (tr.dataset.up) {
       this.pendingSingle = null;
-      if (e.button === 0 && e.detail === 2) return this.up();
+      // every 2nd click of a fast series: 4 clicks = 2 folders up (the browser counts 1,2,3,4 – not 1,2,1,2)
+      if (e.button === 0 && e.detail >= 2 && e.detail % 2 === 0) return this.up();
       if (e.button === 0 && !e.ctrlKey && !e.shiftKey) { this.sel.clear(); this.anchor = null; this.paintSel(); }
       return;
     }
     const p = tr.dataset.p;
-    if (e.button === 0 && e.detail === 2 && !e.ctrlKey && !e.shiftKey) { // double-click = open
+    if (e.button === 0 && e.detail >= 2 && e.detail % 2 === 0 && !e.ctrlKey && !e.shiftKey) { // double-click = open
       this.pendingSingle = null;
       this.sel = new Set([p]); this.anchor = p;
       return this.activate(this.entry(p));

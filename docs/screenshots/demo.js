@@ -116,7 +116,10 @@
     ListDir: (_id, dir) => withPath(dir, dir.endsWith("Drone footage") ? remoteFiles : [f("Drone footage", 0, 1 * day, true), f("Family", 0, 20 * day, true), f("Music", 0, 60 * day, true)], "/"),
     LocalParent: (d) => d.replace(/\\[^\\]+$/, "") || "",
   };
-  window.go = { main: { App: new Proxy({}, { get: (_t, k) => (...a) => Promise.resolve(k in calls ? calls[k](...a) : k in ret ? ret[k] : null) }) } };
+  // fastup: slow listings, a later one faster than an earlier one (out of order on purpose)
+  let lists = 0;
+  const slow = (k) => scene === "fastup" && (k === "ListLocal" || k === "ListDir") ? 600 / ++lists : 0;
+  window.go = { main: { App: new Proxy({}, { get: (_t, k) => (...a) => new Promise((r) => setTimeout(() => r(k in calls ? calls[k](...a) : k in ret ? ret[k] : null), slow(k))) }) } };
   window.runtime = new Proxy({}, {
     get: (_t, k) => k === "EventsOn" ? (name, fn) => { handlers[name] = fn; } : () => {},
   });
@@ -142,6 +145,28 @@
     if (scene === "server") { editServer(servers[0]); }
     if (scene === "news") { st.expanded.add("g-nzb"); renderQueue(); }
     if (scene === "newsserver") { editServer(servers[4]); }
+    if (scene === "fastup") {
+      // 4 fast clicks on ".." (the browser numbers them 1,2,3,4) must go 2 folders up – in both panels
+      const res = [];
+      for (const [side, deep, want] of [["L", "C:\\Users\\alex\\Videos\\Drone footage\\Thumbnails\\2026", "C:\\Users\\alex\\Videos\\Drone footage"],
+        ["R", "/volume1/media/Drone footage/Thumbnails/2026", "/volume1/media/Drone footage"]]) {
+        const pn = panes[side];
+        await pn.load(deep);
+        lists = 0;
+        for (let d = 1; d <= 4; d++) {
+          const tr = $("tr.updir", pn.el);
+          tr.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, detail: d }));
+          await wait(40);
+        }
+        await wait(2500);
+        res.push(`${side}: ${pn.dir === want ? "PASS" : "FAIL"} ${pn.dir}`);
+      }
+      const b = document.createElement("div");
+      b.id = "fastup-result";
+      b.style.cssText = "position:fixed;left:20px;top:200px;z-index:99999;font:bold 28px sans-serif;background:#ff0;color:#000;padding:12px";
+      b.innerText = res.join("\n");
+      document.body.append(b);
+    }
   };
   window.addEventListener("load", () => window.__demoScene());
 })();
