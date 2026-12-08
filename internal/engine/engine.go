@@ -22,6 +22,7 @@ type runState struct {
 	cancel    context.CancelFunc
 	prog      progress
 	active    atomic.Int32
+	fair      atomic.Pointer[fairTok] // .nzb: the file's fair share of its news server's connections
 	pauseReq  bool
 	removeReq bool
 	done      chan struct{}
@@ -48,6 +49,7 @@ type Engine struct {
 	secrets      Secrets
 	hk           *hostKeys
 	pool         *pool
+	fair         *fairShare // news servers: connections split evenly among the .nzb files downloading at once
 	dirty        bool
 	ctx          context.Context
 	cancel       context.CancelFunc
@@ -146,6 +148,7 @@ func New(dir string, sec Secrets) (*Engine, error) {
 	if e.usage.Days == nil {
 		e.usage.Days = map[string]map[string][2]int64{}
 	}
+	e.fair = newFairShare()
 	e.pool = newPool(func(s Server) int { return s.connLimit(e.Settings().MaxConnsPerServer) })
 	e.pool.totalLim = func() int { return e.Settings().MaxConnsTotal }
 	e.limDown, e.limUp = rate.NewLimiter(rate.Inf, chunk), rate.NewLimiter(rate.Inf, chunk)
@@ -1340,6 +1343,9 @@ func (e *Engine) Snapshot() []ItemView {
 			for _, s := range e.servers {
 				if s.ID == it.ServerID {
 					v.Total = s.newsConns()
+					if rs := e.running[it.ID]; rs != nil {
+						v.Total = e.fair.share(rs.fair.Load(), v.Total)
+					}
 				}
 			}
 		}

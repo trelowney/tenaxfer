@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -698,5 +699,56 @@ func TestNZBManySameNamesFast(t *testing.T) {
 			t.Fatalf("two items named %s", v.Name)
 		}
 		names[v.Name] = true
+	}
+}
+
+// Several files from one news server at once: its connections are split evenly (7 conns, 3 files → 3+2+2),
+// not all held by the file that started first while the others wait with 0.
+func TestNZBFairShare(t *testing.T) {
+	ev := newNewsEnv(t, 1)
+	ev.conns = 7
+	ev.news[0].delay.Store(int64(3 * time.Millisecond))
+	files := []nzbTestFile{{"a.rar", rnd(4 << 20)}, {"b.rar", rnd(4 << 20)}, {"c.rar", rnd(4 << 20)}}
+	nzb := post(t, ev.in, files, 32<<10, ev.news, nil, nil)
+	e := ev.engine(settings(4, 3))
+	defer e.Close()
+	if _, err := e.EnqueueNZB("", nzb, ev.ldir, true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 60*time.Second, "the 7 connections split 3+2+2 among the 3 files", func() bool {
+		var act, tot []int
+		for _, v := range e.Snapshot() {
+			if v.Status == StRunning {
+				act, tot = append(act, v.Active), append(tot, v.Total)
+			}
+		}
+		slices.Sort(act)
+		slices.Sort(tot)
+		return slices.Equal(act, []int{2, 2, 3}) && slices.Equal(tot, []int{2, 2, 3})
+	})
+	waitDone(t, e, 120*time.Second)
+	for _, f := range files {
+		checkFile(t, ev.out(f.name), f.data)
+	}
+}
+
+// The exact split: the odd connections go to the files that started first; leaving gives them to the rest.
+func TestFairShareSplit(t *testing.T) {
+	f := newFairShare()
+	a, leaveA := f.join("s")
+	b, _ := f.join("s")
+	c, _ := f.join("s")
+	other, _ := f.join("x")
+	got := []int{f.share(a, 16), f.share(b, 16), f.share(c, 16), f.share(other, 16)}
+	if !slices.Equal(got, []int{6, 5, 5, 16}) {
+		t.Fatalf("16 conns among 3 files: %v", got)
+	}
+	if got := []int{f.share(a, 2), f.share(b, 2), f.share(c, 2)}; !slices.Equal(got, []int{1, 1, 0}) {
+		t.Fatalf("2 conns among 3 files: %v", got)
+	}
+	leaveA()
+	leaveA()
+	if got := []int{f.share(a, 16), f.share(b, 16), f.share(c, 16)}; !slices.Equal(got, []int{16, 8, 8}) {
+		t.Fatalf("after one left: %v", got)
 	}
 }

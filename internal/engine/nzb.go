@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/text/encoding/htmlindex"
@@ -377,6 +378,10 @@ type nzbRun struct {
 	final    bool  // the last news server's pass: what is not here is missing for good
 	missLive int64 // bytes missing for good so far in this pass (an estimate, for giving up early)
 	missChk  int64 // missLive at the last check
+
+	held  atomic.Int32 // connections this file holds (or waits for) on the current pass – at most its fair share
+	tok   *fairTok     // the file's place in the current pass's server share
+	leave func()       // takes the file out of the server's fair share (once; when its articles run out)
 }
 
 // lacks: article idx is not on this pass's server. On the last server it is missing for good → the estimate
@@ -527,6 +532,10 @@ func (r *nzbRun) pass(ctx context.Context, s Server) error {
 	var emu sync.Mutex
 	pctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	tok, leave := r.e.fair.join(s.ID)
+	r.tok, r.leave = tok, leave
+	r.rs.fair.Store(tok)
+	defer leave()
 	for i := 0; i < n; i++ {
 		wg.Add(1)
 		go func() {
@@ -566,13 +575,11 @@ func (r *nzbRun) giveBack(i int) {
 func (r *nzbRun) worker(ctx context.Context, s Server) error {
 	attempt := 0
 	for {
-		r.mu.Lock()
-		left := len(r.next)
-		r.mu.Unlock()
-		if left == 0 {
-			return nil
+		more, err := r.admit(ctx, s)
+		if !more || err != nil {
+			return err
 		}
-		err := r.once(ctx, s)
+		err = r.once(ctx, s)
 		if err == nil {
 			attempt = 0
 			continue
@@ -601,8 +608,40 @@ func (r *nzbRun) worker(ctx context.Context, s Server) error {
 	}
 }
 
+// admit: wait until this file is under its fair share of the server's connections (see fairShare), then
+// count one more. false = no articles left for this pass.
+func (r *nzbRun) admit(ctx context.Context, s Server) (bool, error) {
+	for {
+		ch := r.e.fair.changed()
+		r.mu.Lock()
+		left := len(r.next)
+		r.mu.Unlock()
+		if left == 0 {
+			return false, nil
+		}
+		share := int32(r.e.fair.share(r.tok, s.newsConns()))
+		if h := r.held.Load(); h < share {
+			if r.held.CompareAndSwap(h, h+1) {
+				return true, nil
+			}
+			continue
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
+	}
+}
+
+// once: one connection fetches articles until there are none left, or until the file has more connections
+// than its fair share (another file started meanwhile) – then the connection goes back to the pool for it.
 func (r *nzbRun) once(ctx context.Context, s Server) error {
 	e := r.e
+	defer func() {
+		r.held.Add(-1)
+		e.fair.poke()
+	}()
 	c, release, err := e.pool.get(ctx, s, e.secrets, e.hk, e.dialOpts(s))
 	if err != nil {
 		return err
@@ -619,8 +658,13 @@ func (r *nzbRun) once(ctx context.Context, s Server) error {
 		return fatal(Err("this is not a news server"))
 	}
 	for {
+		if r.held.Load() > int32(e.fair.share(r.tok, s.newsConns())) {
+			ok = true
+			return nil
+		}
 		idx, more := r.take()
 		if !more {
+			r.leave() // the remaining articles are being fetched – the other files may take the free connections
 			ok = true
 			return nil
 		}
