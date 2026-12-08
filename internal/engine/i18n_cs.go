@@ -266,4 +266,5 @@ var csCatalog = map[string]string{
 	"par2 is missing in the build":                                                                                    "v této verzi chybí par2",
 	"the built-in par2 is damaged":                                                                                    "vestavěný par2 je poškozený",
 	"this system cannot be put to sleep or shut down by an app":                                                       "tento systém nedovoluje aplikaci uspat ani vypnout počítač",
+	"the browser sign-in needs port %s on this computer, but another program is using it – close it (e.g. another rclone) and try again": "přihlášení v prohlížeči potřebuje v tomto počítači port %s, ale používá ho jiný program – zavřete ho (např. jiný rclone) a zkuste to znovu",
 }

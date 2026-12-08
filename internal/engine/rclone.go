@@ -42,6 +42,33 @@ import (
 
 const rcloneVersion = "1.76.0"
 
+// rcloneAuthAddr: where rclone receives the answer of the browser sign-in (fixed by rclone and the services)
+const rcloneAuthAddr = "127.0.0.1:53682"
+
+var (
+	rcloneSignInMu sync.Mutex
+	rcloneAuthWait = 15 * time.Second // a sign-in that just ended frees the port in a moment
+)
+
+func waitPortFree(ctx context.Context, addr string, d time.Duration) error {
+	end := time.Now().Add(d)
+	for {
+		ln, err := net.Listen("tcp", addr)
+		if err == nil {
+			ln.Close()
+			return nil
+		}
+		if time.Now().After(end) {
+			return fatal(Errf("the browser sign-in needs port %s on this computer, but another program is using it – close it (e.g. another rclone) and try again", strings.TrimPrefix(addr, "127.0.0.1:")))
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
 type rcloneBuild struct{ zip, zipSHA, exe, exeSHA string }
 
 // rcloneBuilds: the files of the pinned release (SHA-256 from its SHA256SUMS and of the unpacked program).
@@ -685,8 +712,18 @@ func (f *rcloneFS) Hash(p string) (string, string, error) {
 // access; returns the account settings (the server's secret). extra = more settings (e.g. project_number).
 // check: list the top folder right after (rclone stores a name and password without trying them).
 func RcloneSignIn(ctx context.Context, dataDir, backend string, extra map[string]string, check bool) (string, error) {
-	if _, ok := rcloneService(backend); !ok {
+	svc, ok := rcloneService(backend)
+	if !ok {
 		return "", Errf("unknown service %q", backend)
+	}
+	if svc.browser() {
+		// rclone waits for the browser's answer on one fixed port: one sign-in at a time, and a port that
+		// another program holds gets a clear message instead of rclone's "address already in use"
+		rcloneSignInMu.Lock()
+		defer rcloneSignInMu.Unlock()
+		if err := waitPortFree(ctx, rcloneAuthAddr, rcloneAuthWait); err != nil {
+			return "", err
+		}
 	}
 	bin, err := rcloneBin(ctx, dataDir)
 	if err != nil {

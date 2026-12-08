@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -97,7 +98,8 @@ func TestRcloneSignIn(t *testing.T) {
 			defer cancel()
 			secret, err := RcloneSignIn(ctx, t.TempDir(), backend, extra, false)
 			if err != nil {
-				t.Fatal(err)
+				out, _ := exec.Command("sh", "-c", "ss -ltnp 'sport = :53682' 2>&1; ps -ef | grep [r]clone").CombinedOutput()
+				t.Fatalf("%v\n%s", err, out)
 			}
 			var p map[string]string
 			if err := json.Unmarshal([]byte(secret), &p); err != nil {
@@ -126,9 +128,27 @@ func TestRcloneSignInCancel(t *testing.T) {
 	// the port rclone listened on for the answer is free again → the next sign-in can start
 	ln, err := (&netListen{}).tcp("127.0.0.1:53682")
 	if err != nil {
-		t.Fatalf("port still taken: %v", err)
+		out, _ := exec.Command("sh", "-c", "ss -ltnp 'sport = :53682' 2>&1; ps -ef | grep [r]clone").CombinedOutput()
+		t.Fatalf("port still taken: %v\n%s", err, out)
 	}
 	ln.Close()
+}
+
+// Another program holds the port of the browser sign-in: a clear message, not rclone's own error.
+func TestRcloneSignInPortTaken(t *testing.T) {
+	needRclone(t)
+	ln, err := (&netListen{}).tcp("127.0.0.1:53682")
+	if err != nil {
+		t.Skip("the port is taken on this machine")
+	}
+	defer ln.Close()
+	old := rcloneAuthWait
+	rcloneAuthWait = time.Second
+	defer func() { rcloneAuthWait = old }()
+	_, err = RcloneSignIn(context.Background(), t.TempDir(), "dropbox", nil, false)
+	if err == nil || !strings.Contains(err.Error(), "another program is using it") {
+		t.Fatalf("err %v", err)
+	}
 }
 
 type netListen struct{}

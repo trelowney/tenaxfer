@@ -5,6 +5,7 @@
 - **MEGA with two-factor sign-in**: when connecting (or on Test) Tenaxfer asks for the code from your authenticator app. The MEGA session is then kept encrypted, so the code is needed again only when MEGA ends the session (or after you change the password).
 - **More cloud services** in the Cloud type, sorted so the list stays short: *Most used* (OneDrive, Dropbox, Google Drive, Box, pCloud), *More – sign-in in the browser* (Yandex Disk, HiDrive, Put.io, premiumize.me) and *More – name and password or a key* (Koofr, Mail.ru Cloud, OpenDrive, PikPak, 1Fichier, Pixeldrain, Gofile, Internet Archive). Each shows only the fields it needs, with a hint where to find its app password or key. A name and password are tried right away – a wrong one is reported at sign-in, not later.
 - Servers… → **New server** no longer adds a second empty entry when one is already waiting to be filled in, an empty one never blocks saving the others, and what you type is no longer lost on a slow computer when the dialog is still opening.
+- Cloud sign-in in the browser: one at a time, and when another program holds the port it needs (53682), Tenaxfer says so clearly.
 - Nothing changes for your existing servers and settings.
 
 **New in v0.9.0 – OneDrive, Dropbox, Google Drive, Box and pCloud**
