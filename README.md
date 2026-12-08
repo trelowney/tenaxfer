@@ -46,7 +46,7 @@ Most clients notice a dead connection only when the operating system gives up �
 ## Features
 
 ### Transfers
-- Downloads and uploads of files and whole folders; drag & drop between the panels and from Windows Explorer
+- Downloads and uploads of files and whole folders; drag & drop between the panels and from Explorer / Finder / your file manager
 - Server manager: all saved servers in one list, each one editable, with a **Test** button that checks the settings before saving
 - Queue order: drag rows with the mouse, or move them to the top / up / down / bottom – folders and the files in them
 - Info on a folder counts its total size (server or this PC), only while the Info window is open
@@ -55,7 +55,7 @@ Most clients notice a dead connection only when the operating system gives up �
 - Folders are queued and transferred one after another (or in parallel)
 - **Files already at the destination are verified and finished, not duplicated**: a complete one is skipped, a partial one continues from its end, a different one is downloaded again (or kept and saved under a new name – your choice)
 - Folder **synchronization** in either direction – transfers only what is missing or different, never deletes anything
-- **Edit in editor**: open a file from the server in its Windows app; every save is uploaded back automatically
+- **Edit in editor**: open a file from the server in its usual app; every save is uploaded back automatically
 - Queue with tabs (queue / finished / errors / edits), search, “Start now”, “Transfer again”, per-folder groups with total progress
 - Average speed and time left for each file, folder and the whole queue; a 5-minute speed graph with outages marked in red
 - Progress on the taskbar icon and in the window title; a notification when everything is done
@@ -77,7 +77,7 @@ Most clients notice a dead connection only when the operating system gives up �
 - Passwords stored encrypted in `Tenaxfer-data`, optionally protected by a **master password**
 
 ### App
-- English and Czech UI; light and dark theme (follows Windows by default)
+- English and Czech UI; light and dark theme (follows the system by default)
 - Optional tray icon – closing the window keeps transfers running in the background
 - The window remembers its size, position and monitor
 - Light on the CPU: an idle or hidden window does nothing
@@ -105,10 +105,10 @@ Google no longer lets rclone sign in through its shared app, so Google Drive nee
 
 ## Building and tests
 
-- Go + [Wails v2](https://wails.io) (WebView2), plain JavaScript UI in `frontend/dist`
+- Go + [Wails v2](https://wails.io) (WebView2 on Windows, WebKit on macOS, WebKitGTK 4.1 on Linux), plain JavaScript UI in `frontend/dist`; Go 1.26 (the last Go that supports macOS 12)
 - `go test ./...` – the resume logic is tested against in-process SFTP / FTP / WebDAV / S3 / Azure / NNTP (Usenet) servers over a deliberately broken network (dropped connections, silent links, throttling, app crashes and restarts); SMB, OpenSSH and Azurite (Azure's emulator) against real servers; MEGA against a real account (`MEGA_EMAIL` / `MEGA_PASS`); the clouds against a real rclone (its in-memory and folder storage, killed mid-transfer) and its browser sign-in against a stand-in sign-in page
-- Windows builds and Windows tests run in CI (`wails build`, installer via Inno Setup); every release is built and published by CI
-- The in-app update is tested end to end in CI on every build – installed and portable, clicked in the real window – and after every release the previous release must update itself from GitHub to the new one, otherwise the release is withdrawn
+- Every build runs in CI: Windows (`wails build`, installer via Inno Setup), Linux (AppImage, built on Ubuntu 22.04) and macOS (universal app, checked to run on macOS 12); the real window is clicked through on Windows, Linux, an Apple Silicon and an Intel Mac (SFTP upload and download, Trash, menus, keys); every release is built and published by CI
+- The in-app update is tested end to end in CI on every build – installed and portable on Windows, the AppImage and the Mac app, clicked in the real window – and after every release the previous release must update itself from GitHub to the new one, otherwise the release is withdrawn
 
 ## License
 
