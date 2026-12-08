@@ -96,10 +96,14 @@ Google no longer lets rclone sign in through its shared app, so Google Drive nee
 
 | | |
 |---|---|
-| ![Dark theme](docs/screenshots/main-dark.png) | ![Server settings](docs/screenshots/server.png) |
-| Dark theme | Server with an SSH key and its own default folders |
+| ![Dark theme](docs/screenshots/main-dark.png) | ![Servers](docs/screenshots/servers.png) |
+| Dark theme | All servers in one list – SFTP, FTPS, S3, WebDAV, Azure, MEGA, clouds, Usenet |
+| ![Cloud server](docs/screenshots/cloud.png) | ![Usenet download](docs/screenshots/news.png) |
+| Cloud (OneDrive, Google Drive, Dropbox…) – sign-in in the browser | Usenet: an `.nzb` downloading, with .par2 repair |
 | ![Transfer settings](docs/screenshots/settings.png) | ![Network and outages settings](docs/screenshots/network.png) |
 | Transfer settings | Network interface, fallback and outage detection |
+| ![Update offer](docs/screenshots/update.png) | |
+| The app updates itself – Windows, macOS and Linux | |
 
 *(Screenshots use invented demo data – [`docs/screenshots/demo.js`](docs/screenshots/demo.js), rendered by the [screenshots workflow](.github/workflows/screenshots.yml).)*
 

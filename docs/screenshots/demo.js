@@ -1,5 +1,5 @@
 /* Demo backend for README screenshots: invented servers, folders and transfers – never real user data.
-   Loaded before app.js instead of the Wails runtime. URL: index.html?lang=en&theme=dark&scene=main|settings|server */
+   Loaded before app.js instead of the Wails runtime. URL: index.html?lang=en&theme=dark&scene=main|settings|network|servers|cloud|update|news|newsserver */
 (() => {
   const P = new URLSearchParams(location.search);
   const scene = P.get("scene") || "main";
@@ -18,8 +18,29 @@
     { id: "web", proto: "ftps", name: "Web hosting", host: "ftp.example.com", port: 21, user: "deploy", auth: "password" },
     { id: "b2", proto: "s3", name: "Offsite backup", host: "s3.eu-central-003.backblazeb2.com", port: 443, user: "0031a2b4c5d6e7f", auth: "password", region: "eu-central-003" },
     { id: "cloud", proto: "davs", name: "Nextcloud", host: "cloud.example.org", port: 443, user: "alex", auth: "password", path: "/remote.php/dav/files/alex" },
+    { id: "azure", proto: "azure", name: "Azure archive", host: "contosomedia", port: 0, user: "", auth: "password", region: "" },
+    { id: "mega", proto: "mega", name: "MEGA", host: "mega.nz", port: 0, user: "alex@example.com", auth: "password" },
+    { id: "onedrive", proto: "rclone", backend: "onedrive", name: "OneDrive", host: "OneDrive", port: 0, user: "", auth: "password", remoteDir: "/Photos", localDir: "C:\\Users\\alex\\Pictures" },
+    { id: "gdrive", proto: "rclone", backend: "drive", name: "Google Drive", host: "Google Drive", port: 0, user: "", auth: "password" },
     { id: "news", proto: "nntps", name: "Usenet", host: "news.example.net", port: 563, user: "alex", auth: "password", conns: 20 },
   ];
+  const svc = (backend, name, group, more) => ({ backend, name, group, ...more });
+  const rcloneServices = [
+    svc("onedrive", "OneDrive", "popular"), svc("dropbox", "Dropbox", "popular"),
+    svc("drive", "Google Drive", "popular", { fields: [{ key: "client_id", label: "Client ID", keep: true }, { key: "client_secret", label: "Client secret", secret: true, keep: true }],
+      hint: "Google no longer lets rclone sign in with a shared app – create your own free one (about 10 minutes, no fee): {0}. Filled in once; empty = the one from the last sign-in." }),
+    svc("box", "Box", "popular"), svc("pcloud", "pCloud", "popular"),
+    svc("yandex", "Yandex Disk", "browser"), svc("hidrive", "HiDrive", "browser"), svc("putio", "Put.io", "browser"), svc("premiumizeme", "premiumize.me", "browser"),
+    svc("koofr", "Koofr", "login"), svc("mailru", "Mail.ru Cloud", "login"), svc("opendrive", "OpenDrive", "login"), svc("pikpak", "PikPak", "login"),
+    svc("fichier", "1Fichier", "login"), svc("pixeldrain", "Pixeldrain", "login"), svc("gofile", "Gofile", "login"), svc("internetarchive", "Internet Archive", "login"),
+  ];
+  // the update offer (scene=update): an older version sees the newest release
+  const notes = "**New in v0.11.0 – Tenaxfer for macOS and Linux, MEGA two-factor sign-in, more clouds**\n" +
+    "- **macOS** 12 Monterey and later, one app for Intel and Apple Silicon, and **Linux** as one AppImage file. Everything works as on Windows – all server types, the clouds, Usenet with the .par2 repair, the queue that survives everything, the self-update.\n" +
+    "- **MEGA with two-factor sign-in**: when connecting Tenaxfer asks for the code from your authenticator app.\n" +
+    "- **More cloud services** in the Cloud type: Yandex Disk, HiDrive, Put.io, premiumize.me, Koofr, Mail.ru Cloud, OpenDrive, PikPak, 1Fichier, Pixeldrain, Gofile and Internet Archive.\n" +
+    "- Nothing changes for your existing servers and settings.";
+  const update = scene === "update" ? { available: true, current: "v0.9.0", latest: "v0.11.0", notes } : { available: false };
 
   const f = (name, size, ago, dir) => ({ name, path: "", size, mtime: now - ago, isDir: !!dir, isLink: false, mode: dir ? "drwxr-xr-x" : "-rw-r--r--", perm: dir ? 0o755 : 0o644 });
   const remoteFiles = [
@@ -86,8 +107,8 @@
     tick++;
     return base.map((x) => {
       if (x.status !== "running") return { ...x };
-      const wob = 1 + 0.18 * Math.sin(tick / 3 + Number(x.id)) + (tick % 17 === 5 && x.id === "1" ? -0.9 : 0);
-      return { ...x, speed: Math.max(0, x.speed * wob), done: Math.min(x.size, x.done + x.speed * tick) };
+      const wob = 1 + 0.18 * Math.sin(tick / 3 + Number(x.id.replace(/\D/g, ""))) + (tick % 17 === 5 && x.id === "1" ? -0.9 : 0);
+      return { ...x, speed: Math.max(0, x.speed * wob), done: Math.min(x.size, x.done + x.speed * tick * 0.05) };
     });
   };
 
@@ -101,7 +122,8 @@
 
   const handlers = {};
   const ret = {
-    GetSettings: settings, Servers: servers, Version: "v0.5.0", PowerCaps: { hibernate: true, why: "" },
+    Ready: true, PendingNZB: [], GetSettings: settings, Servers: servers, Version: scene === "update" ? "v0.9.0" : "v0.11.0",
+    RcloneServices: rcloneServices, RcloneSignedIn: true, CheckUpdate: update, PowerCaps: { hibernate: true, why: "" },
     LocalPlaces: [{ path: "C:\\", name: "C:", kind: "drive" }, { path: "D:\\", name: "D:", kind: "drive" }, { path: "C:\\Users\\alex\\Videos", name: "Videos", kind: "folder" }, { path: "C:\\Users\\alex\\Downloads", name: "Downloads", kind: "folder" }],
     LocalStart: "C:\\Users\\alex\\Videos\\Drone footage", LocalHome: "C:\\Users\\alex",
     Edits: [], SecretsState: { master: false, locked: false },
@@ -129,22 +151,26 @@
   window.__demoScene = async () => {
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     await wait(1500);
-    if (scene === "main") {
-      // expand the folder in the queue and give the speed graph 5 minutes of history with two short outages
-      st.expanded.add(grp);
+    // a focus ring left by opening a dialog is not part of the picture
+    const unfocus = () => setTimeout(() => document.activeElement?.blur(), 800);
+    if (scene === "main" || scene === "news") {
+      // expand the folder in the queue and give the speed graph 5 minutes of history with short outages
+      st.expanded.add(scene === "news" ? "g-nzb" : grp);
       speedPts.length = 0;
+      const avg = scene === "news" ? 36 : 16;
       for (let i = 0; i < 300; i++) {
         const out = (i > 70 && i < 82) || (i > 205 && i < 211);
-        speedPts.push({ v: out ? 0 : (16 + 3 * Math.sin(i / 9) + 2 * Math.sin(i / 3.7)) * MB, out, act: true });
+        speedPts.push({ v: out ? 0 : (avg + 3 * Math.sin(i / 9) + 2 * Math.sin(i / 3.7)) * MB, out, act: true });
       }
       renderQueue();
       drawGraph();
     }
     if (scene === "settings") { openSettings("transfer"); }
-    if (scene === "network") { openSettings("net"); }
-    if (scene === "server") { editServer(servers[0]); }
-    if (scene === "news") { st.expanded.add("g-nzb"); renderQueue(); }
-    if (scene === "newsserver") { editServer(servers[4]); }
+    if (scene === "network") { openSettings("net"); unfocus(); }
+    if (scene === "server" || scene === "servers") { editServer(servers[0]); }
+    if (scene === "cloud") { editServer(servers.find((s) => s.id === "onedrive")); unfocus(); }
+    if (scene === "update") { updatePrompt(update); }
+    if (scene === "newsserver") { editServer(servers.find((s) => s.id === "news")); }
     if (scene === "fastup") {
       // 4 fast clicks on ".." (the browser numbers them 1,2,3,4) must go 2 folders up – in both panels
       const res = [];

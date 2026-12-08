@@ -24,7 +24,7 @@ jobs:
           $shots = @(
             @('main-light','main','light'), @('main-dark','main','dark'),
             @('settings','settings','light'), @('network','network','light'),
-            @('server','server','light'), @('main-cs','main','light','cs'),
+            @('servers','servers','light'), @('cloud','cloud','light'), @('update','update','light'), @('main-cs','main','light','cs'),
             @('news','news','light'), @('news-server','newsserver','light'),
             @('news-cs','news','dark','cs'), @('settings-cs','settings','light','cs'),
             @('fastup','fastup','light')
