@@ -242,7 +242,11 @@ func (z *azFake) blob(w http.ResponseWriter, r *http.Request, q url.Values, cont
 		h.Set("Content-Length", strconv.Itoa(len(data)))
 		w.WriteHeader(st)
 		if r.Method == http.MethodGet {
+			// the body without the lock, like a real server: a slow download must not hold up every other
+			// request (blob data is never changed in place – uploads put a new slice)
+			z.mu.Unlock()
 			w.Write(data)
+			z.mu.Lock()
 		}
 	case http.MethodDelete:
 		if x == nil {

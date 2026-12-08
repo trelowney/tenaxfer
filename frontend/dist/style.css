@@ -246,7 +246,13 @@ button.mini.x { font-size: 11px; }
 .mtab[hidden] { display: none; }
 .perm-grid { display: grid; grid-template-columns: 80px repeat(3, 70px); gap: 6px; align-items: center; margin-bottom: 10px; }
 .perm-grid span { color: var(--muted); font-size: 13px; }
-.sched-row { display: grid; grid-template-columns: auto 86px 86px 140px 1fr auto; gap: 6px; align-items: center; margin-bottom: 6px; }
+.sched-row { display: grid; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: 8px; }
+.sched-row .sr-line { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; }
+.sched-row input[type=time] { width: 124px; }
+.sched-row .sr-mode { width: auto; min-width: 150px; }
+.sched-row .sr-lim { display: flex; gap: 6px; align-items: center; }
+.sched-row .sr-lim input { width: 90px; flex: none; }
+.sched-row .sr-del { margin-left: auto; }
 .days { display: flex; gap: 2px; }
 .days button { padding: 2px 5px; font-size: 12px; background: var(--bg); color: var(--muted); border: 1px solid var(--line); }
 .days button.on { background: var(--accent); color: var(--accent-ink); border-color: transparent; }

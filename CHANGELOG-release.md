@@ -1,5 +1,10 @@
 **Windows:** **Tenaxfer-Setup.exe** installs Tenaxfer for your Windows user (no admin rights needed), **Tenaxfer.exe** is the portable version (its data in the `Tenaxfer-data` folder next to it). **macOS 12+ (Intel and Apple Silicon):** **Tenaxfer-macOS.zip** – drag Tenaxfer into Applications; first start: right-click → Open (the app is not signed by Apple). **Linux (x86_64):** **Tenaxfer-x86_64.AppImage** – make it executable and run it. All of them update themselves.
 
+**New in v0.11.2**
+- **Connections are shared evenly for every server type**, not only Usenet: when several files transfer from (or to) one server at the same time, its connections are split among them – e.g. 4 connections and 3 files = 2+1+1, not 4 for the first file while the others wait. A file added later gets its part within about a second: the running ones hand connections over at a safely saved position and continue from there (nothing is downloaded twice, no outage is counted). A small file that needs fewer connections leaves the rest to the others. Uploads that cannot resume (one stream: FTP, WebDAV, S3) are never interrupted for this.
+- Settings → Data and schedule: each schedule rule now has two lines – the days and times on the first, the mode and the download/upload speed on the second – so the speeds you enter are readable (before, their fields were only a few pixels wide). The time fields fit the AM/PM format too.
+- Nothing changes for your existing servers, schedule and settings.
+
 **New in v0.11.1**
 - **Usenet:** a news server's connections are now split evenly among the files downloading from it at the same time – e.g. 15 connections and 3 files = 5+5+5, 16 = 6+5+5. Before, the file that started first kept all of them and the others waited. When a file starts or finishes, the connections are shared out again within a moment.
 - The update offer no longer shows an empty progress bar before you click **Update**.

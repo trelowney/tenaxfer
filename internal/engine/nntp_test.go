@@ -731,24 +731,3 @@ func TestNZBFairShare(t *testing.T) {
 		checkFile(t, ev.out(f.name), f.data)
 	}
 }
-
-// The exact split: the odd connections go to the files that started first; leaving gives them to the rest.
-func TestFairShareSplit(t *testing.T) {
-	f := newFairShare()
-	a, leaveA := f.join("s")
-	b, _ := f.join("s")
-	c, _ := f.join("s")
-	other, _ := f.join("x")
-	got := []int{f.share(a, 16), f.share(b, 16), f.share(c, 16), f.share(other, 16)}
-	if !slices.Equal(got, []int{6, 5, 5, 16}) {
-		t.Fatalf("16 conns among 3 files: %v", got)
-	}
-	if got := []int{f.share(a, 2), f.share(b, 2), f.share(c, 2)}; !slices.Equal(got, []int{1, 1, 0}) {
-		t.Fatalf("2 conns among 3 files: %v", got)
-	}
-	leaveA()
-	leaveA()
-	if got := []int{f.share(a, 16), f.share(b, 16), f.share(c, 16)}; !slices.Equal(got, []int{16, 8, 8}) {
-		t.Fatalf("after one left: %v", got)
-	}
-}

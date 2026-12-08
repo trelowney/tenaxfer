@@ -10,6 +10,7 @@ import (
 	"errors"
 	"log/slog"
 	"math/big"
+	mrand "math/rand/v2"
 	"net"
 	"os"
 	"path/filepath"
@@ -56,7 +57,8 @@ func selfSigned(t *testing.T) tls.Certificate {
 // freeRange: n contiguous free ports.
 func freeRange(t *testing.T, n int) int {
 	for try := 0; try < 50; try++ {
-		base := 41000 + int(time.Now().UnixNano()%15000)
+		// random, not the clock: on Windows the clock may not move between tries → 50× the same (taken) range
+		base := 41000 + mrand.IntN(15000)
 		var ls []net.Listener
 		ok := true
 		for i := 0; i < n; i++ {

@@ -1242,6 +1242,13 @@ func (e *Engine) attempt(ctx context.Context, it *Item, rs *runState) error {
 	if it.Nzb != "" {
 		return e.attemptNZB(ctx, it, rs, srv)
 	}
+	// in the server's share already while preparing: preparing needs a connection too, and a file holding all
+	// of them would otherwise not hand any over until it finished
+	e.mu.Lock()
+	tok, leave := e.fair.join(srv.ID, e.segsFor(it, srv))
+	e.mu.Unlock()
+	defer leave()
+	rs.fair.Store(tok)
 	if err := e.prepare(ctx, it, srv); err != nil {
 		return err
 	}
@@ -1255,9 +1262,13 @@ func (e *Engine) attempt(ctx context.Context, it *Item, rs *runState) error {
 		e.dirty = true
 	}
 	segs := len(it.Segments)
+	wantNow := func() int { return min(n, unfinished(it.Segments)) } // under e.mu
+	w0 := wantNow()
+	conns := func() int { return srv.connLimit(e.Settings().MaxConnsPerServer) }
 	rs.segCancel = segCancel
 	rs.replanReq.Store(false)
 	e.mu.Unlock()
+	e.fair.setWant(tok, w0)
 	sem := make(chan struct{}, n) // more partial pieces than n (could not merge) → at most n at a time
 	var wg sync.WaitGroup
 	var firstErr error
@@ -1271,6 +1282,7 @@ func (e *Engine) attempt(ctx context.Context, it *Item, rs *runState) error {
 				e.mu.Unlock()
 			},
 			retry: func(attempt int, err error) { e.noteRetry(ctx, attempt, err) },
+			tok:   tok, conns: conns,
 		}
 		wg.Add(1)
 		go func() {
@@ -1281,7 +1293,14 @@ func (e *Engine) attempt(ctx context.Context, it *Item, rs *runState) error {
 			case <-segCtx.Done():
 				return
 			}
-			if err := r.run(segCtx); err != nil && segCtx.Err() == nil {
+			err := r.run(segCtx)
+			if err == nil { // a finished segment needs no connection – the others may use it
+				e.mu.Lock()
+				w := wantNow()
+				e.mu.Unlock()
+				e.fair.setWant(tok, w)
+			}
+			if err != nil && segCtx.Err() == nil {
 				errMu.Lock()
 				if firstErr == nil {
 					firstErr = err
@@ -1292,6 +1311,7 @@ func (e *Engine) attempt(ctx context.Context, it *Item, rs *runState) error {
 		}()
 	}
 	wg.Wait()
+	leave() // the transfer is over – verification below needs no share
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -1313,8 +1333,10 @@ func (e *Engine) Snapshot() []ItemView {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	names := map[string]string{}
+	srvByID := map[string]Server{}
 	for _, s := range e.servers {
 		names[s.ID] = s.Name
+		srvByID[s.ID] = s
 	}
 	out := make([]ItemView, 0, len(e.items))
 	for _, it := range e.items {
@@ -1338,6 +1360,11 @@ func (e *Engine) Snapshot() []ItemView {
 		}
 		// how many connections the file may have: unfinished segments, at most per settings
 		v.Total = min(unfinished(it.Segments), max(1, e.settings.Segments))
+		if rs := e.running[it.ID]; rs != nil && it.Nzb == "" {
+			if srv, ok := srvByID[it.ServerID]; ok {
+				v.Total = min(v.Total, e.fair.share(rs.fair.Load(), srv.connLimit(e.settings.MaxConnsPerServer)))
+			}
+		}
 		if it.Nzb != "" {
 			v.Total = 0
 			for _, s := range e.servers {

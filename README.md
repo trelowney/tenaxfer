@@ -50,7 +50,7 @@ Most clients notice a dead connection only when the operating system gives up �
 - Server manager: all saved servers in one list, each one editable, with a **Test** button that checks the settings before saving
 - Queue order: drag rows with the mouse, or move them to the top / up / down / bottom – folders and the files in them
 - Info on a folder counts its total size (server or this PC), only while the Info window is open
-- Several files at once, and **segmented transfers** – one big file over several connections at the same time
+- Several files at once, and **segmented transfers** – one big file over several connections at the same time; a server's connections are **shared evenly** among the files transferring at once (a file added later gets its part within a second)
 - Speed limits for download and upload, changeable on the fly right in the window
 - Folders are queued and transferred one after another (or in parallel)
 - **Files already at the destination are verified and finished, not duplicated**: a complete one is skipped, a partial one continues from its end, a different one is downloaded again (or kept and saved under a new name – your choice)

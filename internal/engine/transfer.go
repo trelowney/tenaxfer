@@ -216,6 +216,28 @@ type segRun struct {
 	commit func(idx int, done int64)
 	active *atomic.Int32
 	retry  func(attempt int, err error) // reports reconnecting to the UI
+
+	tok     *fairTok   // the file's place in the server's fair share (nil = no limit)
+	conns   func() int // the server's connection count, for the share
+	counted bool       // this once's connection is counted in tok.held
+}
+
+// errYield: the segment stopped at a saved position because its file is over its fair share (another file
+// started) – not an outage; the segment continues from there when the file gets a connection again.
+var errYield = errors.New("connection handed over to another file")
+
+// over: a cheap check whether the file holds more connections than its share (yield decides for real).
+func (r *segRun) over() bool {
+	return r.tok != nil && r.tok.held.Load() > int32(r.e.fair.share(r.tok, r.conns()))
+}
+
+// yield: over the file's fair share → this connection goes to another file (the caller has saved its position).
+func (r *segRun) yield() bool {
+	if r.tok == nil || !r.e.fair.overShare(r.tok, r.conns()) {
+		return false
+	}
+	r.counted = false
+	return true
 }
 
 // backoff: 1,2,4,8,… s, capped by settings (default 10 s – hotspot: reconnect quickly once the signal is back).
@@ -236,8 +258,14 @@ func (r *segRun) run(ctx context.Context) error {
 		if seg.Done >= seg.End-seg.Start {
 			return nil
 		}
+		if r.tok != nil {
+			work := func() bool { s := r.e.segment(r.it.ID, r.idx); return s.Done < s.End-s.Start }
+			if !r.e.fair.admit(ctx.Done(), r.tok, r.conns, work) {
+				return ctx.Err() // nil: the segment is done
+			}
+		}
 		err := r.once(ctx)
-		if err == nil {
+		if err == nil || errors.Is(err, errYield) {
 			attempt = 0
 			continue // done-check at the top
 		}
@@ -266,6 +294,12 @@ func (r *segRun) run(ctx context.Context) error {
 }
 
 func (r *segRun) once(ctx context.Context) error {
+	r.counted = r.tok != nil
+	defer func() {
+		if r.counted {
+			r.e.fair.release(r.tok)
+		}
+	}()
 	c, release, err := r.e.pool.get(ctx, r.srv, r.e.secrets, r.e.hk, r.e.dialOpts(r.srv))
 	if err != nil {
 		return err
@@ -341,9 +375,13 @@ func (r *segRun) download(ctx context.Context, c *Conn) error {
 			pos += int64(got)
 			pending += int64(got)
 			r.prog.add(got)
-			if time.Since(lastSync) > 2*time.Second || pending >= 8*chunk {
+			over := pos < seg.End && r.over() // another file needs a connection → save the position now and hand it over
+			if over || time.Since(lastSync) > 2*time.Second || pending >= 8*chunk {
 				if err := flush(); err != nil {
 					return err
+				}
+				if over && r.yield() { // everything so far is on disk → continues from pos later
+					return errYield
 				}
 			}
 		}
@@ -406,6 +444,9 @@ func (r *segRun) upload(ctx context.Context, c *Conn) error {
 		pos += int64(got)
 		r.prog.add(got)
 		r.commit(r.idx, pos-seg.Start)
+		if pos < seg.End && r.yield() { // acknowledged by the server and saved → continues from pos later
+			return errYield
+		}
 	}
 	return nil
 }

@@ -116,7 +116,8 @@
     maxFiles: 3, parallelFolders: false, segments: 4, minSegmentMB: 16, maxConnsPerServer: 12, stallTimeoutSec: 30, keepaliveSec: 5, keepaliveWaitSec: 15,
     connectTimeoutSec: 15, retryMaxDelaySec: 10, verify: true, autoResume: true, conflict: "resume", mismatch: "overwrite", maxRetries: 0, downloadDir: "",
     limitDownKB: 0, limitUpKB: 0, dataLimitMB: 0, dataLimitPeriod: "month", dataLimitAction: "warn", dataLimitIface: "",
-    lang: P.get("lang") || "en", theme: P.get("theme") || "", closeToTray: true, notify: true, scheduleOn: false, schedule: [],
+    lang: P.get("lang") || "en", theme: P.get("theme") || "", closeToTray: true, notify: true, scheduleOn: scene === "schedule",
+    schedule: scene === "schedule" ? [{ days: [1, 2, 3, 4, 5], from: "08:00", to: "17:00", mode: "limit", downKB: 12800, upKB: 2560 }, { days: [6, 7], from: "01:00", to: "06:30", mode: "pause" }] : [],
     fallbackIface: "", fallbackAfterSec: 120, localBookmarks: ["C:\\Users\\alex\\Videos\\Drone footage", "D:\\Archive"], interface: "Wi-Fi", interfaceDesc: "Intel(R) Wi-Fi 6E AX211 160MHz",
   };
 
@@ -166,6 +167,7 @@
       drawGraph();
     }
     if (scene === "settings") { openSettings("transfer"); }
+    if (scene === "schedule") { openSettings("data"); setTimeout(() => document.querySelector("#s-sched")?.scrollIntoView(), 600); unfocus(); }
     if (scene === "network") { openSettings("net"); unfocus(); }
     if (scene === "server" || scene === "servers") { editServer(servers[0]); }
     if (scene === "cloud") { editServer(servers.find((s) => s.id === "onedrive")); unfocus(); }

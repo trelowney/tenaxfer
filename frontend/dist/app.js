@@ -1938,12 +1938,13 @@ const DAYS = () => [t("Mon"), t("Tue"), t("Wed"), t("Thu"), t("Fri"), t("Sat"), 
 function schedRowHtml(r) {
   const days = r.days?.length ? r.days : [1, 2, 3, 4, 5, 6, 7];
   return `<div class="sched-row">
-    <div class="days">${DAYS().map((d, i) => `<button type="button" data-d="${i + 1}" class="${days.includes(i + 1) ? "on" : ""}">${d}</button>`).join("")}</div>
-    <input type="time" class="sr-from" value="${esc(r.from || "08:00")}" title="${t("from")}">
+    <div class="sr-line"><div class="days">${DAYS().map((d, i) => `<button type="button" data-d="${i + 1}" class="${days.includes(i + 1) ? "on" : ""}">${d}</button>`).join("")}</div>
+    <input type="time" class="sr-from" value="${esc(r.from || "08:00")}" title="${t("from")}"><span class="muted">–</span>
     <input type="time" class="sr-to" value="${esc(r.to || "17:00")}" title="${t("to")}">
-    <select class="sr-mode"><option value="limit" ${r.mode !== "pause" ? "selected" : ""}>${t("limit speed")}</option><option value="pause" ${r.mode === "pause" ? "selected" : ""}>${t("pause")}</option></select>
-    <div class="inline sr-lim">↓<input type="number" class="sr-down" min="0" step="0.1" value="${kbToMB(r.downKB)}" placeholder="∞">↑<input type="number" class="sr-up" min="0" step="0.1" value="${kbToMB(r.upKB)}" placeholder="∞"><span class="muted">MB/s</span></div>
-    <button type="button" class="icon sr-del" title="${t("Remove rule")}">✕</button></div>`;
+    <button type="button" class="icon sr-del" title="${t("Remove rule")}">✕</button></div>
+    <div class="sr-line"><select class="sr-mode"><option value="limit" ${r.mode !== "pause" ? "selected" : ""}>${t("limit speed")}</option><option value="pause" ${r.mode === "pause" ? "selected" : ""}>${t("pause")}</option></select>
+    <div class="sr-lim"><span>↓</span><input type="number" class="sr-down" min="0" step="0.1" value="${kbToMB(r.downKB)}" placeholder="∞"><span class="muted">MB/s</span>
+    <span>↑</span><input type="number" class="sr-up" min="0" step="0.1" value="${kbToMB(r.upKB)}" placeholder="∞"><span class="muted">MB/s</span></div></div></div>`;
 }
 function bindSched(box) {
   $$(".days button", box).forEach((b) => (b.onclick = () => b.classList.toggle("on")));
