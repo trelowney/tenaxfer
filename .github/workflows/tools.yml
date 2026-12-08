@@ -5,6 +5,8 @@ name: tools
 # internal/engine/rclone.go; then they are put on the pre-release "tools-rclone-v1.76.0" that the app downloads from.
 on:
   workflow_dispatch:
+  push:
+    tags: ["tools-rclone-v*"] # pushing the tag builds and fills its pre-release
 
 permissions:
   contents: write
