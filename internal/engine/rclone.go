@@ -52,14 +52,14 @@ var rcloneBuilds = map[string]rcloneBuild{
 		"rclone-v1.76.0-linux-amd64/rclone", "62e4d3e5432f2c685f1834b8bb342058ff0611c99d048aeb44bb8d8fd611527e"},
 	// macOS: rclone's own Mac builds need macOS 26, Tenaxfer supports macOS 12 → the same release built from
 	// its source with Go 1.26 (the last Go for macOS 12) by .github/workflows/tools.yml, which checks that the
-	// build gives exactly these programs. The zip is not pinned (zip files carry times), the program is.
-	"darwin/amd64": {rcloneMacBase + "rclone-v1.76.0-macos12-amd64.zip", "",
+	// build gives exactly these programs; they are downloaded from Tenaxfer's own pre-release (rcloneMacBase).
+	"darwin/amd64": {"rclone-v1.76.0-macos12-amd64.zip", "8da0e0e400cce05533f6f72cca21311907f2fcfcc37c8f3d2ccd9acc3cf734da",
 		"rclone", "a97e5c79a0c59e1561e796817f184f29cb31fb1f3a62b94692b4b4f7e2961f7b"},
-	"darwin/arm64": {rcloneMacBase + "rclone-v1.76.0-macos12-arm64.zip", "",
+	"darwin/arm64": {"rclone-v1.76.0-macos12-arm64.zip", "37a626a6f6253a6473348ccebd3d46fd189742f710667a292c5038cab5c42e53",
 		"rclone", "e034cda26b3d8f60ce88d441bcedb45eb26cb517d70d0787def459500425dd11"},
 }
 
-const rcloneMacBase = "https://github.com/trelowney/tenaxfer/releases/download/tools-rclone-v1.76.0/"
+var rcloneMacBase = "https://github.com/trelowney/tenaxfer/releases/download/tools-rclone-v1.76.0/"
 
 // rcloneRemote: the name of the account in rclone's config – never a single letter: on Windows rclone takes
 // "r:" for drive R:.
@@ -170,8 +170,8 @@ func rcloneBin(ctx context.Context, dataDir string) (string, error) {
 	}
 	logf("downloading rclone %s", rcloneVersion)
 	u := rcloneDownloadBase + b.zip
-	if strings.HasPrefix(b.zip, "https://") {
-		u = b.zip
+	if runtime.GOOS == "darwin" {
+		u = rcloneMacBase + b.zip
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -189,7 +189,7 @@ func rcloneBin(ctx context.Context, dataDir string) (string, error) {
 	if err != nil {
 		return "", Errf("downloading rclone: %w", err)
 	}
-	if b.zipSHA != "" && sha256hex(z) != b.zipSHA {
+	if sha256hex(z) != b.zipSHA {
 		return "", fatal(Err("the downloaded rclone does not match its checksum – not used"))
 	}
 	zr, err := zip.NewReader(bytes.NewReader(z), int64(len(z)))

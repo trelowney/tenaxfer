@@ -236,11 +236,11 @@ func TestRcloneDownload(t *testing.T) {
 	if b, _ := os.ReadFile(bin); sha256hex(b) != rcloneBuilds[runtime.GOOS+"/"+runtime.GOARCH].exeSHA {
 		t.Fatal("damaged copy kept")
 	}
-	old := rcloneDownloadBase
+	old, oldMac := rcloneDownloadBase, rcloneMacBase
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("PK not rclone")) }))
 	defer fake.Close()
-	rcloneDownloadBase = fake.URL + "/" // a replaced / corrupted download
-	defer func() { rcloneDownloadBase = old }()
+	rcloneDownloadBase, rcloneMacBase = fake.URL+"/", fake.URL+"/" // a replaced / corrupted download
+	defer func() { rcloneDownloadBase, rcloneMacBase = old, oldMac }()
 	os.Remove(bin)
 	if _, err := rcloneBin(ctx, dir); err == nil || !strings.Contains(err.Error(), "checksum") {
 		t.Fatalf("a wrong file accepted: %v", err)

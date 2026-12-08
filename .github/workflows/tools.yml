@@ -47,5 +47,7 @@ jobs:
             --notes "rclone v1.76.0 (MIT, https://github.com/rclone/rclone) built from its source with Go 1.26 so it runs on macOS 12 Monterey and later. Tenaxfer downloads it on first use of a cloud service on a Mac and checks it by SHA-256. Built by .github/workflows/tools.yml."
           for a in amd64 arm64; do
             (cd /tmp/out/$a && touch -d 2026-11-06T00:00:00Z rclone && zip -X -q ../rclone-v1.76.0-macos12-$a.zip rclone)
-            gh release upload $t /tmp/out/rclone-v1.76.0-macos12-$a.zip -R "$GITHUB_REPOSITORY" --clobber
+            # never replaced once there: the app pins the zip's checksum too
+            gh release view $t -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' | grep -qx "rclone-v1.76.0-macos12-$a.zip" ||
+              gh release upload $t /tmp/out/rclone-v1.76.0-macos12-$a.zip -R "$GITHUB_REPOSITORY"
           done
