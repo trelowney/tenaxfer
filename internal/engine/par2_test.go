@@ -108,6 +108,9 @@ func TestPar2AllCorrect(t *testing.T) {
 	checkFile(t, ev.out("b.bin"), b)
 	ix := idxItem(t, e)
 	if ix.Par2 != "ok" || ix.Verified != "par2" || !strings.Contains(ix.Note, "not needed") {
+		for _, v := range e.Snapshot() { // what happened to each file (a rare CI failure)
+			t.Logf("%s: %s attempts %d restarts %d err %q note %q", v.Remote, v.Status, v.Attempts, v.Restarts, v.Error, v.Note)
+		}
 		t.Fatalf("index: par2 %q verified %q note %q", ix.Par2, ix.Verified, ix.Note)
 	}
 	for _, v := range e.Snapshot() {
