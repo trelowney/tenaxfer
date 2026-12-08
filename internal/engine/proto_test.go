@@ -73,6 +73,24 @@ func onlyKills(px *proxy, every time.Duration, n int, stop chan struct{}) {
 	}
 }
 
+// killsUntilRetry: drops the connections every interval until the named transfer has really retried (a kill
+// that falls between two requests hits nothing) – at most n times.
+func killsUntilRetry(e *Engine, px *proxy, name string, every time.Duration, n int, stop chan struct{}) {
+	for i := 0; i < n; i++ {
+		select {
+		case <-stop:
+			return
+		case <-time.After(every):
+		}
+		for _, v := range e.Snapshot() {
+			if v.Name == name && v.Attempts > 0 {
+				return
+			}
+		}
+		px.killAll()
+	}
+}
+
 func TestDAVLoginAndBrowse(t *testing.T) {
 	pe := newDAVEnv(t)
 	e := pe.engine(settings(1, 1))

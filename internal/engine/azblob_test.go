@@ -484,7 +484,7 @@ func TestAzureUploadRestartsAfterKill(t *testing.T) {
 		t.Fatal(err)
 	}
 	stop := make(chan struct{})
-	go onlyKills(ae.px, 900*time.Millisecond, 2, stop)
+	go killsUntilRetry(e, ae.px, "backup.bin", 700*time.Millisecond, 8, stop)
 	waitDone(t, e, 120*time.Second)
 	close(stop)
 	if !bytes.Equal(ae.fk.get("data", "up/backup.bin"), data) {
@@ -495,8 +495,10 @@ func TestAzureUploadRestartsAfterKill(t *testing.T) {
 			t.Fatalf("%s verified=%q (the uploaded content MD5)", v.Name, v.Verified)
 		}
 	}
-	if item(e, 0).Attempts == 0 {
-		t.Fatal("the outage did nothing")
+	for _, v := range e.Snapshot() {
+		if v.Name == "backup.bin" && v.Attempts == 0 {
+			t.Fatal("the outage did nothing")
+		}
 	}
 	if ae.fk.get("data", "up/backup.bin.tenaxfer-part") != nil {
 		t.Fatal(".tenaxfer-part left behind")
