@@ -1,6 +1,6 @@
 # Tenaxfer
 
-**A file transfer client for Windows that never gets stuck.** Every transfer resumes exactly where it stopped – after a dropped connection, a silent link that just stops sending data, a sleeping laptop, a crash or a restart. Made for mobile hotspots, flaky Wi-Fi and huge files.
+**A file transfer client for Windows, macOS and Linux that never gets stuck.** Every transfer resumes exactly where it stopped – after a dropped connection, a silent link that just stops sending data, a sleeping laptop, a crash or a restart. Made for mobile hotspots, flaky Wi-Fi and huge files.
 
 Supports **SFTP**, **FTP / FTPS**, **WebDAV**, **S3**, **Azure Blob Storage**, **MEGA**, **OneDrive**, **Dropbox**, **Google Drive**, **Box**, **pCloud** (and 12 more clouds), **SMB** and **Usenet** (`.nzb` downloads). Free and open source (GPL-3.0).
 
@@ -8,7 +8,9 @@ Supports **SFTP**, **FTP / FTPS**, **WebDAV**, **S3**, **Azure Blob Storage**, *
 
 ## Download
 
-From the [latest release](https://github.com/trelowney/tenaxfer/releases/latest) – Windows 11 or 10, 64-bit:
+From the [latest release](https://github.com/trelowney/tenaxfer/releases/latest).
+
+**Windows** 11 or 10, 64-bit:
 
 - **`Tenaxfer-Setup.exe`** – installs Tenaxfer for your Windows user (no admin rights needed), with a Start menu shortcut and an uninstaller. Data are kept in `%APPDATA%\Tenaxfer`.
 - **`Tenaxfer.exe`** – portable: run it from any folder; everything is stored in the `Tenaxfer-data` folder next to it.
@@ -16,6 +18,16 @@ From the [latest release](https://github.com/trelowney/tenaxfer/releases/latest)
 **Both update themselves.** Tenaxfer checks for a new version shortly after it starts and then once a day, shows what is new and offers *Update and restart* – it downloads the update, verifies its SHA-256, replaces itself and restarts; transfers continue where they stopped and all settings stay. The automatic check can be switched off in Settings → App and passwords → About and updates.
 
 Windows SmartScreen may warn about an unknown publisher (the exe is not code-signed): *More info → Run anyway*.
+
+**macOS** 12 Monterey or later, Intel or Apple Silicon:
+
+- **`Tenaxfer-macOS.zip`** – open it and drag **Tenaxfer** into *Applications*. The app is not signed by Apple, so the first start needs *right-click (or Control-click) → Open → Open*; on macOS 15 and later, if there is no Open button: *System Settings → Privacy & Security → Open Anyway*. Data are kept in `~/Library/Application Support/Tenaxfer`.
+
+**Linux**, 64-bit (x86_64), any desktop distribution from 2022 on (Ubuntu 22.04+, Debian 12+, Fedora 36+, Arch…):
+
+- **`Tenaxfer-x86_64.AppImage`** – one file: make it executable (`chmod +x Tenaxfer-x86_64.AppImage`, or Properties → Allow executing) and run it. It uses the system's GTK 3 and WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`, present on most desktops). Data are kept in `~/.config/Tenaxfer`.
+
+The macOS and Linux versions update themselves the same way (the app / the AppImage is replaced where it is). Deleting local files moves them to the Trash; keyboard shortcuts use ⌘ on a Mac. The Windows-only extras – the icon by the clock and the progress on the taskbar button – are not there.
 
 (Up to v0.4.1 the app was called Spojka; put the portable `Tenaxfer.exe` into the same folder as `Spojka.exe` and it takes over Spojka's data, including half-finished transfers.)
 
@@ -105,4 +117,4 @@ It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; 
 
 `internal/ftpc` is a modified fork of [jlaffaye/ftp](https://github.com/jlaffaye/ftp) under the ISC license (see `internal/ftpc/LICENSE`).
 
-The Windows build contains [par2cmdline-turbo](https://github.com/animetosho/par2cmdline-turbo) 1.5.0 (`par2.exe`, GPL-2.0-or-later) for the `.nzb` check and repair; its complete source code and license are in `third_party/par2cmdline-turbo`.
+Every build contains [par2cmdline-turbo](https://github.com/animetosho/par2cmdline-turbo) 1.5.0 (GPL-2.0-or-later) for the `.nzb` check and repair; its complete source code and license are in `third_party/par2cmdline-turbo`.

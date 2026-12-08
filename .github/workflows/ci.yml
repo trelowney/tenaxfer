@@ -350,7 +350,7 @@ jobs:
           for t in v0.0.1 v0.0.2; do b $t ",uitest" /tmp/tx-$t && sh scripts/ci/appimage.sh /tmp/tx-$t /tmp/Tenaxfer-$t.AppImage >/dev/null; done
       - name: The AppImage starts (window, data folder, no errors)
         run: |
-          export HOME=$(mktemp -d)
+          export HOME=$(mktemp -d); unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME
           xvfb-run -a -s "-screen 0 1400x900x24" dbus-run-session -- sh -c 'APPIMAGE_EXTRACT_AND_RUN=1 timeout 20 build/Tenaxfer-x86_64.AppImage; true'
           cat "$HOME/.config/Tenaxfer/tenaxfer.log"
           grep -q "UI: ready" "$HOME/.config/Tenaxfer/tenaxfer.log" || { echo "::error::the window did not start"; exit 1; }

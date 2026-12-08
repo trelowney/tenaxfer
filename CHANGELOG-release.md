@@ -1,4 +1,9 @@
-**Tenaxfer-Setup.exe** installs Tenaxfer for your Windows user (no admin rights needed) and keeps it up to date by itself. **Tenaxfer.exe** is the portable version: run it from any folder; its data is stored in the `Tenaxfer-data` folder next to it. Both update themselves from now on.
+**Windows:** **Tenaxfer-Setup.exe** installs Tenaxfer for your Windows user (no admin rights needed), **Tenaxfer.exe** is the portable version (its data in the `Tenaxfer-data` folder next to it). **macOS 12+ (Intel and Apple Silicon):** **Tenaxfer-macOS.zip** – drag Tenaxfer into Applications; first start: right-click → Open (the app is not signed by Apple). **Linux (x86_64):** **Tenaxfer-x86_64.AppImage** – make it executable and run it. All of them update themselves.
+
+**New in v0.11.0 – Tenaxfer for macOS and Linux**
+- **macOS** 12 Monterey and later, one app for Intel and Apple Silicon (`Tenaxfer-macOS.zip`), and **Linux** as one AppImage file (`Tenaxfer-x86_64.AppImage`). Everything works as on Windows – all server types, the clouds, Usenet with the .par2 repair, the queue that survives everything, the self-update. The texts use the system's own words (Finder / the file manager, the Trash), the shortcuts use ⌘ on a Mac (⌘A, ⌘C, ⌘⌫ to delete), deleted files go to the Trash, and the computer does not sleep while transfers run.
+- Servers… → **New server** no longer adds a second empty entry when one is already waiting to be filled in, and an empty one never blocks saving the others.
+- Nothing changes for your Windows installation.
 
 **New in v0.10.0 – MEGA two-factor sign-in, more clouds**
 - **MEGA with two-factor sign-in**: when connecting (or on Test) Tenaxfer asks for the code from your authenticator app. The MEGA session is then kept encrypted, so the code is needed again only when MEGA ends the session (or after you change the password).

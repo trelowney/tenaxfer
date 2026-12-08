@@ -8,6 +8,7 @@ OUT=$(mkdir -p "$2" && cd "$2" && pwd)
 HERE=$(cd "$(dirname "$0")" && pwd)
 W=$(mktemp -d)
 export HOME="$W/home"
+unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME # all of the app's folders in that home (CI runners set them)
 mkdir -p "$HOME/tx" "$W/remote"
 if [ "$(uname)" = Darwin ]; then CFG="$HOME/Library/Application Support/Tenaxfer"; else CFG="$HOME/.config/Tenaxfer"; fi
 mkdir -p "$CFG"
