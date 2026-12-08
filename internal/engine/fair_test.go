@@ -347,7 +347,7 @@ func TestFairUploadSFTP(t *testing.T) {
 
 // FTP: downloads hand connections over mid-file (the data connection is dropped and resumed with REST);
 // uploads are one stream that cannot resume – never interrupted, the second file waits for a connection.
-func TestFairFTP(t *testing.T) {
+func TestFTPFair(t *testing.T) {
 	fe := newFTPEnv(t, "ftp", false)
 	fe.sv.Conns = 2
 	a := randFile(t, filepath.Join(fe.rdir, "fa.bin"), 16<<20)
@@ -429,22 +429,22 @@ func fairTwo(t *testing.T, pe *protoEnv, put func(name string, data []byte), rem
 	noOutages(t, e)
 }
 
-func TestFairWebDAV(t *testing.T) {
+func TestDAVFair(t *testing.T) {
 	pe := newDAVEnv(t)
 	fairTwo(t, pe, func(n string, d []byte) { os.WriteFile(filepath.Join(pe.rdir, n), d, 0o644) }, pe.rp)
 }
 
-func TestFairS3(t *testing.T) {
+func TestS3Fair(t *testing.T) {
 	se := newS3Env(t)
 	fairTwo(t, se.protoEnv, se.put, func(n string) string { return "/data/" + n })
 }
 
-func TestFairSMB(t *testing.T) {
+func TestSMBFair(t *testing.T) {
 	pe := newSMBEnv(t)
 	fairTwo(t, pe, func(n string, d []byte) { os.WriteFile(filepath.Join(pe.rdir, n), d, 0o644) }, pe.rp)
 }
 
-func TestFairAzure(t *testing.T) {
+func TestAzureFair(t *testing.T) {
 	ae := newAzEnv(t)
 	fairTwo(t, ae.protoEnv, func(n string, d []byte) { ae.fk.put("data", n, d) }, func(n string) string { return "/data/" + n })
 }
