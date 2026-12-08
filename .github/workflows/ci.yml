@@ -339,7 +339,7 @@ jobs:
       - name: GTK, WebKitGTK and a virtual screen
         run: |
           sudo apt-get -qq update >/dev/null
-          sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y libgtk-3-dev libwebkit2gtk-4.1-dev xvfb imagemagick dbus-x11 >/dev/null
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y libgtk-3-dev libwebkit2gtk-4.1-dev xvfb imagemagick dbus-x11 at-spi2-core >/dev/null
       - name: Build (+ two test versions for the update test)
         run: |
           v=$([ "$GITHUB_REF_TYPE" = tag ] && echo "$GITHUB_REF_NAME" || echo "dev-${GITHUB_SHA::7}")
