@@ -1542,7 +1542,7 @@ async function fixHeadWidths() {
   const sum = $("#trSummary"), tabs = $(".tr-head .tabs");
   const keepS = sum.textContent, ns = $$(".tab .n", tabs), keepN = ns.map((n) => n.textContent);
   sum.style.width = tabs.style.width = "";
-  sum.textContent = t("running {0}, waiting {1}", 12, 999) + " · " + t("now {0}/s", "99,9 MB") + " · " + t("avg {0}/s · {1} left in total", "99,9 MB", "99 h 59 min");
+  sum.textContent = t("running {0}, waiting {1}", 12, 999) + " · " + t("now {0}/s", "99,9 MB") + " · " + t("avg {0}/s · {1} left in total ({2})", "99,9 MB", "99 h 59 min", "999,9 GB");
   ns.forEach((n) => (n.textContent = "(999)"));
   sum.style.width = Math.ceil(sum.scrollWidth) + 2 + "px";
   tabs.style.width = Math.ceil(tabs.getBoundingClientRect().width) + 1 + "px";
@@ -1560,7 +1560,7 @@ function summary() {
   const el = $("#trSummary");
   if (!act && !waiting) { el.textContent = ""; return; }
   el.textContent = (waiting ? t("running {0}, waiting {1}", act, waiting) : t("running {0}", act)) + " · " + t("now {0}/s", bytes(speed)) +
-    (avg > 0 ? " · " + t("avg {0}/s · {1} left in total", bytes(avg), dur(left / avg)) : "");
+    (avg > 0 ? " · " + t("avg {0}/s · {1} left in total ({2})", bytes(avg), dur(left / avg), bytes(left)) : left > 0 ? " · " + t("{0} left in total", bytes(left)) : "");
   el.title = t("{0} left to transfer (queue without stopped items)\nThe remaining time uses the average speed of the last 5 minutes, outages included.", bytes(left));
 }
 
