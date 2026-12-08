@@ -275,7 +275,7 @@ func TestRcloneIgnoresInterface(t *testing.T) {
 // in again while the old rclone still runs: the old one ending leaves the new one's file alone.
 func TestRcloneConfLifecycle(t *testing.T) {
 	old := rcloneIdle
-	rcloneIdle = 200 * time.Millisecond
+	rcloneIdle = 3 * time.Second // long enough that the old rclone still runs when the new one starts (slow Windows runners)
 	defer func() { rcloneIdle = old }()
 	ev, e, sv := rcloneEnv(t)
 	ev.sec.Set(sv.ID, `{"type":"memory","token":"one"}`)
@@ -307,7 +307,7 @@ func TestRcloneConfLifecycle(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("the new sign-in's file: %d", n)
 	}
-	waitFor(t, 10*time.Second, "the old rclone ends, its file goes", func() bool {
+	waitFor(t, 20*time.Second, "the old rclone ends, its file goes", func() bool {
 		l := confs()
 		return len(l) == 1 && strings.Contains(string(must(os.ReadFile(l[0]))), "token = two")
 	})

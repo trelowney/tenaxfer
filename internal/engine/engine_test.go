@@ -377,9 +377,15 @@ func TestCorruptionCaughtByHash(t *testing.T) {
 	waitFor(t, 30*time.Second, "start", func() bool { return item(e, 0).Done > 2<<20 })
 	id := item(e, 0).ID
 	e.Pause([]string{id})
-	f, _ := os.OpenFile(filepath.Join(ev.ldir, "e.bin.tenaxfer-part"), os.O_RDWR, 0)
-	f.WriteAt(bytes.Repeat([]byte{0xAA}, 4096), 1000)
-	f.Close()
+	// Windows: the paused transfer may hold the file for a moment – the damage must really be written
+	waitFor(t, 15*time.Second, "damage written", func() bool {
+		f, err := os.OpenFile(filepath.Join(ev.ldir, "e.bin.tenaxfer-part"), os.O_RDWR, 0)
+		if err != nil {
+			return false
+		}
+		_, err = f.WriteAt(bytes.Repeat([]byte{0xAA}, 4096), 1000)
+		return f.Close() == nil && err == nil
+	})
 	ev.px.rate.Store(0)
 	e.Resume([]string{id})
 	waitDone(t, e, 60*time.Second)
