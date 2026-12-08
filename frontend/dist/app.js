@@ -1069,12 +1069,18 @@ async function editServer(start, addNew = false) {
         $("#sm-dup", m).disabled = !cur; $("#sm-del", m).disabled = !cur;
         $("#sm-testbtn", m).disabled = $("#sm-save", m).disabled = $("#sm-conn", m).disabled = !cur;
       };
+      // the form is built asynchronously: only the latest show() fills it – an earlier one finishing later
+      // (a slow machine, quick clicks) must not replace a form that is already being typed into
+      let showSeq = 0;
       const show = async (d) => {
+        const my = ++showSeq;
         if (cur && form.firstChild) readInto(cur);
         cur = d; status("");
         delete $("#sm-del", m).dataset.armed; $("#sm-del", m).textContent = t("Delete");
         renderList();
-        form.innerHTML = d ? await serverForm(d) : `<p class="muted">${t("No server yet – add one with “New server”.")}</p>`;
+        const html = d ? await serverForm(d) : `<p class="muted">${t("No server yet – add one with “New server”.")}</p>`;
+        if (my !== showSeq) return;
+        form.innerHTML = html;
         if (d) bindServerForm(form, d, () => { readInto(d); renderList(); });
         $("#f-host", form)?.focus();
       };
@@ -1086,7 +1092,12 @@ async function editServer(start, addNew = false) {
         const i = drafts.indexOf(cur) + (e.key === "ArrowDown" ? 1 : -1);
         if (drafts[i]) show(drafts[i]).then(() => list.focus());
       };
-      $("#sm-new", m).onclick = () => { readInto(cur); show(drafts.find(blank) || addDraft()); };
+      $("#sm-new", m).onclick = () => {
+        readInto(cur);
+        const d = drafts.find(blank) || addDraft();
+        if (d === cur && form.firstChild) return $("#f-host", form)?.focus(); // already shown – keep what is typed
+        show(d);
+      };
       $("#sm-dup", m).onclick = () => { readInto(cur); show(addDraft(cur.srv)); };
       $("#sm-del", m).onclick = async (e) => {
         const b = e.currentTarget;

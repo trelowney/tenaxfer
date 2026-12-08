@@ -43,7 +43,7 @@
     key("Escape"); await sleep(400);
     // 3) a new SFTP server (the local test server), saved and connected through the dialog
     click("#srvEdit"); await until(modalShown); await sleep(400);
-    click("#sm-new"); await sleep(400);
+    click("#sm-new"); await until(() => q("#f-host"), 10000); await sleep(400);
     choose("#f-proto", "sftp"); await sleep(300);
     type("#f-host", "127.0.0.1"); type("#f-port", String(U.port)); type("#f-user", "u"); type("#f-secret", "p");
     await shot("03-server");
@@ -81,7 +81,7 @@
     await ok(qa("#pL tbody tr.sel").length === qa("#pL tbody tr[data-p]").length, "select all with " + (mac ? "⌘A" : "Ctrl+A"));
     // 7) the Cloud type: grouped services, fields per service
     click("#srvEdit"); await until(modalShown); await sleep(400);
-    click("#sm-new"); await sleep(400);
+    click("#sm-new"); await until(() => q("#f-host"), 10000); await sleep(400);
     choose("#f-proto", "rclone"); await sleep(300);
     await ok(qa("#f-backend optgroup").length === 3, "cloud services in 3 groups");
     choose("#f-backend", "koofr"); await sleep(300);

@@ -409,7 +409,7 @@ jobs:
           for arch in x86_64 arm64; do
             m=$(vtool -arch $arch -show-build $A/Contents/MacOS/Tenaxfer | awk '/minos/{print $2}')
             echo "$arch: minos $m"
-            [ "$(printf '%s\n12.0\n' "$m" | sort -V | tail -1)" = "12.0" ] || { echo "::error::$arch needs macOS $m"; exit 1; }
+            [ -n "$m" ] && [ "$(printf '%s\n12.0\n' "$m" | sort -V | tail -1)" = "12.0" ] || { echo "::error::$arch needs macOS $m"; exit 1; }
           done
           otool -L $A/Contents/MacOS/Tenaxfer | grep -E "/usr/local|/opt/homebrew" && { echo "::error::links a Homebrew library"; exit 1; } || true
           codesign -v --deep --strict $A
@@ -421,9 +421,9 @@ jobs:
         run: |
           go test -count=1 -timeout 10m -v . # the app's own tests (Trash, data folder, update…)
           go test ./internal/engine -count=1 -timeout 20m -run 'TestRclone|TestPar2|TestLocal|TestTrash|TestDelete'
-          b=$(find "$TENAXFER_RCLONE_DL" -type f -name rclone | head -1); "$b" version | head -1
+          b=$(find "$TENAXFER_RCLONE_DL" -type f -name "rclone*" | head -1); [ -n "$b" ] || { echo "::error::rclone was not downloaded"; exit 1; }; "$b" version | head -1
           m=$(vtool -show-build "$b" | awk '/minos/{print $2}'); echo "rclone minos $m"
-          [ "$(printf '%s\n12.0\n' "$m" | sort -V | tail -1)" = "12.0" ] || { echo "::error::rclone needs macOS $m"; exit 1; }
+          [ -n "$m" ] && [ "$(printf '%s\n12.0\n' "$m" | sort -V | tail -1)" = "12.0" ] || { echo "::error::rclone needs macOS $m"; exit 1; }
       - name: The window clicked through (SFTP up/down, Trash, Cloud, keys, menus)
         run: sh scripts/ci/uitest.sh /tmp/uitest-app/Tenaxfer.app/Contents/MacOS/Tenaxfer /tmp/uitest
       - name: Screenshots (for review – printed, not stored)
@@ -467,9 +467,9 @@ jobs:
         run: |
           go test -count=1 -timeout 10m -v . # the app's own tests (Trash, data folder, update…)
           go test ./internal/engine -count=1 -timeout 20m -run 'TestRclone|TestPar2|TestLocal|TestTrash|TestDelete'
-          b=$(find "$TENAXFER_RCLONE_DL" -type f -name rclone | head -1); "$b" version | head -1
+          b=$(find "$TENAXFER_RCLONE_DL" -type f -name "rclone*" | head -1); [ -n "$b" ] || { echo "::error::rclone was not downloaded"; exit 1; }; "$b" version | head -1
           m=$(vtool -show-build "$b" | awk '/minos/{print $2}'); echo "rclone minos $m"
-          [ "$(printf '%s\n12.0\n' "$m" | sort -V | tail -1)" = "12.0" ] || { echo "::error::rclone needs macOS $m"; exit 1; }
+          [ -n "$m" ] && [ "$(printf '%s\n12.0\n' "$m" | sort -V | tail -1)" = "12.0" ] || { echo "::error::rclone needs macOS $m"; exit 1; }
       - name: The window clicked through
         run: sh scripts/ci/uitest.sh build/bin/Tenaxfer.app/Contents/MacOS/Tenaxfer /tmp/uitest
       - name: Screenshots (for review – printed, not stored)
