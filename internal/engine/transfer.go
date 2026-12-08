@@ -381,6 +381,9 @@ func (r *segRun) download(ctx context.Context, c *Conn) error {
 					return err
 				}
 				if over && r.yield() { // everything so far is on disk → continues from pos later
+					// the connection is discarded anyway: close it now, so closing the remote file does not
+					// first wait for the server to end the transfer cleanly (FTP ABOR can take seconds)
+					c.Close()
 					return errYield
 				}
 			}

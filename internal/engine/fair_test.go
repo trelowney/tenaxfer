@@ -125,6 +125,7 @@ var debugFair = false
 
 // fairWatch samples the queue: max connections at once (all files) and whether the wanted split was seen.
 type fairWatch struct {
+	errs    map[string]string // file → the error of an outage seen while it was reconnecting
 	mu      sync.Mutex
 	maxSum  int
 	seen    bool
@@ -134,7 +135,10 @@ type fairWatch struct {
 }
 
 func watchFair(e *Engine, want []int) *fairWatch {
-	w := &fairWatch{stop: make(chan struct{}), stopped: make(chan struct{})}
+	w := &fairWatch{stop: make(chan struct{}), stopped: make(chan struct{}), errs: map[string]string{}}
+	allWatches.Lock()
+	allWatches.l = append(allWatches.l, w)
+	allWatches.Unlock()
 	go func() {
 		defer close(w.stopped)
 		for {
@@ -145,7 +149,8 @@ func watchFair(e *Engine, want []int) *fairWatch {
 			}
 			var act []int
 			sum := 0
-			for _, v := range e.Snapshot() {
+			snap := e.Snapshot()
+			for _, v := range snap {
 				if v.Status == StRunning || v.Status == StRetrying {
 					act = append(act, v.Active)
 				}
@@ -160,6 +165,11 @@ func watchFair(e *Engine, want []int) *fairWatch {
 				fmt.Println(b.String())
 			}
 			w.mu.Lock()
+			for _, v := range snap {
+				if v.Status == StRetrying && v.Error != "" {
+					w.errs[v.Name] = v.Error
+				}
+			}
 			w.maxSum = max(w.maxSum, sum)
 			w.last = fmt.Sprint(act)
 			if slices.Equal(act, want) {
@@ -195,12 +205,28 @@ func (w *fairWatch) done() int {
 	return w.maxSum
 }
 
+// allWatches: every watch of the test binary, so a failure can show the outage errors they saw.
+var allWatches struct {
+	sync.Mutex
+	l []*fairWatch
+}
+
 // No outage and no error was counted for a handed-over connection.
 func noOutages(t *testing.T, e *Engine) {
 	t.Helper()
 	for _, v := range e.Snapshot() {
 		if v.Attempts != 0 || v.Status != StDone {
-			t.Fatalf("%s: status %s, attempts %d, error %q – handing a connection over is not an outage", v.Name, v.Status, v.Attempts, v.Error)
+			seen := ""
+			allWatches.Lock()
+			for _, w := range allWatches.l {
+				w.mu.Lock()
+				if m := w.errs[v.Name]; m != "" {
+					seen = m
+				}
+				w.mu.Unlock()
+			}
+			allWatches.Unlock()
+			t.Fatalf("%s: status %s, attempts %d, outage error %q – handing a connection over is not an outage", v.Name, v.Status, v.Attempts, seen)
 		}
 	}
 }
