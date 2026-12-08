@@ -1542,7 +1542,7 @@ async function fixHeadWidths() {
   const sum = $("#trSummary"), tabs = $(".tr-head .tabs");
   const keepS = sum.textContent, ns = $$(".tab .n", tabs), keepN = ns.map((n) => n.textContent);
   sum.style.width = tabs.style.width = "";
-  sum.textContent = t("running {0}, waiting {1}", 12, 999) + " · " + t("now {0}/s", "99,9 MB") + " · " + t("avg {0}/s · {1} left in total ({2})", "99,9 MB", "99 h 59 min", "999,9 GB");
+  sum.textContent = t("running {0}, waiting {1}", 12, 999) + " · " + t("now {0}/s", "1 023,9 MB") + " · " + t("avg {0}/s · {1} left in total ({2})", "1 023,9 MB", "99 h 59 min", "1 023,9 MB");
   ns.forEach((n) => (n.textContent = "(999)"));
   sum.style.width = Math.ceil(sum.scrollWidth) + 2 + "px";
   tabs.style.width = Math.ceil(tabs.getBoundingClientRect().width) + 1 + "px";
