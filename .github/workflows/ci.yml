@@ -348,6 +348,8 @@ jobs:
           sh scripts/ci/appimage.sh build/tenaxfer build/Tenaxfer-x86_64.AppImage
           b "$v" ",uitest" build/tenaxfer-uitest
           for t in v0.0.1 v0.0.2; do b $t ",uitest" /tmp/tx-$t && sh scripts/ci/appimage.sh /tmp/tx-$t /tmp/Tenaxfer-$t.AppImage >/dev/null; done
+      - name: The app's own tests (Trash, data folder, update…)
+        run: xvfb-run -a dbus-run-session -- go test -tags desktop,production,webkit2_41 -count=1 -timeout 10m -v .
       - name: The AppImage starts (window, data folder, no errors)
         run: |
           export HOME=$(mktemp -d); unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME
@@ -412,6 +414,16 @@ jobs:
           otool -L $A/Contents/MacOS/Tenaxfer | grep -E "/usr/local|/opt/homebrew" && { echo "::error::links a Homebrew library"; exit 1; } || true
           codesign -v --deep --strict $A
           cd /tmp && rm -rf ztest && mkdir ztest && ditto -x -k $GITHUB_WORKSPACE/build/Tenaxfer-macOS.zip ztest && codesign -v --deep --strict ztest/Tenaxfer.app
+      - name: Engine on this Mac – rclone (downloaded as the app does), .par2 repair, local files and the Trash
+        env:
+          TENAXFER_RCLONE_DL: ${{ runner.temp }}/rclone
+          TENAXFER_REQUIRE_PAR2: 1
+        run: |
+          go test -count=1 -timeout 10m -v . # the app's own tests (Trash, data folder, update…)
+          go test ./internal/engine -count=1 -timeout 20m -run 'TestRclone|TestPar2|TestLocal|TestTrash|TestDelete'
+          b=$(find "$TENAXFER_RCLONE_DL" -type f -name rclone | head -1); "$b" version | head -1
+          m=$(vtool -show-build "$b" | awk '/minos/{print $2}'); echo "rclone minos $m"
+          [ "$(printf '%s\n12.0\n' "$m" | sort -V | tail -1)" = "12.0" ] || { echo "::error::rclone needs macOS $m"; exit 1; }
       - name: The window clicked through (SFTP up/down, Trash, Cloud, keys, menus)
         run: sh scripts/ci/uitest.sh /tmp/uitest-app/Tenaxfer.app/Contents/MacOS/Tenaxfer /tmp/uitest
       - name: Screenshots (for review – printed, not stored)
@@ -448,6 +460,16 @@ jobs:
           go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
           $(go env GOPATH)/bin/wails build -s -clean -trimpath -platform darwin/amd64 -tags uitest >/tmp/wails.log 2>&1 || { cat /tmp/wails.log; exit 1; }
           codesign --force --deep -s - build/bin/Tenaxfer.app
+      - name: Engine on this Mac – rclone (downloaded as the app does), .par2 repair, local files and the Trash
+        env:
+          TENAXFER_RCLONE_DL: ${{ runner.temp }}/rclone
+          TENAXFER_REQUIRE_PAR2: 1
+        run: |
+          go test -count=1 -timeout 10m -v . # the app's own tests (Trash, data folder, update…)
+          go test ./internal/engine -count=1 -timeout 20m -run 'TestRclone|TestPar2|TestLocal|TestTrash|TestDelete'
+          b=$(find "$TENAXFER_RCLONE_DL" -type f -name rclone | head -1); "$b" version | head -1
+          m=$(vtool -show-build "$b" | awk '/minos/{print $2}'); echo "rclone minos $m"
+          [ "$(printf '%s\n12.0\n' "$m" | sort -V | tail -1)" = "12.0" ] || { echo "::error::rclone needs macOS $m"; exit 1; }
       - name: The window clicked through
         run: sh scripts/ci/uitest.sh build/bin/Tenaxfer.app/Contents/MacOS/Tenaxfer /tmp/uitest
       - name: Screenshots (for review – printed, not stored)
