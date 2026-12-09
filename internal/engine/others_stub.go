@@ -22,6 +22,8 @@ func dialOther(ctx context.Context, s Server, sec Secrets, hk *hostKeys, tm time
 		return dialRclone(ctx, s, sec, hk, tm)
 	case "nntps", "nntp":
 		return dialNNTP(ctx, s, sec, hk, tm)
+	case "http":
+		return dialHTTP(ctx, s, sec, hk, tm)
 	}
 	return nil, fatal(Errf("unknown server type %q", s.Proto))
 }

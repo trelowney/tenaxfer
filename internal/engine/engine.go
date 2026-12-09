@@ -237,7 +237,7 @@ func (e *Engine) SetSettings(s Settings) (Settings, error) {
 	old := e.settings
 	e.settings = s
 	err := writeJSON(e.p.settings(), s)
-	if old.Segments != s.Segments || old.MinSegmentMB != s.MinSegmentMB {
+	if old.Segments != s.Segments || old.MinSegmentMB != s.MinSegmentMB || old.LinkSegments != s.LinkSegments {
 		// running files: re-split the rest into the new segment count right away
 		for _, rs := range e.running {
 			rs.replanReq.Store(true)
@@ -256,7 +256,7 @@ func (e *Engine) SetSettings(s Settings) (Settings, error) {
 		}
 	}
 	e.mu.Unlock()
-	if s.NzbNoRepair != old.NzbNoRepair {
+	if s.NzbNoRepair != old.NzbNoRepair || s.LinkFiles != old.LinkFiles || s.MaxFiles != old.MaxFiles {
 		e.kick()
 	}
 	if old.MaxConnsTotal != s.MaxConnsTotal {
@@ -301,6 +301,9 @@ func (e *Engine) server(id string) (Server, bool) {
 		if s.ID == id {
 			return s, true
 		}
+	}
+	if IsLinkServer(id) {
+		return linkServer(id), true
 	}
 	return Server{}, false
 }
@@ -1106,7 +1109,32 @@ func (e *Engine) schedule() {
 			}
 		}
 	}
+	// web links: their own files-at-once (Settings), and a host that allows one download at a time gets one
+	linkCap := e.settings.MaxFiles
+	if e.settings.LinkFiles > 0 {
+		linkCap = e.settings.LinkFiles
+	}
+	links, perHost := 0, map[string]int{}
+	for id := range e.running {
+		if it := e.byID[id]; it != nil && IsLinkServer(it.ServerID) && it.Status != StVerifying {
+			links++
+			perHost[it.ServerID]++
+		}
+	}
+	linkOK := func(it *Item) bool {
+		if !IsLinkServer(it.ServerID) {
+			return true
+		}
+		if hc := linkHostFiles(it.ServerID); hc > 0 && perHost[it.ServerID] >= hc {
+			return false // even "Start now": the host would refuse a second download
+		}
+		return it.Now || links < linkCap
+	}
 	start := func(it *Item) {
+		if IsLinkServer(it.ServerID) {
+			links++
+			perHost[it.ServerID]++
+		}
 		it.Now = false
 		ctx, cancel := context.WithCancel(context.WithValue(e.ctx, ctxKey{}, it.ID))
 		rs := &runState{cancel: cancel, done: make(chan struct{})}
@@ -1128,7 +1156,7 @@ func (e *Engine) schedule() {
 		if it.Status != StQueued || e.running[it.ID] != nil || it.Now || n >= e.settings.MaxFiles {
 			continue
 		}
-		if it.Existing || it.DoneBytes() > 0 {
+		if (it.Existing || it.DoneBytes() > 0) && linkOK(it) {
 			start(it)
 		}
 	}
@@ -1143,6 +1171,9 @@ func (e *Engine) schedule() {
 			if openGroup != "" && it.GroupID != "" && it.GroupID != openGroup {
 				continue
 			}
+		}
+		if !linkOK(it) {
+			continue
 		}
 		start(it)
 	}
@@ -1231,6 +1262,16 @@ func (e *Engine) segsFor(it *Item, srv Server) int {
 	if it.Dir == Upload && !protoCaps(srv.Proto).ParallelUpload {
 		return 1
 	}
+	if srv.IsLinks() {
+		n := e.settings.Segments
+		if e.settings.LinkSegments > 0 {
+			n = e.settings.LinkSegments
+		}
+		if it.Conns > 0 { // the host allows fewer
+			n = min(n, it.Conns)
+		}
+		return max(n, 1)
+	}
 	return e.settings.Segments
 }
 
@@ -1282,7 +1323,17 @@ func (e *Engine) attempt(ctx context.Context, it *Item, rs *runState) error {
 				e.mu.Unlock()
 			},
 			retry: func(attempt int, err error) { e.noteRetry(ctx, attempt, err) },
-			tok:   tok, conns: conns,
+			limit: func(n int) {
+				e.mu.Lock()
+				if it.Conns == 0 || n < it.Conns {
+					it.Conns = max(n, 1)
+					e.dirty = true
+				}
+				e.mu.Unlock()
+				rs.replanReq.Store(true)
+				segCancel()
+			},
+			tok: tok, conns: conns,
 		}
 		wg.Add(1)
 		go func() {
@@ -1340,6 +1391,10 @@ func (e *Engine) Snapshot() []ItemView {
 	}
 	out := make([]ItemView, 0, len(e.items))
 	for _, it := range e.items {
+		if _, ok := srvByID[it.ServerID]; !ok && IsLinkServer(it.ServerID) {
+			srvByID[it.ServerID] = linkServer(it.ServerID)
+			names[it.ServerID] = srvByID[it.ServerID].Name
+		}
 		v := ItemView{Item: *it, Done: it.DoneBytes(), ServerNm: names[it.ServerID]}
 		v.Segments = nil
 		v.Arts = nil // shared with the running download; the UI needs only the totals
@@ -1360,6 +1415,9 @@ func (e *Engine) Snapshot() []ItemView {
 		}
 		// how many connections the file may have: unfinished segments, at most per settings
 		v.Total = min(unfinished(it.Segments), max(1, e.settings.Segments))
+		if srv, ok := srvByID[it.ServerID]; ok && srv.IsLinks() {
+			v.Total = min(unfinished(it.Segments), e.segsFor(it, srv))
+		}
 		if rs := e.running[it.ID]; rs != nil && it.Nzb == "" {
 			if srv, ok := srvByID[it.ServerID]; ok {
 				v.Total = min(v.Total, e.fair.share(rs.fair.Load(), srv.connLimit(e.settings.MaxConnsPerServer)))

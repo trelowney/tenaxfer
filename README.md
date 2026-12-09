@@ -2,7 +2,7 @@
 
 **A file transfer client for Windows, macOS and Linux that never gets stuck.** Every transfer resumes exactly where it stopped – after a dropped connection, a silent link that just stops sending data, a sleeping laptop, a crash or a restart. Made for mobile hotspots, flaky Wi-Fi and huge files.
 
-Supports **SFTP**, **FTP / FTPS**, **WebDAV**, **S3**, **Azure Blob Storage**, **MEGA**, **OneDrive**, **Dropbox**, **Google Drive**, **Box**, **pCloud** (and 12 more clouds), **SMB** and **Usenet** (`.nzb` downloads). Free and open source (GPL-3.0).
+Supports **SFTP**, **FTP / FTPS**, **WebDAV**, **S3**, **Azure Blob Storage**, **MEGA**, **OneDrive**, **Dropbox**, **Google Drive**, **Box**, **pCloud** (and 12 more clouds), **SMB**, **Usenet** (`.nzb` downloads) and **web links** – plain HTTP/HTTPS file links, file-hosting services and JDownloader `.dlc` lists. Free and open source (GPL-3.0).
 
 ![Tenaxfer – downloading a folder from a NAS, light theme](docs/screenshots/main-light.png)
 
@@ -70,6 +70,11 @@ Most clients notice a dead connection only when the operating system gives up �
 ### Servers and files
 - **SFTP** (password or OpenSSH key), **FTP / FTPS** (explicit and implicit TLS), **WebDAV** (Nextcloud, ownCloud, NAS), **S3** (AWS, Backblaze B2, Wasabi, Cloudflare R2, MinIO…), **Azure Blob Storage** (account key or SAS), **MEGA** (e-mail and password, two-factor sign-in supported; data encrypted on your PC), **OneDrive, Dropbox, Google Drive, Box, pCloud, Yandex Disk, HiDrive, Put.io, premiumize.me** (sign-in in your browser) and **Koofr, Mail.ru Cloud, OpenDrive, PikPak, 1Fichier, Pixeldrain, Gofile, Internet Archive** (app password or key) – the clouds through [rclone](https://rclone.org), downloaded on first use and checked by its checksum and **SMB** (Windows / NAS shared folders). **Google Cloud Storage** works as S3: server `storage.googleapis.com` and an HMAC key (Cloud Storage → Settings → Interoperability).
 - **Usenet**: open an `.nzb` file (button, drag & drop, or double-click in Explorer) and its files download from your news server – article by article, each checked by CRC32, resuming after every outage. Articles your main server lacks come from your backup servers (order set in Settings). The release is checked and repaired with its `.par2` files (built-in par2cmdline-turbo): recovery files are downloaded only when needed, a repaired file keeps its name, obfuscated files get their real names back; a release that cannot be repaired is given up instead of downloaded for nothing. No unpacking
+- **Web links**: *Add links…* takes pasted links (one per line, or any text with links in it), `.txt` lists and JDownloader **`.dlc`** containers (also dropped onto the window). Before anything is queued, every file is listed with its size and service, and whether Tenaxfer can download it – so a list someone sent you shows right away what will work. Downloads go **in segments with resuming** like every other transfer:
+  - **direct links to files** on any web server (nginx, Apache, a NAS…), segmented when the server supports Range requests, otherwise one connection;
+  - **file-hosting services**: **filekeeper.net** and **gofile.io** (folders too, verified by MD5) with segments, most other services built on XFileSharing are tried automatically (countdown and download form handled), **1fichier** with one connection and one file at a time (free downloads wait a minute first);
+  - services that need a **captcha**, a browser check or a premium account (Rapidgator, Nitroflare, Turbobit, Katfile, DDownload, BuzzHeavier…) are marked *cannot* in the list and left out;
+  - web links have their own *files at once* and *segments per file* (Settings → Transfers, or right in the dialog); when a service refuses more connections Tenaxfer notices, continues with fewer and remembers it for the next files, so it does not trigger the service's captcha
 - Two panels – this PC and the server – with **panel comparison** (only here / different size / same), filter, hidden files, favourite and recent folders, free space on both sides
 - Rename, delete, new folder, permissions (chmod), copy paths, properties
 - Remembers the last opened folder for each server
@@ -102,15 +107,15 @@ Google no longer lets rclone sign in through its shared app, so Google Drive nee
 | Cloud (OneDrive, Google Drive, Dropbox…) – sign-in in the browser | Usenet: an `.nzb` downloading, with .par2 repair |
 | ![Transfer settings](docs/screenshots/settings.png) | ![Network and outages settings](docs/screenshots/network.png) |
 | Transfer settings | Network interface, fallback and outage detection |
-| ![Update offer](docs/screenshots/update.png) | |
-| The app updates itself – Windows, macOS and Linux | |
+| ![Add links](docs/screenshots/links.png) | ![Update offer](docs/screenshots/update.png) |
+| Web links: a checked list – what can be downloaded, from where, how big | The app updates itself – Windows, macOS and Linux |
 
 *(Screenshots use invented demo data – [`docs/screenshots/demo.js`](docs/screenshots/demo.js), rendered by the [screenshots workflow](.github/workflows/screenshots.yml).)*
 
 ## Building and tests
 
 - Go + [Wails v2](https://wails.io) (WebView2 on Windows, WebKit on macOS, WebKitGTK 4.1 on Linux), plain JavaScript UI in `frontend/dist`; Go 1.26 (the last Go that supports macOS 12)
-- `go test ./...` – the resume logic is tested against in-process SFTP / FTP / WebDAV / S3 / Azure / NNTP (Usenet) servers over a deliberately broken network (dropped connections, silent links, throttling, app crashes and restarts); SMB, OpenSSH and Azurite (Azure's emulator) against real servers; MEGA against a real account (`MEGA_EMAIL` / `MEGA_PASS`); the clouds against a real rclone (its in-memory and folder storage, killed mid-transfer) and its browser sign-in against a stand-in sign-in page
+- `go test ./...` – the resume logic is tested against in-process SFTP / FTP / WebDAV / S3 / Azure / NNTP (Usenet) servers and stand-in file hosts (direct links with and without Range, XFileSharing, expiring and single-use download addresses, connection limits, captcha / Cloudflare / deleted-file pages, gofile folders, `.dlc` decryption) over a deliberately broken network (dropped connections, silent links, throttling, app crashes and restarts); SMB, OpenSSH and Azurite (Azure's emulator) against real servers; MEGA against a real account (`MEGA_EMAIL` / `MEGA_PASS`); the clouds against a real rclone (its in-memory and folder storage, killed mid-transfer) and its browser sign-in against a stand-in sign-in page
 - Every build runs in CI: Windows (`wails build`, installer via Inno Setup), Linux (AppImage, built on Ubuntu 22.04) and macOS (universal app, checked to run on macOS 12); the real window is clicked through on Windows, Linux, an Apple Silicon and an Intel Mac (SFTP upload and download, Trash, menus, keys); every release is built and published by CI
 - The in-app update is tested end to end in CI on every build – installed and portable on Windows, the AppImage and the Mac app, clicked in the real window – and after every release the previous release must update itself from GitHub to the new one, otherwise the release is withdrawn
 

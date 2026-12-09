@@ -1,5 +1,5 @@
 /* Demo backend for README screenshots: invented servers, folders and transfers – never real user data.
-   Loaded before app.js instead of the Wails runtime. URL: index.html?lang=en&theme=dark&scene=main|settings|network|servers|cloud|update|news|newsserver */
+   Loaded before app.js instead of the Wails runtime. URL: index.html?lang=en&theme=dark&scene=main|settings|network|servers|cloud|update|news|newsserver|links */
 (() => {
   const P = new URLSearchParams(location.search);
   const scene = P.get("scene") || "main";
@@ -133,8 +133,27 @@
     LocalFree: 412 * GB, FreeSpace: 7.4 * 1024 * GB,
     Connect: newsScene ? { home: "/", caps: { proto: "nntps", news: true } } : { home: "/volume1", caps: { proto: "sftp", parallelUpload: true, resumeUpload: true, serverExec: true, chmod: true, truncate: true, mtime: true } },
   };
+  // the Add links dialog (scene=links): a checked list – invented hosts and files
+  const linkText = "https://nas.example.org/share/Drone%20footage%202026.zip\nhttps://gofile.io/d/Xk2Lm9\nhttps://1fichier.com/?q4z8demo\nhttps://rapidgator.net/file/7f3e/Mountains.part3.rar";
+  const linkCheck = {
+    package: "Mountains 2026",
+    files: [
+      { url: "https://filekeeper.net/a1b2c3/Mountains.part1.rar", name: "Mountains.part1.rar", size: 4.0 * GB, host: "filekeeper.net", support: "ok" },
+      { url: "https://filekeeper.net/d4e5f6/Mountains.part2.rar", name: "Mountains.part2.rar", size: 4.0 * GB, host: "filekeeper.net", support: "ok" },
+      { url: "https://rapidgator.net/file/7f3e/Mountains.part3.rar", name: "Mountains.part3.rar", size: 1.3 * GB, host: "rapidgator.net", support: "no", why: "captcha for free downloads" },
+      { url: "https://gofile.io/d/Xk2Lm9#a", name: "Behind the scenes.mp4", size: 812 * MB, host: "gofile.io", support: "ok" },
+      { url: "https://gofile.io/d/Xk2Lm9#b", name: "Color grading notes.pdf", size: 3.2 * MB, host: "gofile.io", support: "ok" },
+      { url: "https://1fichier.com/?q4z8demo", name: "Soundtrack.flac", size: 286 * MB, host: "1fichier.com", support: "one" },
+      { url: "https://nas.example.org/share/Drone%20footage%202026.zip", name: "Drone footage 2026.zip", size: 0, host: "nas.example.org", support: "try" },
+    ],
+  };
+  const linkHosts = [{ name: "filekeeper.net", support: "ok" }, { name: "gofile.io", support: "ok" }, { name: "1fichier.com", support: "one" },
+    { name: "buzzheavier.com", support: "no", why: "Cloudflare browser check" }, { name: "rapidgator.net", support: "no", why: "captcha for free downloads" },
+    { name: "nitroflare.com", support: "no", why: "captcha for free downloads" }, { name: "mega.nz", support: "no", why: "add a MEGA server instead (Servers…)" }];
   const calls = {
     Queue: () => snapshot(),
+    CheckLinks: () => linkCheck,
+    LinkHosts: () => linkHosts,
     ListLocal: (dir) => withPath(dir, dir.endsWith("Drone footage") ? localFiles : [f("Drone footage", 0, 2 * day, true), f("Screen recordings", 0, 9 * day, true)], "\\"),
     ListDir: (_id, dir) => withPath(dir, dir.endsWith("Drone footage") ? remoteFiles : [f("Drone footage", 0, 1 * day, true), f("Family", 0, 20 * day, true), f("Music", 0, 60 * day, true)], "/"),
     LocalParent: (d) => d.replace(/\\[^\\]+$/, "") || "",
@@ -173,6 +192,7 @@
     if (scene === "cloud") { editServer(servers.find((s) => s.id === "onedrive")); unfocus(); }
     if (scene === "update") { updatePrompt(update); }
     if (scene === "newsserver") { editServer(servers.find((s) => s.id === "news")); }
+    if (scene === "links") { await wait(500); linksDialog([], linkText); unfocus(); }
     if (scene === "fastup") {
       // 4 fast clicks on ".." (the browser numbers them 1,2,3,4) must go 2 folders up – in both panels
       const res = [];

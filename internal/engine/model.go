@@ -48,6 +48,9 @@ type Server struct {
 	Backend   string   `json:"backend,omitempty"`   // rclone: the cloud service (rclone backend name, e.g. onedrive)
 }
 
+// IsLinks: the virtual server of web links of one host.
+func (s Server) IsLinks() bool { return s.Proto == "http" }
+
 // IsNews: a Usenet news server (downloads from .nzb files only).
 func (s Server) IsNews() bool { return s.Proto == "nntps" || s.Proto == "nntp" }
 
@@ -103,14 +106,18 @@ type Item struct {
 	Edit         bool      `json:"edit,omitempty"` // opened in the editor: when done, watch for changes and upload back
 	// Usenet (.nzb): the copy of the .nzb in the data folder, the file's index in it, which articles are
 	// safely on disk (bitmap, base64) and their decoded bytes; articles no news server had.
-	Nzb      string    `json:"nzb,omitempty"`
-	NzbFile  int       `json:"nzbFile,omitempty"`
-	Arts     []byte    `json:"arts,omitempty"`
-	ArtsDone int64     `json:"artsDone,omitempty"`
-	Missing  int       `json:"missing,omitempty"`
-	MissSize int64     `json:"missSize,omitempty"` // their size (estimate from the .nzb)
-	NzbIdx   bool      `json:"nzbIdx,omitempty"`   // the release's index .par2 – the check / repair runs on it
-	Par2     string    `json:"par2,omitempty"`     // on the index: "" = check pending, "ok" / "fail" / "none" = finished
+	Nzb      string `json:"nzb,omitempty"`
+	NzbFile  int    `json:"nzbFile,omitempty"`
+	Arts     []byte `json:"arts,omitempty"`
+	ArtsDone int64  `json:"artsDone,omitempty"`
+	Missing  int    `json:"missing,omitempty"`
+	MissSize int64  `json:"missSize,omitempty"` // their size (estimate from the .nzb)
+	NzbIdx   bool   `json:"nzbIdx,omitempty"`   // the release's index .par2 – the check / repair runs on it
+	Par2     string `json:"par2,omitempty"`     // on the index: "" = check pending, "ok" / "fail" / "none" = finished
+	// web links: the most connections the host allows (0 = no own limit); the name is only a guess from
+	// the address until the host says the real one
+	Conns    int       `json:"conns,omitempty"`
+	AutoName bool      `json:"autoName,omitempty"`
 	Created  time.Time `json:"created"`
 	Finished time.Time `json:"finished,omitempty"`
 }
@@ -143,6 +150,8 @@ type Settings struct {
 	ParallelFolders   bool   `json:"parallelFolders"`         // false = folders download one after another
 	Segments          int    `json:"segments"`                // segments (connections) per file
 	MinSegmentMB      int    `json:"minSegmentMB"`            // smaller files are not split
+	LinkFiles         int    `json:"linkFiles,omitempty"`     // web links: files at once (0 = like other transfers)
+	LinkSegments      int    `json:"linkSegments,omitempty"`  // web links: segments per file (0 = like other transfers)
 	MaxConnsPerServer int    `json:"maxConnsPerServer"`       // default cap of a server with no own number (Server.Conns)
 	MaxConnsTotal     int    `json:"maxConnsTotal,omitempty"` // all transfer connections together, every server (0 = no cap)
 	StallTimeoutSec   int    `json:"stallTimeoutSec"`         // no data for this long = the connection is dead
@@ -235,6 +244,8 @@ func (s *Settings) normalize() {
 	clamp(&s.MaxFiles, 1, 32, d.MaxFiles)
 	clamp(&s.Segments, 1, 32, d.Segments)
 	clamp(&s.MinSegmentMB, 1, 4096, d.MinSegmentMB)
+	clamp(&s.LinkFiles, 0, 32, 0)
+	clamp(&s.LinkSegments, 0, 32, 0)
 	clamp(&s.MaxConnsPerServer, 1, 64, d.MaxConnsPerServer)
 	if s.MaxConnsTotal < 0 || s.MaxConnsTotal > 500 {
 		s.MaxConnsTotal = 0

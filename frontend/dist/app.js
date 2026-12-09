@@ -769,6 +769,93 @@ async function pickNzb() {
   const f = await A().PickNZB();
   if (f?.length) openNzb(f);
 }
+/* ---------- web links: pasted links, .dlc containers and lists ---------- */
+const LINK_SUP = () => ({
+  ok: [t("works"), t("Segments and resuming")],
+  one: [t("1 connection"), t("The service allows one connection and one file at a time")],
+  try: [t("will try"), t("Unknown service: a direct file link works (with segments when the server allows it), most file-hosting pages too")],
+  no: [t("cannot"), ""],
+});
+function linkHostsHtml(hosts) {
+  const group = (sup) => hosts.filter((h) => h.support === sup);
+  const li = (h) => `<li><b>${esc(h.name)}</b>${h.why ? ` – ${esc(h.why)}` : ""}</li>`;
+  return `<div class="lk-hosts-body">
+    <p><span class="lk-sup ok">${t("works")}</span> ${t("with segments and resuming:")}</p><ul>${group("ok").map(li).join("")}
+      <li>${t("direct links to files on any web server (e.g. nginx, Apache) – with segments when the server supports it")}</li>
+      <li>${t("most other file-hosting services built on XFileSharing – tried automatically")}</li></ul>
+    <p><span class="lk-sup one">${t("1 connection")}</span> ${t("one file at a time, waits before each download:")}</p><ul>${group("one").map(li).join("")}</ul>
+    <p><span class="lk-sup no">${t("cannot")}</span> ${t("without a premium account:")}</p><ul>${group("no").map(li).join("")}</ul>
+    <p class="muted">${t("Links that need a captcha, a password or a browser check fail with a clear message.")}</p></div>`;
+}
+async function linksDialog(files = [], text = "") {
+  const dir = panes.L.dir;
+  if (!dir) return toast(t("First open the download folder in the left panel"), true);
+  const [s, hosts] = await Promise.all([A().GetSettings(), A().LinkHosts()]);
+  let lists = [...files], chk = null, checking = false;
+  const f0 = s.linkFiles || s.maxFiles, s0 = s.linkSegments || s.segments;
+  const res = await modal(`<h2>${t("Add links")}</h2>
+    <div class="row"><label>${t("Links")}</label><textarea id="lk-text" rows="4" spellcheck="false" placeholder="${t("Paste links – one per line, or any text with links in it")}">${esc(text)}</textarea></div>
+    <div class="row"><label>${t("Lists")}</label><div class="inline"><button class="ghost" id="lk-pick">${t("Open a list (.dlc, .txt)…")}</button><span id="lk-lists" class="muted"></span></div></div>
+    <div class="row"><label></label><div class="inline"><button id="lk-check">${t("Check links")}</button><span id="lk-sum" class="muted"></span></div></div>
+    <div id="lk-table" class="lk-table" hidden></div>
+    <div class="row"><label>${t("Save to")}</label><div class="inline lk-dest"><span class="muted" title="${esc(dir)}">${esc(dir)}</span><input type="text" id="lk-sub" placeholder="${t("subfolder (optional)")}" spellcheck="false"></div></div>
+    <div class="row"><label>${t("Web links")}</label><div class="inline"><input type="number" id="lk-nf" min="1" max="32" value="${f0}"><span class="muted">${t("files at once")}</span>
+      <input type="number" id="lk-ns" min="1" max="32" value="${s0}"><span class="muted">${t("segments per file")}</span></div>
+      <div class="hint">${t("For all web links (also in Settings → Transfers). A service that allows one connection always gets one file and one connection.")}</div></div>
+    <details class="lk-hosts"><summary>${t("What can Tenaxfer download from?")}</summary>${linkHostsHtml(hosts)}</details>
+    <div class="foot"><button class="ghost" data-x="0">${t("Cancel")}</button><button id="lk-add" disabled>${t("Download")}</button></div>`,
+    (m, close) => {
+      const ta = $("#lk-text", m), add = $("#lk-add", m), sum = $("#lk-sum", m), tbl = $("#lk-table", m), sub = $("#lk-sub", m), btn = $("#lk-check", m);
+      const showLists = () => ($("#lk-lists", m).textContent = lists.map((p) => p.split(/[\\/]/).pop()).join(", "));
+      const stale = () => { chk = null; add.disabled = true; sum.textContent = ""; };
+      const check = async () => {
+        if (checking) return;
+        if (!ta.value.trim() && !lists.length) { sum.textContent = t("Paste links or open a list first."); return; }
+        checking = true;
+        btn.disabled = true;
+        sum.textContent = t("Checking…");
+        try { chk = await A().CheckLinks(ta.value, lists); } catch (e) { chk = null; sum.textContent = String(e?.message ?? e); }
+        checking = false;
+        btn.disabled = false;
+        if (!chk) return;
+        const sup = LINK_SUP();
+        const ok = chk.files.filter((f) => f.support !== "no");
+        const known = ok.reduce((a, f) => a + (f.size > 0 ? f.size : 0), 0);
+        const no = chk.files.length - ok.length;
+        tbl.hidden = !chk.files.length && !(chk.errors || []).length;
+        tbl.innerHTML = (chk.errors || []).map((e) => `<div class="lk-err">${esc(e)}</div>`).join("") + (chk.files.length ? `<table><thead><tr><th>${t("Name")}</th><th>${t("Size")}</th><th>${t("Service")}</th><th></th></tr></thead><tbody>` +
+          chk.files.slice(0, 1000).map((f) => `<tr class="${f.support === "no" ? "off" : ""}"><td title="${esc(f.url)}">${esc(f.name || f.url)}</td><td>${f.size > 0 ? bytes(f.size) : "?"}</td><td>${esc(f.host)}</td>
+            <td><span class="lk-sup ${f.support}" title="${esc(f.why || sup[f.support][1])}">${esc(sup[f.support][0])}</span>${f.why && f.support === "no" ? ` <span class="muted">${esc(f.why)}</span>` : ""}</td></tr>`).join("") +
+          (chk.files.length > 1000 ? `<tr><td colspan="4" class="muted">${t("… and {0} more", chk.files.length - 1000)}</td></tr>` : "") + "</tbody></table>" : "");
+        sum.textContent = chk.files.length ? t("{0} files", ok.length) + (known ? " · " + bytes(known) : "") + (no ? " · " + t("{0} cannot be downloaded", no) : "") : "";
+        if (chk.package && !sub.value) sub.value = chk.package;
+        add.disabled = !ok.length;
+        add.textContent = ok.length ? t("Download {0} files", ok.length) : t("Download");
+      };
+      ta.addEventListener("input", stale);
+      btn.onclick = check;
+      $("#lk-pick", m).onclick = async () => {
+        const f = await A().PickLinkLists();
+        if (f?.length) { lists = [...new Set([...lists, ...f])]; showLists(); stale(); check(); }
+      };
+      $('[data-x="0"]', m).onclick = () => close(null);
+      add.onclick = () => {
+        if (!chk) return;
+        close({ files: chk.files.filter((f) => f.support !== "no"), sub: sub.value.trim(), nf: +$("#lk-nf", m).value, ns: +$("#lk-ns", m).value });
+      };
+      showLists();
+      if (lists.length || text) check();
+    }, true);
+  if (!res) return;
+  if (res.nf !== f0 || res.ns !== s0) { // saved only when changed: an untouched dialog keeps "like other transfers"
+    const cur = await A().GetSettings();
+    const next = { ...cur };
+    if (res.nf !== f0 && res.nf >= 1 && res.nf <= 32) next.linkFiles = res.nf;
+    if (res.ns !== s0 && res.ns >= 1 && res.ns <= 32) next.linkSegments = res.ns;
+    try { fillQuick(await A().SetSettings(next)); } catch (e) { fail(e); }
+  }
+  return enqueueChecked((force) => A().AddLinks(res.files, dir, res.sub, force), t("to download"));
+}
 async function downloadTo(paths) {
   const d = await A().PickFolder(t("Download to…"));
   if (d) return download(paths, d);
@@ -1982,6 +2069,9 @@ async function openSettings(tab = "transfer") {
       <div class="row"><label>${t("Several folders queued")}</label><label class="chk"><input type="checkbox" id="s-pfold" ${s.parallelFolders ? "" : "checked"}> ${t("one at a time – the next folder starts when the previous one is done")}</label></div>
       ${num("s-segs", s.segments, 1, 32, t("Segments per file"), t("A large file is transferred in parts over several connections at once; parts are written straight to their place in the file. Changes apply immediately, even to running transfers."))}
       ${num("s-minseg", s.minSegmentMB, 1, 4096, t("Do not split files under (MB)"), t("Smaller files use one connection."))}
+      <div class="row"><label>${t("Web links")}</label><div class="inline"><input type="number" id="s-lfiles" min="1" max="32" value="${s.linkFiles || ""}" placeholder="${s.maxFiles}"><span class="muted">${t("files at once")}</span>
+        <input type="number" id="s-lsegs" min="1" max="32" value="${s.linkSegments || ""}" placeholder="${s.segments}"><span class="muted">${t("segments per file")}</span></div>
+        <div class="hint">${t("Downloads from web links and lists (Add links…). Empty = the same as other transfers. A service that allows one connection always gets one file and one connection.")}</div></div>
       <div class="row"><label>${t("Max. connections in total")}</label><input type="number" id="s-ctot" min="1" max="500" value="${s.maxConnsTotal || ""}" placeholder="${t("no limit")}">
         <div class="hint">${t("All transfers together, on every server. Each server has its own number too (Servers… → Connections).")}</div></div>
       <div class="row"><label>${t("Download limit")}</label><div class="inline"><input type="number" id="s-ldown" min="0" step="0.1" value="${kbToMB(s.limitDownKB)}" placeholder="${t("unlimited")}"><span class="muted">MB/s</span></div></div>
@@ -2088,6 +2178,7 @@ async function openSettings(tab = "transfer") {
         const dl = parseFloat(String($("#s-dlim", m).value).replace(",", "."));
         close({
           ...s, maxFiles: +$("#s-files", m).value, parallelFolders: !$("#s-pfold", m).checked, segments: +$("#s-segs", m).value, minSegmentMB: +$("#s-minseg", m).value,
+          linkFiles: Math.max(0, Math.min(32, +$("#s-lfiles", m).value || 0)), linkSegments: Math.max(0, Math.min(32, +$("#s-lsegs", m).value || 0)),
           maxConnsTotal: Math.max(0, Math.min(500, +$("#s-ctot", m).value || 0)), limitDownKB: mbToKB($("#s-ldown", m).value), limitUpKB: mbToKB($("#s-lup", m).value),
           verify: $("#s-verify", m).checked, nzbKeepHopeless: !$("#s-hopeless", m).checked, nzbNoRepair: !$("#s-repair", m).checked, nzbServers: nzbOrderValue(m), conflict: $("#s-conf", m).value, mismatch: $("#s-mism", m).value,
           interface: ifn, interfaceDesc: ifd, fallbackIface: fbn, fallbackIfaceDesc: fbd, fallbackAfterSec: +$("#s-fbafter", m).value,
@@ -2164,6 +2255,8 @@ function onOsDrop(d) {
   $$(".pane").forEach((p) => p.classList.remove("dropping"));
   const nzb = (d.paths || []).filter((p) => /\.nzb$/i.test(p));
   if (nzb.length) return openNzb(nzb); // anywhere in the window
+  const dlc = (d.paths || []).filter((p) => /\.dlc$/i.test(p));
+  if (dlc.length) return linksDialog(dlc); // a link container – anywhere in the window
   const el = document.elementFromPoint(d.x, d.y);
   if (!el?.closest("#pR")) return toast(t("Drag from Explorer onto the right panel (server) – that uploads the files."));
   upload(d.paths || [], panes.R.dir);
@@ -2228,6 +2321,7 @@ async function boot() {
   window.runtime.EventsOn("edits", (l) => { st.edits = l || []; renderQueue(); });
   window.runtime.EventsOn("nzb", (paths) => openNzb(paths || []));
   $("#openNzb").onclick = pickNzb;
+  $("#addLinks").onclick = () => linksDialog();
   window.runtime.EventsOn("afterdone", afterDoneCountdown);
   window.runtime.EventsOn("update", (p) => {
     const pr = $("#modal .updprog");

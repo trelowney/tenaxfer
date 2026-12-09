@@ -344,3 +344,25 @@ button.mini.x { font-size: 11px; }
 #signin-st { flex: 1; }
 #signin-st.ok { color: var(--ok, #2e7d32); }
 #signin-st.bad { color: var(--err); }
+
+/* web links dialog */
+.modal textarea { width: 100%; box-sizing: border-box; resize: vertical; min-height: 64px; font: inherit; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius); padding: 4px 6px; }
+.lk-table { max-height: 220px; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); margin: 4px 0 10px; }
+.lk-table table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.lk-table th { position: sticky; top: 0; background: var(--bg); text-align: left; font-weight: 600; padding: 3px 6px; }
+.lk-table td { padding: 2px 6px; border-top: 1px solid var(--line); white-space: nowrap; }
+.lk-table td:first-child { max-width: 330px; overflow: hidden; text-overflow: ellipsis; }
+.lk-table tr.off td { color: var(--muted); }
+.lk-err { padding: 4px 6px; color: var(--err); background: var(--err-soft); font-size: 12px; }
+.lk-sup { display: inline-block; padding: 0 6px; border-radius: 8px; font-size: 11px; line-height: 16px; }
+.lk-sup.ok { background: var(--accent-soft); color: var(--ok); }
+.lk-sup.one, .lk-sup.try { background: var(--warn-soft); color: var(--warn); }
+.lk-sup.no { background: var(--err-soft); color: var(--err); }
+.lk-dest { min-width: 0; }
+.lk-dest > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 55%; }
+.lk-dest input { flex: 1; min-width: 120px; }
+.lk-hosts { margin-top: 8px; font-size: 12px; }
+.lk-hosts summary { cursor: pointer; color: var(--accent); }
+.lk-hosts-body p { margin: 8px 0 2px; }
+.lk-hosts-body ul { margin: 0 0 4px 18px; padding: 0; }
+.lk-hosts-body li { margin: 1px 0; }

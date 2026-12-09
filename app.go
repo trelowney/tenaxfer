@@ -812,6 +812,29 @@ func (a *App) OpenNZB(id, nzbPath, localDir string, force bool) (engine.EnqueueR
 	return r, wrap(err)
 }
 
+// CheckLinks: the links in pasted text and list files (.dlc, .txt …), each with whether it can be downloaded.
+func (a *App) CheckLinks(text string, files []string) engine.LinkCheck {
+	return a.e().CheckLinks(text, files)
+}
+
+// AddLinks: the checked links into localDir (subfolder sub, if given).
+func (a *App) AddLinks(files []engine.LinkFile, localDir, sub string, force bool) (engine.EnqueueResult, error) {
+	if localDir == "" {
+		localDir = a.LocalStart()
+	}
+	r, err := a.e().EnqueueLinks(files, localDir, sub, force)
+	return r, wrap(err)
+}
+
+// LinkHosts: the services Tenaxfer knows (works / one connection / cannot).
+func (a *App) LinkHosts() []engine.LinkHostInfo { return engine.LinkHosts() }
+
+func (a *App) PickLinkLists() []string {
+	files, _ := runtime.OpenMultipleFilesDialog(a.ctx, runtime.OpenDialogOptions{Title: engine.T("Open a list of links"), DefaultDirectory: a.LocalStart(),
+		Filters: []runtime.FileFilter{{DisplayName: engine.T("Lists of links") + " (*.dlc, *.txt)", Pattern: "*.dlc;*.txt;*.lst;*.list"}, {DisplayName: engine.T("All files"), Pattern: "*.*"}}})
+	return files
+}
+
 func (a *App) PickNZB() []string {
 	files, _ := runtime.OpenMultipleFilesDialog(a.ctx, runtime.OpenDialogOptions{Title: engine.T("Open .nzb"), DefaultDirectory: a.LocalStart(),
 		Filters: []runtime.FileFilter{{DisplayName: "NZB (*.nzb)", Pattern: "*.nzb"}}})

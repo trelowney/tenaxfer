@@ -95,11 +95,12 @@ func (c *countConn) Write(b []byte) (int, error) {
 // sockets: all TCP connections of one Conn (SFTP one, FTP control + data, HTTP several).
 // They close together – which unblocks everything waiting on them.
 type sockets struct {
-	tm     timeouts
-	tr     *traffic
-	mu     sync.Mutex
-	list   []net.Conn
-	closed bool
+	v4first bool // web links: IPv4 first – file hosts often refuse IPv6 tunnels / VPN ranges (1fichier: 403)
+	tm      timeouts
+	tr      *traffic
+	mu      sync.Mutex
+	list    []net.Conn
+	closed  bool
 }
 
 // dial: TCP over the chosen interface, the name is resolved on every call. main = the main
@@ -117,7 +118,15 @@ func (k *sockets) dial(ctx context.Context, label, address string, main bool) (n
 		report(err)
 		return nil, err // the interface is down = outage, keep trying (not fatal)
 	}
-	nc, err := d.DialContext(ctx, network, address)
+	var nc net.Conn
+	if k.v4first && network == "tcp" {
+		nc, err = d.DialContext(ctx, "tcp4", address)
+		if err != nil && ctx.Err() == nil {
+			nc, err = d.DialContext(ctx, "tcp6", address)
+		}
+	} else {
+		nc, err = d.DialContext(ctx, network, address)
+	}
 	if err != nil {
 		if ctx.Err() == nil {
 			logf("connecting to %s failed: %v", label, err)

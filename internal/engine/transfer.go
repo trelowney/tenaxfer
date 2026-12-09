@@ -216,6 +216,7 @@ type segRun struct {
 	commit func(idx int, done int64)
 	active *atomic.Int32
 	retry  func(attempt int, err error) // reports reconnecting to the UI
+	limit  func(n int)                  // web link: the service allows only n connections (re-plans the file)
 
 	tok     *fairTok   // the file's place in the server's fair share (nil = no limit)
 	conns   func() int // the server's connection count, for the share
@@ -274,6 +275,11 @@ func (r *segRun) run(ctx context.Context) error {
 		}
 		if IsFatal(err) {
 			return err
+		}
+		var cl errConnLimit
+		if errors.As(err, &cl) && r.limit != nil { // web link: the service allows fewer connections → re-plan
+			r.limit(cl.n)
+			return ctx.Err()
 		}
 		var uh *UnknownHostError
 		if errors.As(err, &uh) {
@@ -603,6 +609,11 @@ func callTimeout(c *Conn, d time.Duration, fn func() error) error {
 
 // prepare: gets size/mtime of the source, detects source changes between resumes, creates .part files.
 func (e *Engine) prepare(ctx context.Context, it *Item, srv Server) error {
+	if srv.IsLinks() {
+		if err := e.prepareLink(ctx, it, srv); err != nil {
+			return err
+		}
+	}
 	if it.Dir == Download {
 		var size, mtime int64
 		err := e.withConn(ctx, srv, func(c *Conn) error {

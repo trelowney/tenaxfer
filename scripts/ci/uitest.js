@@ -96,7 +96,27 @@
     const menu = q("#menu")?.innerText || "";
     await ok(!/Explorer|Průzkumník/.test(menu) && (mac ? /Finder/.test(menu) : /správc/.test(menu)), "context menu names the system's file manager: " + menu.replace(/\s+/g, " ").slice(0, 160));
     await shot("08-menu");
-    key("Escape");
+    key("Escape"); await sleep(300);
+    // 9a) Settings → Transfers: own files/segments for web links, empty by default
+    click("#openSettings"); await until(modalShown); await sleep(600);
+    await ok(q("#s-lfiles") && q("#s-lsegs") && q("#s-lfiles").value === "" && q("#s-lsegs").value === "", "Settings: web links files/segments, empty = like other transfers");
+    key("Escape"); await sleep(400);
+    if (modalShown()) { click(q('#modal [data-x="0"]') || q("#modal .x")); await sleep(300); }
+    // 9) Add links…: a plain HTTP link (the test folder over HTTP) – checked, then downloaded into a subfolder
+    click("#addLinks");
+    await ok(await until(() => q("#lk-text")), "Add links window open");
+    type("#lk-text", "see http://127.0.0.1:" + U.http + "/remote.bin, thanks");
+    click("#lk-check");
+    await ok(await until(() => !q("#lk-add").disabled, 20000), "link checked: " + q("#lk-sum").textContent);
+    const lk = q("#lk-table").innerText;
+    await ok(/remote\.bin/.test(lk) && /funguje|zkusí/.test(lk), "list shows the file and that it works: " + lk.replace(/\s+/g, " ").slice(0, 160));
+    const det = q("#modal details");
+    if (det) { det.open = true; await sleep(300); }
+    await ok(det && /filekeeper/.test(det.innerText) && /1fichier/.test(det.innerText), "the window lists the services it can download from");
+    type("#lk-sub", "web");
+    await shot("09-links");
+    click("#lk-add");
+    await ok(await until(async () => (await B().UITestFile(L + "/web/remote.bin")) === U.remoteSize, 30000), "web link downloaded into the subfolder");
     await ok(errs.length === 0, "no errors in the window " + errs.join(" | "));
   } catch (e) {
     fails++;

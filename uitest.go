@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,10 +38,15 @@ func runUITest(a *App) {
 		a.UITestReport("FAIL script: " + err.Error())
 		return
 	}
-	port := 0
+	port, hport := 0, 0
 	if dir := os.Getenv("TENAXFER_UITEST_SFTP"); dir != "" {
 		if port, err = uiTestSFTP(dir); err != nil {
 			a.UITestReport("FAIL sftp server: " + err.Error())
+		}
+		// the same folder over plain HTTP (with Range) for Add links…
+		if ln, err := net.Listen("tcp", "127.0.0.1:0"); err == nil {
+			hport = ln.Addr().(*net.TCPAddr).Port
+			go http.Serve(ln, http.FileServer(http.Dir(dir)))
 		}
 	}
 	time.Sleep(1500 * time.Millisecond)       // the window has loaded its state
@@ -48,7 +54,7 @@ func runUITest(a *App) {
 	if vars == "" {
 		vars = "{}"
 	}
-	runtime.WindowExecJS(a.ctx, fmt.Sprintf("window.__ut=Object.assign({port:%d,os:%q,home:%q,remote:%q},%s);\n", port, goruntime.GOOS, os.Getenv("HOME"), os.Getenv("TENAXFER_UITEST_SFTP"), vars)+string(js))
+	runtime.WindowExecJS(a.ctx, fmt.Sprintf("window.__ut=Object.assign({port:%d,http:%d,os:%q,home:%q,remote:%q},%s);\n", port, hport, goruntime.GOOS, os.Getenv("HOME"), os.Getenv("TENAXFER_UITEST_SFTP"), vars)+string(js))
 	go func() { // a hung script must not keep the test running forever
 		time.Sleep(10 * time.Minute)
 		a.UITestReport("FAIL the script did not finish in 10 minutes")

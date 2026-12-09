@@ -242,6 +242,12 @@ func (e *Engine) verify(ctx context.Context, it *Item, srv Server) (string, erro
 		local, label = l.h.md5, "md5"
 	case "mac": // MEGA: compared on our side against the MAC stored with the file
 		local, label = "the MEGA file MAC", "mac"
+	case "size": // web link: a single-use address (1fichier free) / no Range – samples would cost a new download
+		if fi, err := os.Stat(localPath); err == nil && fi.Size() == it.Size {
+			logf("%s: the host gives no hash and reading samples again is not possible – size matches", it.Remote)
+			return "skipped", nil
+		}
+		local, remote, label = "size", "different", "size"
 	case "sha1": // some clouds through rclone keep only SHA-1: one more read of the local file, only then
 		h, err := sha1File(ctx, localPath)
 		if err != nil {
