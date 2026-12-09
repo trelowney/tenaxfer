@@ -229,8 +229,11 @@ func (e *Engine) CheckLinks(text string, files []string) LinkCheck {
 	for i := range all {
 		describeLink(&all[i])
 	}
+	// only links typed or pasted by the user may lead into the local network while checking – a list
+	// from someone else must not make Tenaxfer knock on the router or a NAS (it may, once the user
+	// downloads such a link after seeing it in the list)
 	ownMu.Lock()
-	for _, f := range all {
+	for _, f := range linksInText(text) {
 		own[linkHost(f.URL)] = true
 	}
 	ownMu.Unlock()

@@ -920,3 +920,20 @@ func TestLinkWaitsAsAsked(t *testing.T) {
 		}
 	}
 }
+
+// A list file's link into the local network is not asked anything while checking (pasted links are).
+func TestCheckLinksListNoLocalProbe(t *testing.T) {
+	f := newFakeHosts(t)
+	f.add("nas.bin", 1<<20)
+	e, _ := linksEngine(t, settings(2, 1))
+	p := filepath.Join(t.TempDir(), "list.txt")
+	os.WriteFile(p, []byte(f.base+"/files/nas.bin\n"), 0o644)
+	c := e.CheckLinks("", []string{p})
+	if len(c.Files) != 1 || c.Files[0].Size != 0 || c.Files[0].Support != "try" {
+		t.Fatalf("a list link into the local network was probed: %+v", c.Files)
+	}
+	c = e.CheckLinks(f.base+"/files/nas.bin", nil)
+	if len(c.Files) != 1 || c.Files[0].Size != 1<<20 {
+		t.Fatalf("a pasted link was not probed: %+v", c.Files)
+	}
+}
