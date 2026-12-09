@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -121,7 +122,10 @@ func parseDLC(ctx context.Context, hc *http.Client, raw []byte) ([]LinkFile, str
 	if err != nil {
 		return nil, "", err
 	}
-	plain = bytes.TrimRight(plain, "\x00")
+	// the end is padded: zeros and/or a PKCS#7 block (0x10 × 16) – anything that is not base64 goes
+	plain = bytes.TrimRightFunc(plain, func(r rune) bool {
+		return !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '+' || r == '/' || r == '=')
+	})
 	x, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(plain)))
 	if err != nil {
 		x, err = base64.RawStdEncoding.DecodeString(strings.TrimRight(strings.TrimSpace(string(plain)), "="))
@@ -230,7 +234,14 @@ func (e *Engine) CheckLinks(text string, files []string) LinkCheck {
 		own[linkHost(f.URL)] = true
 	}
 	ownMu.Unlock()
-	all = expandLinks(ctx, newLinkClient(tr, nil), all)
+	var done atomic.Int32
+	total := len(all)
+	tick := func() {
+		if e.OnLinkCheck != nil {
+			e.OnLinkCheck(int(done.Add(1)), total)
+		}
+	}
+	all = expandLinks(ctx, newLinkClient(tr, nil), all, tick)
 	// the same link twice (a list + pasted text) only once
 	seen := map[string]bool{}
 	for _, f := range all {
@@ -243,6 +254,12 @@ func (e *Engine) CheckLinks(text string, files []string) LinkCheck {
 		res.Errors = append(res.Errors, T("no links found – paste links starting with http:// or https://"))
 	}
 	res.Package = SafeName(res.Package)
+	if strings.Trim(res.Package, "_. -") == "" { // a list without a real name (JDownloader writes "_")
+		res.Package = ""
+	}
+	if res.Files == nil {
+		res.Files = []LinkFile{} // the window expects a list, also when nothing could be read
+	}
 	return res
 }
 
@@ -397,6 +414,19 @@ func (e *Engine) prepareLink(ctx context.Context, it *Item, srv Server) error {
 			if hostErrs++; hostErrs >= 5 {
 				return fatal(err)
 			}
+		}
+		// the service names its waiting time: wait exactly that (+ a little), not asking every few seconds
+		var hw errHostWait
+		if errors.As(err, &hw) && hw.d > 0 {
+			d := min(hw.d+5*time.Second, 6*time.Hour)
+			logf("%s: %v – waiting %v", logURL(it.Remote), err, d.Round(time.Second))
+			e.noteWait(ctx, err, d)
+			select {
+			case <-time.After(d):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			continue
 		}
 		attempt++
 		if mr := e.Settings().MaxRetries; mr > 0 && attempt > mr {

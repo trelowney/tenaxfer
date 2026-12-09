@@ -31,6 +31,7 @@ type linkHostDef struct {
 
 var linkHosts = []*linkHostDef{
 	{name: "filekeeper.net", domains: []string{"filekeeper.net"}, support: "ok"},
+	{name: "catbox.moe", domains: []string{"catbox.moe", "files.catbox.moe"}, support: "ok"},
 	{name: "gofile.io", domains: []string{"gofile.io"}, support: "ok", resolve: resolveGofile, expand: expandGofile},
 	{name: "1fichier.com", domains: []string{"1fichier.com", "alterupload.com", "cjoint.net", "desfichiers.com", "dfichiers.com", "megadl.fr", "mesfichiers.org", "piecejointe.net", "pjointe.com", "tenvoi.com", "dl4free.com"},
 		support: "one", files: 1, resolve: resolve1fichier},
@@ -40,6 +41,8 @@ var linkHosts = []*linkHostDef{
 	{name: "turbobit.net", domains: []string{"turbobit.net"}, support: "no", why: "captcha for free downloads"},
 	{name: "katfile.com", domains: []string{"katfile.com"}, support: "no", why: "captcha for free downloads"},
 	{name: "ddownload.com", domains: []string{"ddownload.com", "ddl.to"}, support: "no", why: "captcha for free downloads"},
+	{name: "filespace.com", domains: []string{"filespace.com"}, support: "no", why: "captcha for free downloads"},
+	{name: "send.now", domains: []string{"send.now"}, support: "no", why: "captcha for free downloads"},
 	{name: "mega.nz", domains: []string{"mega.nz", "mega.co.nz"}, support: "no", why: "add a MEGA server instead (Servers…)"},
 }
 
@@ -90,7 +93,7 @@ func LinkHosts() []LinkHostInfo {
 
 var (
 	re1fWaitMin = regexp.MustCompile(`(?i)you must wait (?:at least )?(\d+) minutes?`)
-	re1fCt      = regexp.MustCompile(`\bct\s*=\s*(\d+)`)
+	re1fCt      = regexp.MustCompile(`\bct\s*=\s*(\d+)(?:\s*\*\s*(\d+))?`) // "ct = 60" or "ct = 49*60" (seconds)
 	re1fLink    = regexp.MustCompile(`https?://[a-z0-9-]+\.1fichier\.com/[A-Za-z0-9_-]{6,}`)
 	re1fGone    = regexp.MustCompile(`(?i)(the requested file (?:could not be found|has been deleted)|file not found|le fichier demandé n'existe pas)`)
 )
@@ -107,7 +110,7 @@ func resolve1fichier(ctx context.Context, cl *linkClient, u *url.URL, off int64)
 		return nil, fatal(Errf("the file is not on %s – deleted or the link is wrong", u.Host))
 	}
 	if m := re1fWaitMin.FindStringSubmatch(page); m != nil {
-		return nil, errHostWait{Tf("1fichier asks to wait %s min before the next free download", m[1])}
+		return nil, errHostWait{Tf("1fichier asks to wait %s min before the next free download", m[1]), minutes(m[1])}
 	}
 	var form *htmlForm
 	for _, f := range htmlForms(page) {
@@ -122,8 +125,15 @@ func resolve1fichier(ctx context.Context, cl *linkClient, u *url.URL, off int64)
 	wait := 0
 	if m := re1fCt.FindStringSubmatch(page); m != nil {
 		wait, _ = strconv.Atoi(m[1])
+		if m[2] != "" {
+			k, _ := strconv.Atoi(m[2])
+			wait *= k
+		}
 	}
-	if err := cl.wait(ctx, time.Duration(min(wait, 600)+1)*time.Second); err != nil {
+	if wait > 120 { // a long wait between free downloads: the queue waits, nothing is asked in between
+		return nil, errHostWait{Tf("1fichier asks to wait %s min before the next free download", strconv.Itoa((wait+59)/60)), time.Duration(wait) * time.Second}
+	}
+	if err := cl.wait(ctx, time.Duration(wait+1)*time.Second); err != nil {
 		return nil, err
 	}
 	form.fields.Del("dl_no_ssl")
@@ -141,14 +151,39 @@ func resolve1fichier(ctx context.Context, cl *linkClient, u *url.URL, off int64)
 		return nil, err
 	}
 	if m := re1fWaitMin.FindStringSubmatch(page2); m != nil {
-		return nil, errHostWait{Tf("1fichier asks to wait %s min before the next free download", m[1])}
+		return nil, errHostWait{Tf("1fichier asks to wait %s min before the next free download", m[1]), minutes(m[1])}
 	}
-	d := re1fLink.FindString(page2)
+	d := pick1fLink(page2)
 	if d == "" {
 		return nil, errHostPage{Tf("%s did not give the download address", u.Host)}
 	}
 	return &linkTarget{direct: d, size: -1, single: true, conns: 1, hdr: http.Header{"Referer": {cur.String()}}}, nil
 }
+
+// pick1fLink: the download address on 1fichier's page – a download server (a-7.1fichier.com), not one
+// of the site's own images or pages (img.1fichier.com, www.1fichier.com) that the page also links to.
+func pick1fLink(page string) string {
+	var other string
+	for _, l := range re1fLink.FindAllString(page, -1) {
+		u, err := url.Parse(l)
+		if err != nil {
+			continue
+		}
+		h := strings.ToLower(u.Hostname())
+		sub := strings.SplitN(h, ".", 2)[0]
+		switch {
+		case re1fServer.MatchString(sub):
+			return l
+		case sub == "img" || sub == "www" || sub == "static" || sub == "cdn" || strings.HasSuffix(u.Path, ".png") ||
+			strings.HasSuffix(u.Path, ".jpg") || strings.HasSuffix(u.Path, ".svg") || strings.HasSuffix(u.Path, ".css") || strings.HasSuffix(u.Path, ".js"):
+		case other == "":
+			other = l // tests and unknown server names
+		}
+	}
+	return other
+}
+
+var re1fServer = regexp.MustCompile(`^[a-z]+-\d+$`)
 
 // --- gofile: a guest account token + a "website token" computed by their (changing) script ---
 
@@ -417,7 +452,9 @@ func describeLink(f *LinkFile) {
 }
 
 // expandLinks: folder links → their files (in parallel, a few at a time).
-func expandLinks(ctx context.Context, cl *linkClient, in []LinkFile) []LinkFile {
+// Links of unknown services are asked for the file (size, name, whether it can be sent in parts); tick
+// reports each finished link (the window shows 12/30).
+func expandLinks(ctx context.Context, cl *linkClient, in []LinkFile, tick func()) []LinkFile {
 	type res struct{ files []LinkFile }
 	out := make([]res, len(in))
 	sem := make(chan struct{}, 4)
@@ -428,13 +465,27 @@ func expandLinks(ctx context.Context, cl *linkClient, in []LinkFile) []LinkFile 
 		if err == nil {
 			d = hostFor(u)
 		}
+		if d == nil && f.Support == "try" {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer tick()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				probeUnknown(ctx, cl, &f)
+				out[i].files = []LinkFile{f}
+			}()
+			continue
+		}
 		if d == nil || d.expand == nil || d.support == "no" {
 			out[i].files = []LinkFile{f}
+			tick()
 			continue
 		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer tick()
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			fs, err := d.expand(ctx, cl, u)
@@ -456,3 +507,38 @@ func expandLinks(ctx context.Context, cl *linkClient, in []LinkFile) []LinkFile 
 	}
 	return all
 }
+
+// probeUnknown: a link of a service Tenaxfer does not know – a direct file gets its size and name (and
+// "works" or "1 connection"), a missing one "cannot"; a web page stays "will try" (resolved when it starts).
+func probeUnknown(ctx context.Context, cl *linkClient, f *LinkFile) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	r, err := cl.request(ctx, "GET", f.URL, nil, map[string]string{"Range": "bytes=0-0"}, true)
+	if err != nil {
+		return
+	}
+	defer drain(r)
+	if r.StatusCode == http.StatusNotFound || r.StatusCode == http.StatusGone {
+		f.Support, f.Why = "no", Tf("the file is not on %s (HTTP %d) – deleted or the link is wrong", r.Request.URL.Host, r.StatusCode)
+		return
+	}
+	if directStatus(r) != nil || isHTML(r) {
+		return
+	}
+	t := &linkTarget{size: -1}
+	fillFromResponse(t, r)
+	if t.size <= 0 {
+		return
+	}
+	f.Size = t.size
+	if t.name != "" {
+		f.Name = t.name
+	}
+	if t.ranges {
+		f.Support = "ok"
+	} else {
+		f.Support, f.Why = "one", T("the server cannot send parts of a file – one connection")
+	}
+}
+
+func minutes(s string) time.Duration { n, _ := strconv.Atoi(s); return time.Duration(n) * time.Minute }

@@ -109,7 +109,7 @@
     click("#lk-check");
     await ok(await until(() => !q("#lk-add").disabled, 20000), "link checked: " + q("#lk-sum").textContent);
     const lk = q("#lk-table").innerText;
-    await ok(/remote\.bin/.test(lk) && /funguje|zkusí/.test(lk), "list shows the file and that it works: " + lk.replace(/\s+/g, " ").slice(0, 160));
+    await ok(/remote\.bin/.test(lk) && /funguje/.test(lk) && !/\?/.test(q("#lk-table td:nth-child(2)").textContent), "list shows the file, its size and that it works: " + lk.replace(/\s+/g, " ").slice(0, 160));
     const det = q("#modal details");
     if (det) { det.open = true; await sleep(300); }
     await ok(det && /filekeeper/.test(det.innerText) && /1fichier/.test(det.innerText), "the window lists the services it can download from");

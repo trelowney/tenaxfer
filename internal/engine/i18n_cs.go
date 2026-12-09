@@ -4,6 +4,7 @@ package engine
 // (TestCzechCatalogComplete checks that every source string has an entry).
 
 var csCatalog = map[string]string{
+	"the server cannot send parts of a file – one connection":                            "server neumí posílat části souboru – jedno spojení",
 	"%s leads into the local network (%s) – refused; such a link must be added directly": "%s vede do místní sítě (%s) – odmítnuto; takový odkaz je třeba přidat přímo",
 	"%s allows only %d connections at once – using fewer":                                "%s povolí jen %d spojení najednou – používám méně",
 	"%s answered HTTP %d": "%s odpověděl HTTP %d",

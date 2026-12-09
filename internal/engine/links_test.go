@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,15 +28,17 @@ import (
 
 // fakeHosts: one HTTP server that plays every kind of file host the link downloader knows.
 type fakeHosts struct {
-	t       *testing.T
-	files   map[string][]byte
-	px      *proxy
-	base    string // http://127.0.0.1:<proxy port>
-	lbase   string // the same through "localhost" (special services are matched by host name)
-	mu      sync.Mutex
-	conc    int // requests for file data running now
-	maxConc int
-	gets    atomic.Int64 // data requests
+	waitAsked       atomic.Int32
+	waitAt, waitGap atomic.Int64
+	t               *testing.T
+	files           map[string][]byte
+	px              *proxy
+	base            string // http://127.0.0.1:<proxy port>
+	lbase           string // the same through "localhost" (special services are matched by host name)
+	mu              sync.Mutex
+	conc            int // requests for file data running now
+	maxConc         int
+	gets            atomic.Int64 // data requests
 	// filekeeper-like CDN: every address works for cdnLife after its first use, then 403
 	cdnLife   time.Duration
 	cdnTokens map[string]time.Time
@@ -117,6 +120,16 @@ func (f *fakeHosts) serve(w http.ResponseWriter, r *http.Request) {
 		f.data(w, r, r.URL.Query().Get("f"), true)
 
 	// --- classic XFileSharing: download1 (free) → countdown → download2 → 302 to the file ---
+	case seg[0] == "waitxfs" && len(seg) == 2: // "you have to wait 3 seconds" once, then the file
+		if f.waitAsked.Add(1) == 1 {
+			f.waitAt.Store(time.Now().UnixNano())
+			page(w, 200, `<div class="err">You have to wait 3 seconds till next download</div>`)
+			return
+		}
+		f.waitGap.Store(time.Now().UnixNano() - f.waitAt.Load())
+		http.Redirect(w, r, host+"/files/"+seg[1], http.StatusFound)
+		return
+
 	case seg[0] == "xfs" && len(seg) == 2:
 		name := seg[1]
 		if r.Method == "GET" {
@@ -561,9 +574,10 @@ func TestParseDLC(t *testing.T) {
 	key := make([]byte, 16)
 	rand.Read(key)
 	inner := []byte(base64.StdEncoding.EncodeToString([]byte(xml)))
-	for len(inner)%16 != 0 {
+	for len(inner)%16 != 0 { // padded like JDownloader's own files: zeros, then a whole PKCS#7 block
 		inner = append(inner, 0)
 	}
+	inner = append(inner, bytes.Repeat([]byte{16}, 16)...)
 	body := cbcEncrypt(t, key, key, inner)
 	fileKey := strings.Repeat("K", 88)
 	rc := cbcEncrypt(t, dlcKey, dlcIV, key)
@@ -592,8 +606,8 @@ func TestParseDLC(t *testing.T) {
 	}
 	// a damaged file / refused key = a clear error, no crash
 	os.WriteFile(p, []byte(strings.Repeat("A", 200)), 0o644)
-	if c := e.CheckLinks("", []string{p}); len(c.Errors) != 1 {
-		t.Fatalf("damaged: %+v", c)
+	if c := e.CheckLinks("", []string{p}); len(c.Errors) != 1 || c.Files == nil {
+		t.Fatalf("damaged: %+v (the window needs a list, not null)", c)
 	}
 }
 
@@ -645,7 +659,11 @@ func TestLinksLive(t *testing.T) {
 				t.Fatalf("%+v %v", r, err)
 			}
 			var v ItemView
-			waitFor(t, 5*time.Minute, "done", func() bool {
+			limit := 5 * time.Minute
+			if v, err := time.ParseDuration(os.Getenv("TENAXFER_LIVE_WAIT")); err == nil {
+				limit = v // 1fichier: up to an hour between free downloads
+			}
+			waitFor(t, limit, "done", func() bool {
 				for _, x := range e.Snapshot() {
 					if x.Remote == f.URL {
 						v = x
@@ -816,6 +834,89 @@ func TestLocalAddr(t *testing.T) {
 		"fec0::1": true, "198.18.0.1": true, "64:ff9b::808:808": false, "2002:808:808::1": false, "8.8.8.8": false, "2a00:1450::1": false, "100.128.0.1": false} {
 		if got := localAddr(netip.MustParseAddr(a)); got != want {
 			t.Errorf("%s: %v", a, got)
+		}
+	}
+}
+
+// 1fichier's page links its own images too – the download server must win.
+func TestPick1fLink(t *testing.T) {
+	page := `<img src="https://img.1fichier.com/logo_2026.png"><a href="https://www.1fichier.com/console/abo.pl">x</a>
+<a href="https://img.1fichier.com/abcdefgh">i</a><a href="https://a-17.1fichier.com/c123456789" class="ok btn-general">Click here</a>`
+	if got := pick1fLink(page); got != "https://a-17.1fichier.com/c123456789" {
+		t.Fatalf("picked %q", got)
+	}
+	if got := pick1fLink(`<a href="https://img.1fichier.com/abcdefgh">`); got != "" {
+		t.Fatalf("an image is not a download address: %q", got)
+	}
+}
+
+// The check asks unknown servers for the file: size and segments for a direct link, "cannot" for a missing
+// file, "will try" for a web page – and reports its progress.
+func TestCheckLinksProbesDirect(t *testing.T) {
+	f := newFakeHosts(t)
+	f.add("film.mkv", 3<<20)
+	f.add("raw.bin", 2<<20)
+	e, _ := linksEngine(t, settings(2, 1))
+	var mu sync.Mutex
+	var ticks []int
+	e.OnLinkCheck = func(done, total int) { mu.Lock(); ticks = append(ticks, done*100+total); mu.Unlock() }
+	c := e.CheckLinks(strings.Join([]string{f.base + "/files/film.mkv", f.base + "/norange/raw.bin", f.base + "/gone/x", f.base + "/page/x"}, "\n"), nil)
+	if len(c.Files) != 4 {
+		t.Fatalf("%+v", c)
+	}
+	want := map[string]struct {
+		sup  string
+		size int64
+	}{"film.mkv": {"ok", 3 << 20}, "raw.bin": {"one", 2 << 20}, "x": {"no", 0}}
+	for _, fl := range c.Files {
+		if strings.Contains(fl.URL, "/page/") {
+			if fl.Support != "try" {
+				t.Errorf("web page: %+v", fl)
+			}
+			continue
+		}
+		w := want[fl.Name]
+		if fl.Support != w.sup || fl.Size != w.size {
+			t.Errorf("%s: %s %d, want %s %d (%s)", fl.URL, fl.Support, fl.Size, w.sup, w.size, fl.Why)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(ticks) != 4 || slices.Max(ticks) != 404 {
+		t.Fatalf("progress %v", ticks)
+	}
+}
+
+func TestWaitFromText(t *testing.T) {
+	for in, want := range map[string]time.Duration{"3 seconds": 3 * time.Second, "1 hour 5 minutes 10 seconds": time.Hour + 5*time.Minute + 10*time.Second,
+		"49 minutes": 49 * time.Minute, "a moment": 0} {
+		if got := waitFromText(in); got != want {
+			t.Errorf("%q: %v", in, got)
+		}
+	}
+	m := re1fCt.FindStringSubmatch("var ct = 49*60;")
+	if m == nil || m[1] != "49" || m[2] != "60" {
+		t.Fatalf("1fichier countdown: %q", m)
+	}
+}
+
+// A service that names its waiting time is asked again only after that time – not every few seconds.
+func TestLinkWaitsAsAsked(t *testing.T) {
+	f := newFakeHosts(t)
+	data := f.add("w.bin", 1<<20)
+	e, ldir := linksEngine(t, settings(2, 1))
+	addLinks(t, e, ldir, "", f.base+"/waitxfs/w.bin")
+	waitDone(t, e, 60*time.Second)
+	checkFile(t, filepath.Join(ldir, "w.bin"), data)
+	if n := f.waitAsked.Load(); n != 2 {
+		t.Fatalf("asked %d×, want 2", n)
+	}
+	if g := time.Duration(f.waitGap.Load()); g < 3*time.Second {
+		t.Fatalf("asked again after %v, the service said 3 s", g)
+	}
+	for _, v := range e.Snapshot() {
+		if v.Attempts != 0 || v.Outages != 0 {
+			t.Fatalf("waiting counted as an outage: %+v", v)
 		}
 	}
 }

@@ -407,7 +407,11 @@ func directStatus(r *http.Response) error {
 	case r.StatusCode == http.StatusUnauthorized, r.StatusCode == http.StatusForbidden, r.StatusCode == http.StatusGone:
 		return errLinkRefused{host: r.Request.URL.Host, code: r.StatusCode}
 	case r.StatusCode == http.StatusTooManyRequests:
-		return errHostWait{Tf("%s asks to slow down (HTTP 429) – trying again later", r.Request.URL.Host)}
+		d := time.Duration(0)
+		if s, err := strconv.Atoi(strings.TrimSpace(r.Header.Get("Retry-After"))); err == nil && s > 0 {
+			d = time.Duration(s) * time.Second
+		}
+		return errHostWait{Tf("%s asks to slow down (HTTP 429) – trying again later", r.Request.URL.Host), d}
 	}
 	return Errf("%s answered HTTP %d", r.Request.URL.Host, r.StatusCode)
 }
@@ -469,8 +473,31 @@ func countOpen(serverID string, rc io.ReadCloser) io.ReadCloser {
 	return &countedBody{ReadCloser: rc, hs: hs}
 }
 
-// errHostWait: the service asks to wait before the next download – retried, never given up.
-type errHostWait struct{ msg string }
+// errHostWait: the service asks to wait before the next download – Tenaxfer waits that long (d; 0 = the
+// usual retry delay) without asking again in between, and never gives up because of it.
+type errHostWait struct {
+	msg string
+	d   time.Duration
+}
+
+var reWaitAmount = regexp.MustCompile(`(?i)(\d+)\s*(hours?|hrs?|h\b|minutes?|mins?|m\b|seconds?|secs?|s\b)`)
+
+// waitFromText: "1 hour 5 minutes 10 seconds" → the duration (0 = none recognised).
+func waitFromText(s string) time.Duration {
+	var d time.Duration
+	for _, m := range reWaitAmount.FindAllStringSubmatch(s, -1) {
+		n, _ := strconv.Atoi(m[1])
+		switch strings.ToLower(m[2])[0] {
+		case 'h':
+			d += time.Duration(n) * time.Hour
+		case 'm':
+			d += time.Duration(n) * time.Minute
+		default:
+			d += time.Duration(n) * time.Second
+		}
+	}
+	return d
+}
 
 func (e errHostWait) Error() string { return e.msg }
 
@@ -606,7 +633,8 @@ func resolveHostPage(ctx context.Context, cl *linkClient, r *http.Response, page
 				return &linkTarget{direct: d, size: -1, hdr: http.Header{"Referer": {cur.String()}}}, nil
 			}
 			if m := reWaitMsg.FindStringSubmatch(page); m != nil {
-				return nil, errHostWait{Tf("%s asks to wait %s before the next download", host, strings.TrimSpace(htmlText(m[1])))}
+				w := strings.TrimSpace(htmlText(m[1]))
+				return nil, errHostWait{Tf("%s asks to wait %s before the next download", host, w), waitFromText(w)}
 			}
 			if step == 0 {
 				return nil, fatal(Errf("%s shows a web page, not a file – this service is not supported", host))

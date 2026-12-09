@@ -203,6 +203,13 @@ func (a *App) startup(ctx context.Context) {
 	a.edits = newEditWatcher(a)
 	eng.OnChange = a.onChange
 	eng.OnDone = a.onItemDone
+	var lastCheck atomic.Int64
+	eng.OnLinkCheck = func(done, total int) { // at most 10× a second, the last one always
+		if now := time.Now().UnixMilli(); done == total || now-lastCheck.Load() >= 100 {
+			lastCheck.Store(now)
+			runtime.EventsEmit(ctx, "linkcheck", map[string]int{"done": done, "total": total})
+		}
+	}
 	eng.OnEvent = func(kind, msg string) {
 		runtime.EventsEmit(ctx, "event", map[string]string{"kind": kind, "msg": msg})
 		a.notify("Tenaxfer", msg)

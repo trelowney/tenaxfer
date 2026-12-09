@@ -782,7 +782,7 @@ function linkHostsHtml(hosts) {
   return `<div class="lk-hosts-body">
     <p><span class="lk-sup ok">${t("works")}</span> ${t("with segments and resuming:")}</p><ul>${group("ok").map(li).join("")}
       <li>${t("direct links to files on any web server (e.g. nginx, Apache) – with segments when the server supports it")}</li>
-      <li>${t("most other file-hosting services built on XFileSharing – tried automatically")}</li></ul>
+      <li>${t("other services built on XFileSharing (a “Free download” page with a countdown) are tried – most of them now ask for a captcha, and such a download ends with a clear message")}</li></ul>
     <p><span class="lk-sup one">${t("1 connection")}</span> ${t("one file at a time, waits before each download:")}</p><ul>${group("one").map(li).join("")}</ul>
     <p><span class="lk-sup no">${t("cannot")}</span> ${t("without a premium account:")}</p><ul>${group("no").map(li).join("")}</ul>
     <p class="muted">${t("Links that need a captcha, a password or a browser check fail with a clear message.")}</p></div>`;
@@ -814,8 +814,11 @@ async function linksDialog(files = [], text = "") {
         checking = true;
         btn.disabled = true;
         sum.textContent = t("Checking…");
+        const off = window.runtime?.EventsOn?.("linkcheck", (p) => { if (checking) sum.textContent = t("Checking… {0}/{1}", p.done, p.total); });
         try { chk = await A().CheckLinks(ta.value, lists); } catch (e) { chk = null; sum.textContent = String(e?.message ?? e); }
+        if (chk) { chk.files = chk.files || []; chk.errors = chk.errors || []; }
         checking = false;
+        if (typeof off === "function") off();
         btn.disabled = false;
         if (!chk) return;
         const sup = LINK_SUP();

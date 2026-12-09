@@ -78,6 +78,7 @@ type Engine struct {
 	schedWhy       string
 	fb             fallbackState
 	OnEvent        func(kind, msg string)
+	OnLinkCheck    func(done, total int) // Add links…: links checked so far
 
 	OnChange func([]ItemView)
 	OnDone   func(Item)
@@ -432,6 +433,23 @@ func (e *Engine) setStatus(id string, st Status, msg string) {
 }
 
 type ctxKey struct{}
+
+// noteWait: the service asked to wait (not an outage – nothing is counted); the item shows why and until when.
+func (e *Engine) noteWait(ctx context.Context, err error, d time.Duration) {
+	id, _ := ctx.Value(ctxKey{}).(string)
+	e.mu.Lock()
+	if it := e.byID[id]; it != nil {
+		it.Status = StRetrying
+		it.Error = humanErr(err)
+		if rs := e.running[id]; rs != nil {
+			rs.retryAt = time.Now().UnixNano()
+			rs.nextTry = time.Now().Add(d)
+		}
+		e.dirty = true
+	}
+	e.mu.Unlock()
+	e.emit()
+}
 
 func (e *Engine) noteRetry(ctx context.Context, attempt int, err error) {
 	id, _ := ctx.Value(ctxKey{}).(string)

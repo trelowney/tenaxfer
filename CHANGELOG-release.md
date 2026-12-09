@@ -1,5 +1,14 @@
 **Windows:** **Tenaxfer-Setup.exe** installs Tenaxfer for your Windows user (no admin rights needed), **Tenaxfer.exe** is the portable version (its data in the `Tenaxfer-data` folder next to it). **macOS 12+ (Intel and Apple Silicon):** **Tenaxfer-macOS.zip** – drag Tenaxfer into Applications; first start: right-click → Open (the app is not signed by Apple). **Linux (x86_64):** **Tenaxfer-x86_64.AppImage** – make it executable and run it. All of them update themselves.
 
+**New in v0.12.1**
+- **.dlc files from JDownloader open again**: lists whose encrypted part ends with a full padding block (most of them) were reported as "could not be decrypted". Tested on a real 30-file list: decrypted, checked, and the download starts with all segments.
+- When a list cannot be read, the Add links window now shows why – before it stayed on "Checking…".
+- A list without a real package name no longer suggests a subfolder called "_".
+- **1fichier** downloads work: the download address was sometimes taken from one of the site's own images (an error "the file is not on img.1fichier.com"). Tested with a real file: downloaded and verified. Between free downloads 1fichier asks to wait (up to an hour) – Tenaxfer now waits exactly that long and shows it, instead of asking again every few seconds (which looked like an outage and could get you blocked). The same for other services that name their waiting time.
+- **Check links** shows its progress (Checking… 12/30), and direct links to unknown servers get their size and name right away – and whether they download in segments or over one connection; a missing file shows *cannot* before anything is queued.
+- The list of services is more exact: **catbox.moe** works; **send.now** and **filespace.com** ask for a captcha and are shown as *cannot*. Other services built on XFileSharing are still tried, but most of them now ask for a captcha too – such a download ends with a clear message.
+- Nothing changes for your existing servers, queue and settings.
+
 **New in v0.12.0 – download from web links and link lists**
 - **Add links…** (top bar): paste links – one per line, or any text that contains them – or open a **`.txt` list** or a JDownloader **`.dlc`** file (or drop a `.dlc` onto the window). **Check links** lists every file with its size, service and whether Tenaxfer can download it (*works* / *1 connection* / *will try* / *cannot*, with the reason), so a list someone sent you shows what will work before anything is queued. *What can Tenaxfer download from?* in the same window lists the services. The files go into the folder open on the left, into a subfolder named after the list if you want.
 - **Direct links to files on any web server** (nginx, Apache, a NAS – no sign-in): in segments with resuming, like every other transfer, when the server supports it (Range requests); a server that does not gets one connection and Tenaxfer verifies the size instead of reading samples again.
