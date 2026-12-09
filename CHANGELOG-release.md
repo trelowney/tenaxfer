@@ -7,6 +7,7 @@
 - **1fichier** downloads work: the download address was sometimes taken from one of the site's own images (an error "the file is not on img.1fichier.com"). Tested with a real file: downloaded and verified. Between free downloads 1fichier asks to wait (up to an hour) – Tenaxfer now waits exactly that long and shows it, instead of asking again every few seconds (which looked like an outage and could get you blocked). The same for other services that name their waiting time.
 - **Check links** shows its progress (Checking… 12/30), and direct links to unknown servers get their size and name right away – and whether they download in segments or over one connection; a missing file shows *cannot* before anything is queued.
 - The list of services is more exact: **catbox.moe** works; **send.now** and **filespace.com** ask for a captcha and are shown as *cannot*. Other services built on XFileSharing are still tried, but most of them now ask for a captcha too – such a download ends with a clear message.
+- While checking, links from a `.txt` or `.dlc` list are never sent to addresses in your local network (router, NAS) – a list from someone else cannot make Tenaxfer knock on your devices. Links you paste yourself still are; list links into your network download once you queue them.
 - Nothing changes for your existing servers, queue and settings.
 
 **New in v0.12.0 – download from web links and link lists**
