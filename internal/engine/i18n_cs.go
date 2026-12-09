@@ -4,7 +4,8 @@ package engine
 // (TestCzechCatalogComplete checks that every source string has an entry).
 
 var csCatalog = map[string]string{
-	"%s allows only %d connections at once – using fewer": "%s povolí jen %d spojení najednou – používám méně",
+	"%s leads into the local network (%s) – refused; such a link must be added directly": "%s vede do místní sítě (%s) – odmítnuto; takový odkaz je třeba přidat přímo",
+	"%s allows only %d connections at once – using fewer":                                "%s povolí jen %d spojení najednou – používám méně",
 	"%s answered HTTP %d": "%s odpověděl HTTP %d",
 	"%s asks for a captcha – Tenaxfer cannot download from it without a premium account": "%s chce captchu – bez prémiového účtu z něj Tenaxfer stahovat neumí",
 	"%s asks to slow down (HTTP 429) – trying again later":                               "%s žádá o zpomalení (HTTP 429) – zkusím to později",

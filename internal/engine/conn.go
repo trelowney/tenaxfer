@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -96,11 +98,15 @@ func (c *countConn) Write(b []byte) (int, error) {
 // They close together – which unblocks everything waiting on them.
 type sockets struct {
 	v4first bool // web links: IPv4 first – file hosts often refuse IPv6 tunnels / VPN ranges (1fichier: 403)
-	tm      timeouts
-	tr      *traffic
-	mu      sync.Mutex
-	list    []net.Conn
-	closed  bool
+	// web links: may this host name lead into the local network (loopback, private, link-local, CGNAT)?
+	// nil = no limit. Only the hosts of the user's own links may – a file host's page or redirect must not
+	// send Tenaxfer to the router or a NAS.
+	privOK func(host string) bool
+	tm     timeouts
+	tr     *traffic
+	mu     sync.Mutex
+	list   []net.Conn
+	closed bool
 }
 
 // dial: TCP over the chosen interface, the name is resolved on every call. main = the main
@@ -118,10 +124,25 @@ func (k *sockets) dial(ctx context.Context, label, address string, main bool) (n
 		report(err)
 		return nil, err // the interface is down = outage, keep trying (not fatal)
 	}
+	if k.privOK != nil {
+		h, _, _ := net.SplitHostPort(address)
+		if !linkAnyLocal && !k.privOK(strings.TrimPrefix(strings.ToLower(h), "www.")) {
+			prev := d.Control
+			d.Control = func(nw, a string, c syscall.RawConn) error {
+				if ap, err := netip.ParseAddrPort(a); err == nil && localAddr(ap.Addr()) {
+					return fatal(Errf("%s leads into the local network (%s) – refused; such a link must be added directly", h, ap.Addr()))
+				}
+				if prev != nil {
+					return prev(nw, a, c)
+				}
+				return nil
+			}
+		}
+	}
 	var nc net.Conn
 	if k.v4first && network == "tcp" {
 		nc, err = d.DialContext(ctx, "tcp4", address)
-		if err != nil && ctx.Err() == nil {
+		if err != nil && ctx.Err() == nil && !IsFatal(err) {
 			nc, err = d.DialContext(ctx, "tcp6", address)
 		}
 	} else {
@@ -734,4 +755,16 @@ func (p *pool) dropServer(id string) {
 	}
 	delete(p.idle, id)
 	delete(p.slots, id) // new limit on the next settings change
+}
+
+// linkAnyLocal: tests whose stand-in services (gofile API, .dlc service) run on this computer.
+var linkAnyLocal bool
+
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+
+// localAddr: an address in this computer or the local network (not reachable from the internet).
+func localAddr(a netip.Addr) bool {
+	a = a.Unmap()
+	return a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsUnspecified() ||
+		a.IsMulticast() || cgnat.Contains(a)
 }

@@ -361,6 +361,7 @@ button.mini.x { font-size: 11px; }
 .lk-dest { min-width: 0; }
 .lk-dest > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 55%; }
 .lk-dest input { flex: 1; min-width: 120px; }
+.modal .inline input.lk-n { flex: 0 0 64px; }
 .lk-hosts { margin-top: 8px; font-size: 12px; }
 .lk-hosts summary { cursor: pointer; color: var(--accent); }
 .lk-hosts-body p { margin: 8px 0 2px; }

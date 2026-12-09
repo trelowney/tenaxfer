@@ -320,7 +320,7 @@ func resolveLink(ctx context.Context, cl *linkClient, raw string, off int64) (*l
 	if !t.ranges {
 		t.conns = 1 // without Range every connection would start from the beginning
 	}
-	logf("links: %s → %s (%d B, ranges %v, conns %d)", raw, t.name, t.size, t.ranges, t.conns)
+	logf("links: %s → %s (%d B, ranges %v, conns %d)", logURL(raw), t.name, t.size, t.ranges, t.conns)
 	return t, nil
 }
 
@@ -746,7 +746,8 @@ type httpFS struct {
 }
 
 func dialHTTP(ctx context.Context, s Server, _ Secrets, _ *hostKeys, tm timeouts) (*Conn, error) {
-	k := &sockets{tm: tm, tr: &traffic{}, v4first: true}
+	own := s.Host
+	k := &sockets{tm: tm, tr: &traffic{}, v4first: true, privOK: func(h string) bool { return h == own }}
 	label := s.Host
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, _, a string) (net.Conn, error) {
@@ -951,3 +952,18 @@ func (f *httpFS) Truncate(string, int64) error               { return errLinkRO 
 func (f *httpFS) Create(string, bool) (WFile, error)         { return nil, errLinkRO }
 func (f *httpFS) Walk(root string) Walker                    { return newWalker(f, root) }
 func (f *httpFS) FreeSpace(string) (int64, error)            { return -1, ErrUnsupported }
+
+// logURL: a link for the log – without a user name / password and without the query (signed addresses,
+// tokens); the path is kept so the file can still be recognised.
+func logURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "(link)"
+	}
+	u.User = nil
+	if u.RawQuery != "" {
+		u.RawQuery = "…"
+	}
+	u.Fragment = ""
+	return u.String()
+}

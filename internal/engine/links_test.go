@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -237,6 +238,10 @@ func (f *fakeHosts) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		f.data(w, r, seg[1], true)
 
+	case seg[0] == "tolocal": // a host page that sends us into the local network under another name
+		http.Redirect(w, r, strings.Replace(f.base, "127.0.0.1", "localhost", 1)+"/files/"+seg[len(seg)-1], http.StatusFound)
+		return
+
 	case seg[0] == "stuck": // a form that never leads anywhere (the service changed its pages)
 		if r.Method == "GET" {
 			page(w, 200, `<form method="POST"><input type="hidden" name="op" value="download2"><input type="hidden" name="id" value="x"></form>`)
@@ -458,6 +463,8 @@ func TestLinkSingleUseResumes(t *testing.T) {
 
 // gofile-like: a folder link → its files; the token script runs in the JS sandbox; MD5 verification.
 func TestLinkGofileFolder(t *testing.T) {
+	linkAnyLocal = true // the stand-in gofile API runs here
+	t.Cleanup(func() { linkAnyLocal = false })
 	f := newFakeHosts(t)
 	a, b := f.add("g1.bin", 3<<20), f.add("g2.bin", 2<<20)
 	oa, os_ := gofileAPI, gofileScript
@@ -492,6 +499,7 @@ func TestLinkHopelessPages(t *testing.T) {
 		"/gone/x":    "not on",
 		"/cf/x":      "Cloudflare",
 		"/page/x":    "web page",
+		"/tolocal/x": "local network",
 	}
 	for p, want := range cases {
 		t.Run(strings.Trim(p, "/"), func(t *testing.T) {
@@ -543,6 +551,8 @@ ftp://not.web/x`
 
 // .dlc: decrypted with the key JDownloader's service gives for the file's own key.
 func TestParseDLC(t *testing.T) {
+	linkAnyLocal = true // the stand-in .dlc service runs here
+	t.Cleanup(func() { linkAnyLocal = false })
 	xml := `<dlc><header><generator><app>` + b64("test") + `</app></generator></header><content><package name="` + b64("My Package") + `">` +
 		`<file><url>` + b64("https://filekeeper.net/aaa/A.part1.rar") + `</url><filename>` + b64("A.part1.rar") + `</filename><size>` + b64("5368709120") + `</size></file>` +
 		`<file><url>` + b64("https://send.now/bbb") + `</url><filename>` + b64("A.part2.rar") + `</filename><size>` + b64("100") + `</size></file>` +
@@ -795,5 +805,15 @@ func TestLinkChangedPageGivesUp(t *testing.T) {
 	}
 	if n := f.resolves.Load(); n != 5 {
 		t.Fatalf("tried %d×, want 5", n)
+	}
+}
+
+func TestLocalAddr(t *testing.T) {
+	for a, want := range map[string]bool{"127.0.0.1": true, "10.1.2.3": true, "192.168.168.1": true, "172.16.0.1": true,
+		"169.254.1.1": true, "100.100.1.1": true, "::1": true, "fe80::1": true, "fd00::1": true, "::ffff:192.168.1.1": true,
+		"0.0.0.0": true, "8.8.8.8": false, "2a00:1450::1": false, "100.128.0.1": false} {
+		if got := localAddr(netip.MustParseAddr(a)); got != want {
+			t.Errorf("%s: %v", a, got)
+		}
 	}
 }

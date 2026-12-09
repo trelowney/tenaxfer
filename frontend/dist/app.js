@@ -778,7 +778,7 @@ const LINK_SUP = () => ({
 });
 function linkHostsHtml(hosts) {
   const group = (sup) => hosts.filter((h) => h.support === sup);
-  const li = (h) => `<li><b>${esc(h.name)}</b>${h.why ? ` – ${esc(h.why)}` : ""}</li>`;
+  const li = (h) => `<li><b>${esc(h.name)}</b>${h.why ? ` – ${esc(t(h.why))}` : ""}</li>`;
   return `<div class="lk-hosts-body">
     <p><span class="lk-sup ok">${t("works")}</span> ${t("with segments and resuming:")}</p><ul>${group("ok").map(li).join("")}
       <li>${t("direct links to files on any web server (e.g. nginx, Apache) – with segments when the server supports it")}</li>
@@ -799,8 +799,8 @@ async function linksDialog(files = [], text = "") {
     <div class="row"><label></label><div class="inline"><button id="lk-check">${t("Check links")}</button><span id="lk-sum" class="muted"></span></div></div>
     <div id="lk-table" class="lk-table" hidden></div>
     <div class="row"><label>${t("Save to")}</label><div class="inline lk-dest"><span class="muted" title="${esc(dir)}">${esc(dir)}</span><input type="text" id="lk-sub" placeholder="${t("subfolder (optional)")}" spellcheck="false"></div></div>
-    <div class="row"><label>${t("Web links")}</label><div class="inline"><input type="number" id="lk-nf" min="1" max="32" value="${f0}"><span class="muted">${t("files at once")}</span>
-      <input type="number" id="lk-ns" min="1" max="32" value="${s0}"><span class="muted">${t("segments per file")}</span></div>
+    <div class="row"><label>${t("Web links")}</label><div class="inline"><input type="number" class="lk-n" id="lk-nf" min="1" max="32" value="${f0}"><span class="muted">${t("files at once")}</span>
+      <input type="number" class="lk-n" id="lk-ns" min="1" max="32" value="${s0}"><span class="muted">${t("segments per file")}</span></div>
       <div class="hint">${t("For all web links (also in Settings → Transfers). A service that allows one connection always gets one file and one connection.")}</div></div>
     <details class="lk-hosts"><summary>${t("What can Tenaxfer download from?")}</summary>${linkHostsHtml(hosts)}</details>
     <div class="foot"><button class="ghost" data-x="0">${t("Cancel")}</button><button id="lk-add" disabled>${t("Download")}</button></div>`,
@@ -825,7 +825,7 @@ async function linksDialog(files = [], text = "") {
         tbl.hidden = !chk.files.length && !(chk.errors || []).length;
         tbl.innerHTML = (chk.errors || []).map((e) => `<div class="lk-err">${esc(e)}</div>`).join("") + (chk.files.length ? `<table><thead><tr><th>${t("Name")}</th><th>${t("Size")}</th><th>${t("Service")}</th><th></th></tr></thead><tbody>` +
           chk.files.slice(0, 1000).map((f) => `<tr class="${f.support === "no" ? "off" : ""}"><td title="${esc(f.url)}">${esc(f.name || f.url)}</td><td>${f.size > 0 ? bytes(f.size) : "?"}</td><td>${esc(f.host)}</td>
-            <td><span class="lk-sup ${f.support}" title="${esc(f.why || sup[f.support][1])}">${esc(sup[f.support][0])}</span>${f.why && f.support === "no" ? ` <span class="muted">${esc(f.why)}</span>` : ""}</td></tr>`).join("") +
+            <td><span class="lk-sup ${f.support}" title="${esc(f.why ? t(f.why) : sup[f.support][1])}">${esc(sup[f.support][0])}</span>${f.why && f.support === "no" ? ` <span class="muted">${esc(t(f.why))}</span>` : ""}</td></tr>`).join("") +
           (chk.files.length > 1000 ? `<tr><td colspan="4" class="muted">${t("… and {0} more", chk.files.length - 1000)}</td></tr>` : "") + "</tbody></table>" : "");
         sum.textContent = chk.files.length ? t("{0} files", ok.length) + (known ? " · " + bytes(known) : "") + (no ? " · " + t("{0} cannot be downloaded", no) : "") : "";
         if (chk.package && !sub.value) sub.value = chk.package;

@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -40,7 +41,7 @@ func linksInText(s string) []LinkFile {
 
 // --- .dlc (JDownloader container): AES with a key that JDownloader's service gives for the file's own key ---
 
-var dlcService = "http://service.jdownloader.org/dlcrypt/service.php"
+var dlcService = "https://service.jdownloader.org/dlcrypt/service.php"
 
 var (
 	dlcKey = []byte("cb99b5cbc24db398")
@@ -164,8 +165,9 @@ type LinkCheck struct {
 const maxLinkList = 8 << 20
 
 // linkHTTP: a client for lists / folder links over the interface chosen in the settings.
-func (e *Engine) linkHTTP() (*http.Transport, *sockets) {
-	k := &sockets{tm: e.dialOpts(Server{}), tr: &traffic{}, v4first: true}
+// linkHTTP: allow = the hosts of the user's own links (only they may be in the local network).
+func (e *Engine) linkHTTP(allow func(host string) bool) (*http.Transport, *sockets) {
+	k := &sockets{tm: e.dialOpts(Server{}), tr: &traffic{}, v4first: true, privOK: allow}
 	tr := &http.Transport{
 		DialContext:         func(ctx context.Context, _, a string) (net.Conn, error) { return k.dial(ctx, "links", a, false) },
 		TLSHandshakeTimeout: 20 * time.Second,
@@ -180,7 +182,9 @@ func (e *Engine) linkHTTP() (*http.Transport, *sockets) {
 // whether Tenaxfer can download it.
 func (e *Engine) CheckLinks(text string, files []string) LinkCheck {
 	var res LinkCheck
-	tr, k := e.linkHTTP()
+	var ownMu sync.Mutex
+	own := map[string]bool{}
+	tr, k := e.linkHTTP(func(h string) bool { ownMu.Lock(); defer ownMu.Unlock(); return own[h] })
 	defer k.closeAll()
 	defer tr.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(e.ctx, 2*time.Minute)
@@ -221,6 +225,11 @@ func (e *Engine) CheckLinks(text string, files []string) LinkCheck {
 	for i := range all {
 		describeLink(&all[i])
 	}
+	ownMu.Lock()
+	for _, f := range all {
+		own[linkHost(f.URL)] = true
+	}
+	ownMu.Unlock()
 	all = expandLinks(ctx, newLinkClient(tr, nil), all)
 	// the same link twice (a list + pasted text) only once
 	seen := map[string]bool{}
@@ -341,7 +350,8 @@ func (e *Engine) EnqueueLinks(files []LinkFile, localDir, sub string, force bool
 func (e *Engine) prepareLink(ctx context.Context, it *Item, srv Server) error {
 	attempt, hostErrs := 0, 0
 	for {
-		tr, k := e.linkHTTP()
+		own := linkHost(it.Remote)
+		tr, k := e.linkHTTP(func(h string) bool { return h == own })
 		e.mu.Lock()
 		off := int64(0)
 		if len(it.Segments) == 1 {
@@ -392,7 +402,7 @@ func (e *Engine) prepareLink(ctx context.Context, it *Item, srv Server) error {
 		if mr := e.Settings().MaxRetries; mr > 0 && attempt > mr {
 			return fatal(err)
 		}
-		logf("%s: getting the download address failed (attempt %d): %v", it.Remote, attempt, err)
+		logf("%s: getting the download address failed (attempt %d): %v", logURL(it.Remote), attempt, err)
 		e.noteRetry(ctx, attempt, err)
 		select {
 		case <-time.After(max(backoff(attempt-1, maxDelay(e.Settings())), 5*time.Second)):
