@@ -42,7 +42,8 @@ var linkHosts = []*linkHostDef{
 	{name: "katfile.com", domains: []string{"katfile.com"}, support: "no", why: "captcha for free downloads"},
 	{name: "ddownload.com", domains: []string{"ddownload.com", "ddl.to"}, support: "no", why: "captcha for free downloads"},
 	{name: "filespace.com", domains: []string{"filespace.com"}, support: "no", why: "captcha for free downloads"},
-	{name: "send.now", domains: []string{"send.now"}, support: "no", why: "captcha for free downloads"},
+	{name: "send.now", domains: []string{"send.now", "send.cm"}, support: "no", why: "captcha for free downloads"},
+	{name: "fast-down.com", domains: []string{"fast-down.com"}, support: "no", why: "captcha for free downloads"},
 	{name: "mega.nz", domains: []string{"mega.nz", "mega.co.nz"}, support: "no", why: "add a MEGA server instead (Servers…)"},
 }
 

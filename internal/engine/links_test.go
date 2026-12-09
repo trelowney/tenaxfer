@@ -651,6 +651,14 @@ func TestLinksLive(t *testing.T) {
 	e, ldir := linksEngine(t, settings(4, 1))
 	chk := e.CheckLinks(list, nil)
 	t.Logf("check: %+v", chk)
+	if os.Getenv("TENAXFER_LIVE_CHECKONLY") != "" { // only recognise and check the links, download nothing
+		for _, f := range chk.Files {
+			if f.Support == "no" || f.Support == "try" {
+				t.Errorf("%s: not recognised (%+v)", f.URL, f)
+			}
+		}
+		return
+	}
 	for _, f := range chk.Files {
 		t.Run(f.Host, func(t *testing.T) {
 			dir := filepath.Join(ldir, f.Host)
@@ -935,5 +943,31 @@ func TestCheckLinksListNoLocalProbe(t *testing.T) {
 	c = e.CheckLinks(f.base+"/files/nas.bin", nil)
 	if len(c.Files) != 1 || c.Files[0].Size != 1<<20 {
 		t.Fatalf("a pasted link was not probed: %+v", c.Files)
+	}
+}
+
+// A server whose certificate does not verify ends at once with a clear message – no retrying forever.
+func TestLinkBadCertIsFatal(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("x")) }))
+	defer srv.Close()
+	linkAnyLocal = true
+	defer func() { linkAnyLocal = false }()
+	e, _ := linksEngine(t, settings(2, 1))
+	c := e.CheckLinks(srv.URL+"/file.bin", nil)
+	if len(c.Files) != 1 {
+		t.Fatalf("%+v", c)
+	}
+	if _, err := e.EnqueueLinks(c.Files, t.TempDir(), "", true); err != nil {
+		t.Fatal(err)
+	}
+	var v ItemView
+	waitFor(t, 20*time.Second, "error", func() bool {
+		for _, x := range e.Snapshot() {
+			v = x
+		}
+		return v.Status == StError || v.Status == StDone
+	})
+	if v.Status != StError || !strings.Contains(v.Error, "certificate") || v.Attempts > 1 {
+		t.Fatalf("status %v attempts %d error %q", v.Status, v.Attempts, v.Error)
 	}
 }

@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -240,10 +242,27 @@ func (c *linkClient) request(ctx context.Context, method, u string, form url.Val
 	for k, v := range hdr {
 		req.Header.Set(k, v)
 	}
+	hc := c.noFollow
 	if follow {
-		return c.hc.Do(req)
+		hc = c.hc
 	}
-	return c.noFollow.Do(req)
+	r, err := hc.Do(req)
+	if badCert(err) { // retrying will not fix the server's certificate – a browser refuses it too
+		return nil, fatal(Errf("%s has an invalid security certificate (the browser refuses it too) – the link cannot be downloaded: %v", req.URL.Hostname(), err))
+	}
+	return r, err
+}
+
+// badCert: the server's TLS certificate does not verify (wrong name, unknown issuer, expired).
+func badCert(err error) bool {
+	if err == nil {
+		return false
+	}
+	var ve *tls.CertificateVerificationError
+	var he x509.HostnameError
+	var ue x509.UnknownAuthorityError
+	var ie x509.CertificateInvalidError
+	return errors.As(err, &ve) || errors.As(err, &he) || errors.As(err, &ue) || errors.As(err, &ie)
 }
 
 // maxLinkPage: host pages are small; more = not a page.
