@@ -283,6 +283,7 @@ func linksEngine(t *testing.T, s Settings) (*Engine, string) {
 			Log = l
 			t.Cleanup(func() {
 				Log = nil
+				l.Close() // Windows cannot delete the test folder with the log still open
 				if t.Failed() {
 					b, _ := os.ReadFile(lp)
 					t.Logf("engine log:\n%s", b[max(0, len(b)-12000):])
@@ -811,7 +812,8 @@ func TestLinkChangedPageGivesUp(t *testing.T) {
 func TestLocalAddr(t *testing.T) {
 	for a, want := range map[string]bool{"127.0.0.1": true, "10.1.2.3": true, "192.168.168.1": true, "172.16.0.1": true,
 		"169.254.1.1": true, "100.100.1.1": true, "::1": true, "fe80::1": true, "fd00::1": true, "::ffff:192.168.1.1": true,
-		"0.0.0.0": true, "8.8.8.8": false, "2a00:1450::1": false, "100.128.0.1": false} {
+		"0.0.0.0": true, "0.1.2.3": true, "64:ff9b::a00:1": true, "2002:c0a8:101::1": true, "::127.0.0.1": true,
+		"fec0::1": true, "198.18.0.1": true, "64:ff9b::808:808": false, "2002:808:808::1": false, "8.8.8.8": false, "2a00:1450::1": false, "100.128.0.1": false} {
 		if got := localAddr(netip.MustParseAddr(a)); got != want {
 			t.Errorf("%s: %v", a, got)
 		}

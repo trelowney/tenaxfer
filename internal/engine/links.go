@@ -416,9 +416,10 @@ func directStatus(r *http.Response) error {
 
 // linkHostState: data connections open to one service and the most it accepted before it refused more.
 type linkHostState struct {
-	open  atomic.Int32
-	limit atomic.Int32 // 0 = not known (no refusal yet)
-	at    atomic.Int64 // when it was learned (unix nano) – it is forgotten after linkLimitTTL
+	inflight atomic.Int32 // requests sent, answer not here yet
+	open     atomic.Int32
+	limit    atomic.Int32 // 0 = not known (no refusal yet)
+	at       atomic.Int64 // when it was learned (unix nano) – it is forgotten after linkLimitTTL
 }
 
 // linkLimitTTL: a refusal may have been a passing overload – the limit is tried again later.
@@ -831,7 +832,10 @@ func (f *httpFS) openAt(p string, off int64) (io.ReadCloser, error) {
 	if t.ranges {
 		req.Header.Set("Range", "bytes="+strconv.FormatInt(off, 10)+"-")
 	}
+	hs := hostState(f.id)
+	hs.inflight.Add(1)
 	r, err := f.cl.Do(req)
+	hs.inflight.Add(-1)
 	if err != nil {
 		if t.fails.Add(1) >= 3 && f.ctx.Err() == nil { // the address' server does not answer: maybe moved
 			linkResolved.invalidate(p, t)
@@ -844,7 +848,11 @@ func (f *httpFS) openAt(p string, off int64) (io.ReadCloser, error) {
 		return io.NopCloser(strings.NewReader("")), nil
 	}
 	if r.StatusCode == http.StatusServiceUnavailable || r.StatusCode == http.StatusTooManyRequests {
-		hs := hostState(f.id)
+		// segments start together: the accepted ones may answer a moment after this refusal – wait for them,
+		// so the limit is learned from the first refusal (another round of refusals is what earns a captcha)
+		for wait := time.Now().Add(2 * time.Second); hs.inflight.Load() > 0 && time.Now().Before(wait) && f.ctx.Err() == nil; {
+			time.Sleep(20 * time.Millisecond)
+		}
 		if n := hs.open.Load(); n > 0 { // others are downloading: the service refuses one more connection
 			drain(r)
 			if l := int32(linkLearnedLimit(f.id)); l == 0 || n < l {

@@ -760,11 +760,39 @@ func (p *pool) dropServer(id string) {
 // linkAnyLocal: tests whose stand-in services (gofile API, .dlc service) run on this computer.
 var linkAnyLocal bool
 
-var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+var (
+	nat64     = netip.MustParsePrefix("64:ff9b::/96")
+	compat4   = netip.MustParsePrefix("::/96")
+	sixToFour = netip.MustParsePrefix("2002::/16")
+	reserved  = func() (l []netip.Prefix) {
+		for _, p := range []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15",
+			"198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "fec0::/10", "64:ff9b:1::/48", "2001:db8::/32", "100::/64"} {
+			l = append(l, netip.MustParsePrefix(p))
+		}
+		return l
+	}()
+)
 
-// localAddr: an address in this computer or the local network (not reachable from the internet).
+// localAddr: anything that is not a public internet address – this computer, the local network, reserved
+// ranges, and IPv6 forms that carry such an IPv4 address (mapped, compatible, NAT64, 6to4).
 func localAddr(a netip.Addr) bool {
 	a = a.Unmap()
-	return a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsUnspecified() ||
-		a.IsMulticast() || cgnat.Contains(a)
+	if a.Is6() {
+		b := a.As16()
+		switch {
+		case nat64.Contains(a), compat4.Contains(a):
+			return localAddr(netip.AddrFrom4([4]byte(b[12:16])))
+		case sixToFour.Contains(a):
+			return localAddr(netip.AddrFrom4([4]byte(b[2:6])))
+		}
+	}
+	if !a.IsGlobalUnicast() || a.IsPrivate() {
+		return true
+	}
+	for _, p := range reserved {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
 }
